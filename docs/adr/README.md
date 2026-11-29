@@ -47,6 +47,8 @@ an earlier section — read the sections, not the number ranges.
 | [0014](0014-producer-surface.md) | The producer surface, and one name per value |
 | [0015](0015-consumer-surface.md) | The consumer surface: one bind for a whole fleet |
 | [0016](0016-program-scope.md) | Program scope: the `nix-daemon` feature and the package policy |
+| [0028](0028-only-bindable-systems.md) | The contract builds only for systems a seat can bind on |
+| [0029](0029-a-user-may-exclude-a-system.md) | A user may exclude a system, per mode |
 
 ## V — The greeter
 

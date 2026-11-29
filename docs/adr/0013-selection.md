@@ -29,7 +29,8 @@ means; inventing a tie-break would silently pick one and be wrong on some future
 
 Step 1 intersects with what the user **published** — the binding index's key set, which is the
 user's declaration **already narrowed by the producer's per-system matrix**
-([0012](0012-homes-are-keyed-by-mode.md)). That is deliberate: publication has one owner, and
+([0012](0012-homes-are-keyed-by-mode.md)) and by the user's own exclusions
+([0029](0029-a-user-may-exclude-a-system.md)). That is deliberate: publication has one owner, and
 re-declaring the user's modes beside it as a second input to the same decision is the
 "two declarations that must agree" this design removes everywhere else.
 
@@ -38,22 +39,28 @@ system's matrix row subtracted*. It is absent from the publication, so selection
 falls back to the floor, and activates a terminal home on a graphical seat — with no message. That
 is the silently lesser home the paragraph above refuses, arrived at from the other direction.
 
-So the index carries the user's declared modes as well, read by **one guard and not by the
-algorithm**: a mode in `runs ∩ declared` that is not published for this system is a hard error
-**naming the matrix as the cause**, checked before selection so the empty-intersection refusal
-cannot fire first and name the wrong thing.
+So the index carries the user's declared modes as well, read by **guards and not by the
+algorithm**: a mode in `runs ∩ declared` that is not published for this system is a hard error,
+checked before selection so the empty-intersection refusal cannot fire first and name the wrong
+thing. The same gap has two possible owners, so the index also carries the modes the user itself
+excluded on this system (`excludedModes`, [0029](0029-a-user-may-exclude-a-system.md)), and the
+guard splits by owner. The exclusion is checked first, because it is the more specific cause.
 
-The two refusals are different and have different owners:
+So there are three refusals, each with its own cause, fix and owner:
 
-| refusal | means |
-| --- | --- |
-| selection's | the user runs nothing this host runs |
-| the guard's | the producer built nothing here for a mode both sides wanted |
+| refusal | means | fixed by |
+| --- | --- | --- |
+| the exclusion guard's | the user excluded that mode's home on this system | the users repo (the home), or seating the user elsewhere |
+| the matrix guard's | the producer's home matrix took away a mode both sides wanted | the producer's matrix row, or the host's affordances |
+| selection's | the user runs nothing this host runs | the host or the user's declaration |
 
 ## One implementation, executed on both paths
 
 The rule is `selectModeOver`, and the greeter does not re-spell it — it **executes** it
-([0020](0020-runtime-evaluates-the-kernels.md)). A previous login-time reimplementation in `jq` had
+([0020](0020-runtime-evaluates-the-kernels.md)). It executes the two guards above it too: from the
+binding index it hands the evaluator what the user declared, excluded and had built, so a walk-up
+user is refused at a login prompt exactly where a declarative bind refuses, never quietly given the
+floor. A previous login-time reimplementation in `jq` had
 already drifted: the Nix kernel refused two rich modes by name while the `jq` took whichever sorted
 first and logged a stranger into it.
 

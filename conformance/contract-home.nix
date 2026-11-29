@@ -80,6 +80,37 @@ let
   inlineOf = r: lib.elemAt r.modules 3;
   inlineModule = inlineOf recorded;
 
+  # ADR-0028 and ADR-0029: the two systems a home may NOT be built for — one with no seat at all,
+  # and one the user's own declaration excludes for the mode asked for.
+  refusedBy = args: !(builtins.tryEval (builtins.deepSeq (build args).modules true)).success;
+  forDarwin = refusedBy {
+    memberDir = portable.dir;
+    mode = "cli";
+    pkgs.stdenv.hostPlatform.system = "aarch64-darwin";
+  };
+  excludingMember = {
+    inherit (portable) name dir;
+    identity.username = portable.name;
+    declaration = evalDeclaration [
+      {
+        contract.cli.enable = true;
+        contract.gui = {
+          enable = true;
+          excludedSystems = [ stubPkgs.stdenv.hostPlatform.system ];
+        };
+      }
+    ];
+  };
+  forExcluded = refusedBy {
+    member = excludingMember;
+    mode = "gui";
+  };
+  besideExcluded =
+    !(refusedBy {
+      member = excludingMember;
+      mode = "cli";
+    });
+
   # --- the per-mode configuration, and its control ---
   # The two-module user's modes name two DIFFERENT modules, so the composed slot differs across
   # them. The one-module user's two modes name ONE module, so it does not. Without the control,
@@ -188,6 +219,16 @@ let
 in
 {
   assertions = [
+    {
+      name = "mkContractHome: a home for a system with no contract seat (aarch64-darwin) is refused";
+      ok = forDarwin;
+    }
+    {
+      # The exclusion is the USER's, per mode: the excluded mode is refused on that system, and the
+      # other mode, which excludes nothing, still builds there.
+      name = "mkContractHome: a mode the user excludes on this system is refused, and only that mode";
+      ok = forExcluded && besideExcluded;
+    }
     # --- composition: the module list mkContractHome hands the injected builder ---
     {
       name = "mkContractHome: composes umbrella → baseline → the mode's configuration → inline, then extraModules";

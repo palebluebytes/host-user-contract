@@ -242,6 +242,49 @@ let
   };
   desktopIndex = desktopFleet.contractUsers.${system}.${portableName};
 
+  # The same fleet over a declaration that EXCLUDES the gui mode on this system (ADR-0029): the
+  # user runs in both modes, but says its graphical home cannot be built here.
+  excludingGui = evalDeclaration [
+    {
+      contract.cli.enable = true;
+      contract.gui = {
+        enable = true;
+        excludedSystems = [ system ];
+      };
+    }
+  ];
+  excludingFleet = mkContractFleet {
+    members = membersRunning excludingGui;
+    homeMatrix = outputMatrix;
+    pkgsFor = _: pkgs;
+    buildHome = buildSyntheticHome;
+  };
+  excludingIndex = excludingFleet.contractUsers.${system}.${portableName};
+  # A hand-driven bake for a system with no seat (ADR-0028). The homes are whatever the producer
+  # built itself, so the refusal has to be the bake's own, not `mkContractHome`'s.
+  darwinBake = builtins.tryEval (
+    builtins.deepSeq
+      (mkContractUsers {
+        pkgs = probePkgsFor "aarch64-darwin";
+        inherit members;
+        homes.${portableName}.cli = mkSyntheticHome portableName;
+      }).contractUsers
+      true
+  );
+  # …and a hand-driven bake that builds the excluded home anyway, which the rung below refuses.
+  disownedBake = builtins.tryEval (
+    builtins.deepSeq
+      (mkContractUsers {
+        inherit pkgs;
+        members = membersRunning excludingGui;
+        homes.${portableName} = {
+          cli = mkSyntheticHome portableName;
+          gui = mkSyntheticHome portableName;
+        };
+      }).contractUsers
+      true
+  );
+
   # PARITY with the rung below: for one system, the fleet must emit exactly what `mkContractUsers`
   # emits over the same built homes. `mkContractFleet` adds the fold, never a second bake — so if
   # these ever differ, the fleet has grown an opinion of its own.
@@ -328,6 +371,33 @@ let
 in
 {
   assertions = [
+    {
+      # ADR-0029: an excluded mode is not BUILT on that system, while the user still runs in it.
+      name = "mkContractFleet: a mode the user excludes on a system builds no home there";
+      ok =
+        lib.attrNames excludingFleet.homes.${system}.${portableName} == [ "cli" ]
+        && lib.attrNames excludingIndex.contractPackages == [ "cli" ];
+    }
+    {
+      # …and the index keeps saying WHY: `modes` is still the declaration, and `excludedModes`
+      # names the gap, so a bind can refuse by naming the exclusion rather than the matrix.
+      name = "mkContractFleet: the index records an excluded mode beside the modes the user runs in";
+      ok =
+        excludingIndex.modes == [
+          "cli"
+          "gui"
+        ]
+        && excludingIndex.excludedModes == [ "gui" ]
+        && outputFleet.contractUsers.${system}.${portableName}.excludedModes == [ ];
+    }
+    {
+      name = "mkContractUsers: binding artifacts for a system with no contract seat (aarch64-darwin) are a hard bake error";
+      ok = !darwinBake.success;
+    }
+    {
+      name = "mkContractUsers: a home handed over for a mode the user excludes on that system is a hard bake error";
+      ok = !disownedBake.success;
+    }
     # --- the returned surface: all five attributes ---
     {
       name = "mkContractFleet: `systems` is the matrix's key set, derived and never stated twice";
@@ -601,6 +671,7 @@ in
           # reasoning about probes, applied to the seam instead of to an option surface).
           lib.sort (a: b: a < b) (lib.attrNames desktopIndex) == [
             "contractPackages"
+            "excludedModes"
             "identity"
             "modeParams"
             "modes"

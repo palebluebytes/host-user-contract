@@ -13,9 +13,9 @@ silently when mistyped.
 | function | answers |
 | --- | --- |
 | `mkMembers` | who is in this users repo, and what does each one say |
-| `mkHomeMatrix` | which homes does each system need |
+| `mkHomeMatrix` | which homes does each system need (Linux systems only, [0028](0028-only-bindable-systems.md)) |
 | `mkContractHome` | how is one home composed |
-| `mkContractFleet` | every member × system × mode, and the outputs |
+| `mkContractFleet` | every member × system × mode, less what each user excludes ([0029](0029-a-user-may-exclude-a-system.md)), and the outputs |
 | `mkContractUsers` / `mkContractUser` | the two rungs below, for a bake that is not a cross-product |
 | `mkConfinementCheck` · `mkIdentityPostureCheck` · `mkHomeEvalCheck` · `mkMemberChecks` | the proofs only a consumer can run |
 | `mkClaimReport` | how a suite of named claims reports what it found |

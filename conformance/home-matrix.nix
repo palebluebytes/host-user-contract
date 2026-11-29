@@ -66,6 +66,32 @@ in
 {
   assertions = [
     {
+      # ADR-0028: the matrix names systems with a SEAT. A Mac has none, so a row for one is refused
+      # whatever it says — even `{ }`, which reads as the most permissive row there is.
+      name = "home-matrix: a system with no contract seat (aarch64-darwin) is refused, whatever its row";
+      ok =
+        !passes {
+          systems = referenceSystems // {
+            aarch64-darwin = { };
+          };
+        }
+        && !passes {
+          systems = referenceSystems // {
+            aarch64-darwin.gui = false;
+          };
+        }
+        && !passes { systems.not-a-system = { }; };
+    }
+    {
+      # …and every Linux system is admitted, not just the two this fleet happens to use.
+      name = "home-matrix: any Linux system is admitted";
+      ok = passes {
+        systems = referenceSystems // {
+          riscv64-linux = { };
+        };
+      };
+    }
+    {
       name = "home-matrix: a system whose row takes nothing away bakes every mode";
       ok = matrix."x86_64-linux" == modeNames;
     }

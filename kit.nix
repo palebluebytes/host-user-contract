@@ -254,6 +254,11 @@ in
     evalUser = { userFile }: contractLib.evalUserFile userFile;
     # …and its enabled-name projection, so a caller asking that question does not re-derive it.
     inherit (contractLib) enabledModesOf;
+    # bindableSystem `system` → whether a contract seat can exist there (Linux, by nixpkgs' own
+    # parse). Public so a users repo that ALSO builds homes for a machine with no seat — a Mac —
+    # can keep those systems out of its matrix by the contract's own rule rather than a copy of it
+    # (ADR-0028).
+    inherit (contractLib) bindableSystem;
 
     # ── The CHECK KIT — the proofs only a consumer can run, over material only it has ─────────
     # ADR-0025; `check-kit.nix` carries each signature.

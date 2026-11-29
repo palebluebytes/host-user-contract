@@ -211,6 +211,13 @@ A home is **built ahead of time**, so a host can only *pick* one — never adjus
 other reason mode and grant are different words: a grant is the part a bind *can* still confer at
 activation, and a mode is the part it cannot. A user says which modes it runs in, the producer's
 `mkHomeMatrix` says which its systems can build, and what gets published is the intersection.
+A user whose home cannot build on one system says so per mode (`contract.gui.excludedSystems`), and
+that mode is not built there (ADR-0029).
+
+**Only Linux systems.** Everything the producer publishes is for a seat, and the bind and the
+greeter are NixOS modules, so the matrix, `mkContractHome` and `mkContractUser` refuse any system that is not Linux
+(ADR-0028). A Mac still runs a user's home, just not through the contract: the users repo builds it
+from the same declaration.
 
 ---
 
@@ -235,6 +242,7 @@ the claim stays the caller's to write.
 | `mkContractUsers` | `{ pkgs; members; homes }` | the same, for every member |
 | `evalUser` | `{ userFile }` | a user's evaluated declaration — no build |
 | `enabledModesOf` | a declaration | the modes it enables |
+| `bindableSystem` | a system | whether a contract seat can exist there (Linux) |
 | `loadIdentity` | a path | the identity, complete (parsed, checked, defaults filled) |
 | `resolveIdentity` | a partial identity | the same completion, without a file |
 | `renderNixConfig` | settings | a `NIX_CONFIG` string |

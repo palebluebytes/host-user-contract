@@ -224,6 +224,58 @@ let
     assert diag.mustAll it.checks;
     it.mode;
 
+  # BINDABLE SYSTEMS: the systems a contract SEAT can exist on, which is exactly the systems its
+  # consumer half is written for. `bindContractUser` and the greeter are NixOS modules — a
+  # `users.users` account, a systemd oneshot, `runuser`, a lingering user manager — and the home a
+  # producer bakes is shaped for the account that bind realizes (`/home/<u>`, a systemd user
+  # session). So a system that cannot run NixOS has no seat, and anything the producer baked for it
+  # would be a binding artifact nothing can ever bind: the vacuity this file refuses everywhere else.
+  #
+  # The test is NIXPKGS' answer, not a list kept here: a system is bindable when
+  # `lib.systems.elaborate` parses it as Linux. A string it cannot parse at all is not bindable
+  # either — it names no platform, so it names no seat — and `tryEval` keeps that a verdict rather
+  # than a raw parser error.
+  #
+  # A Mac, or any other machine with Nix but no NixOS, still runs a user's HOME — just not through
+  # the contract. Its home is the users repo's own output, built from the same declaration with no
+  # host on the other side (ADR-0028). The day the contract ships a consumer half for another
+  # platform, this predicate is the one edit that admits it.
+  bindableSystem =
+    system:
+    let
+      verdict = builtins.tryEval (lib.isString system && (lib.systems.elaborate system).isLinux);
+    in
+    verdict.success && verdict.value;
+
+  # The one sentence every refusal of a non-bindable system ends on, so the matrix, the home builder
+  # and a user's system exclusions point at the same way out.
+  unbindableWhy =
+    "The contract's consumer half — the bind and the greeter — is a NixOS module, so a system that "
+    + "cannot run NixOS has no seat, and a home or binding artifact baked for it is one no host can "
+    + "ever bind. A machine with Nix but no NixOS (a Mac) runs a home WITHOUT the contract: build "
+    + "it in the users repo from the same declaration (ADR-0028).";
+
+  # The CANONICAL spelling of a system: the double nixpkgs itself keys platforms by
+  # (`x86_64-linux`), which is what `pkgs.stdenv.hostPlatform.system` reads back and therefore what
+  # every system comparison in this file is made against. `x86_64-unknown-linux-gnu` names the same
+  # platform and is bindable, but compared by string it matches nothing — so a user exclusion
+  # spelled that way would pass the bindable check and then exclude nothing, without a word.
+  # `null` for a string nixpkgs cannot parse.
+  canonicalSystemOf =
+    system:
+    let
+      parsed = builtins.tryEval (
+        lib.isString system && lib.isString (lib.systems.elaborate system).system
+      );
+    in
+    if parsed.success && parsed.value then (lib.systems.elaborate system).system else null;
+
+  # The one sentence every refusal of a mode the USER excluded ends on (ADR-0029), so the home
+  # builder and the bake give the same reason.
+  excludedWhy =
+    "The user's own declaration says this mode's home cannot be built for that system, so a home "
+    + "built there anyway is one the user has excluded (ADR-0029).";
+
   # The HOME MATRIX kernel: narrow an upper bound of MODES to what each system bakes, and guard the
   # narrowing. `homeMatrixOver` takes the bound explicitly; the public `mkHomeMatrix` below is this
   # closed over the contract's own mode names. INTERNAL, exposed only so the conformance suite can
@@ -263,6 +315,7 @@ let
       # The subtraction itself: drop every mode this system's seats cannot run.
       matrix = lib.genAttrs systemNames (sys: lib.filter (m: !lib.elem m (unusableIn sys)) upperBound);
 
+      unbindable = lib.filter (sys: !bindableSystem sys) systemNames;
       malformedRows = lib.filter (sys: !lib.isAttrs (rowOf sys)) systemNames;
       nonBoolIn = sys: lib.filter (m: !lib.isBool (rowOf sys).${m}) (settingsIn sys);
       byNonBool = lib.filter (sys: nonBoolIn sys != [ ]) systemNames;
@@ -290,6 +343,17 @@ let
           fix =
             "`systems` is `{ <system> = { <mode> = bool; }; }`: one entry per system this repo "
             + "builds for, `{ }` for a system whose seats can run every mode the contract names.";
+        }
+        # A KEY check, so it reports before any row is read: whatever a row for such a system says,
+        # the system itself has no seat to say it about.
+        {
+          ok = unbindable == [ ];
+          who = "mkHomeMatrix";
+          problem = "system(s) ${showList unbindable} cannot host a contract seat";
+          why = unbindableWhy;
+          fix =
+            "Leave ${showList unbindable} out of the matrix. The matrix names the systems this "
+            + "repo bakes BINDABLE homes for, and only Linux systems have a seat to bind on.";
         }
         {
           ok = malformedRows == [ ];
@@ -386,6 +450,12 @@ let
   # makes for a grant set, and the only shape anything downstream consumes.
   enabledModesOf = decl: lib.filter (m: decl.${m}.enable) modeNames;
 
+  # The enabled modes a declaration EXCLUDES on one system (ADR-0029) — those whose home the user
+  # says cannot be built there. A projection of the declaration, so the fleet that skips them, the
+  # bake that refuses them and the index that records them all read one answer.
+  excludedModesOn =
+    decl: system: lib.filter (m: lib.elem system decl.${m}.excludedSystems) (enabledModesOf decl);
+
   # THE MODE PARAMETERS a declaration carries, per enabled mode — `{ <mode> = { <param> = v; }; }`.
   #
   # A PROJECTION of the mode registry's own `options`, exactly as the declaration schema itself is
@@ -426,6 +496,18 @@ let
       dead = lib.filter (
         m: !decl.${m}.enable && settingsOf decl m != settingsOf untouchedDeclaration m
       ) modeNames;
+      # Per mode, the excluded systems that name no seat. Checked over EVERY mode, enabled or not:
+      # a disabled mode carrying an exclusion is already dead data above, and reports there first.
+      unbindableExclusions = lib.filterAttrs (_: bad: bad != [ ]) (
+        lib.genAttrs modeNames (m: lib.filter (s: !bindableSystem s) decl.${m}.excludedSystems)
+      );
+      # …and the BINDABLE ones spelled other than nixpkgs' own double, which would compare equal to
+      # no system this contract ever builds for and so exclude nothing, silently.
+      misspeltExclusions = lib.filterAttrs (_: bad: bad != [ ]) (
+        lib.genAttrs modeNames (
+          m: lib.filter (s: bindableSystem s && canonicalSystemOf s != s) decl.${m}.excludedSystems
+        )
+      );
     in
     # Ordered so the emptier mistake reports first: a user that runs nowhere at all, then one that
     # configured a session it does not run in.
@@ -451,6 +533,40 @@ let
         + "never reach any host — dead data in the user's own repo, and the likeliest reading is "
         + "that the `enable` line was forgotten.";
       fix = "Enable the mode, or drop what it carries.";
+    };
+    # Last, because it is a mistake about one VALUE of a mode the user does run: an exclusion naming
+    # a system no seat exists on excludes nothing the contract would ever build, so the likeliest
+    # reading is a typo or a hope that the contract can opt a user out of a Mac.
+    assert diag.must {
+      ok = unbindableExclusions == { };
+      who = "contract user";
+      problem =
+        "${showName username} excludes system(s) no contract seat runs on: "
+        + diag.showPer (m: unbindableExclusions.${m}) (lib.attrNames unbindableExclusions)
+        + " (in ${toString userFile})";
+      why = unbindableWhy;
+      fix =
+        "`excludedSystems` names Linux systems this mode's home cannot be built for. Drop the "
+        + "rest — a home for a machine with no NixOS is the users repo's own output, outside the "
+        + "contract.";
+    };
+    assert diag.must {
+      ok = misspeltExclusions == { };
+      who = "contract user";
+      problem =
+        "${showName username} excludes system(s) by a spelling no build is ever keyed by: "
+        + diag.showPer (m: misspeltExclusions.${m}) (lib.attrNames misspeltExclusions)
+        + " (in ${toString userFile})";
+      why =
+        "An exclusion is compared against the system a home is built for, which nixpkgs spells as a "
+        + "double. A triple names the same platform but matches nothing, so it would exclude "
+        + "nothing and say so nowhere.";
+      fix =
+        "Write each as nixpkgs' own double: "
+        + lib.concatMapStringsSep ", " (s: "${s} as ${canonicalSystemOf s}") (
+          lib.unique (lib.concatLists (lib.attrValues misspeltExclusions))
+        )
+        + ".";
     };
     decl;
 
@@ -746,6 +862,9 @@ let
           ;
       };
       username = who.identity.username;
+      # The system this home is built for, read off the caller's own `pkgs` — the same rule every
+      # other site applies, and the value `hostFacts.platform` hands the home.
+      platform = pkgs.stdenv.hostPlatform.system;
       # This mode's own declaration: the home to build, and that session's parameters.
       forMode =
         who.declaration.${mode} or (diag.stop {
@@ -762,6 +881,26 @@ let
         "A home is built from that mode's own `configuration`, so building one the user never "
         + "enabled would publish an empty home under a session shape the user does not run.";
       fix = "Set `contract.${mode}.enable = true;` in this user's `user.nix`, or build another mode.";
+    };
+    # The home this builds is shaped for the account a bind realizes — `/home/<u>` below and a
+    # systemd user session in the baseline — so for a system with no seat it would be a home for an
+    # account that cannot exist. Refused HERE as well as in the matrix, or the matrix's refusal is
+    # only a detour: a producer could call this directly and bake the same wrong home.
+    assert diag.must {
+      ok = bindableSystem platform;
+      who = "mkContractHome";
+      problem = "${showName username}'s home was asked for ${showName platform}, which cannot host a contract seat";
+      why = unbindableWhy;
+      fix = "Build this user's homes for a Linux system, and a Mac's home outside the contract.";
+    };
+    assert diag.must {
+      ok = !lib.elem platform forMode.excludedSystems;
+      who = "mkContractHome";
+      problem = "${showName username} excludes ${showName platform} for ${showName mode}";
+      why = excludedWhy;
+      fix =
+        "Build ${showName mode} for another system, or drop ${showName platform} from "
+        + "`contract.${mode}.excludedSystems` in this user's `user.nix`.";
     };
     homeManagerConfiguration {
       inherit pkgs;
@@ -793,7 +932,7 @@ let
         hostFacts = {
           inherit mode;
           exposed = false;
-          platform = pkgs.stdenv.hostPlatform.system;
+          inherit platform;
         };
       };
     };
@@ -854,12 +993,26 @@ let
       # empty and no host could ever select it, so it is a mistake in the producer's own fold
       # rather than a home to publish.
       unrun = lib.subtractLists modes builtModes;
+      # The modes this user runs in but excluded on THIS system (ADR-0029). Published in the index
+      # beside `modes`, so a bind can tell "the user excluded this system" from "the matrix took the
+      # mode away" — and refused, below, if the producer built a home for one anyway.
+      excludedModes = excludedModesOn who.declaration system;
+      builtExcluded = lib.intersectLists excludedModes builtModes;
     in
     assert diag.must {
       ok = lib.isAttrs homes;
       who = "mkContractUser";
       problem = "`homes` is not an attrset";
       fix = "It is `{ <mode> = home; }`, keyed by the mode each home was built for.";
+    };
+    # The third rung that bakes, after the matrix and `mkContractHome`: a producer that built its
+    # homes some other way still cannot publish binding artifacts for a system with no seat.
+    assert diag.must {
+      ok = bindableSystem system;
+      who = "mkContractUser";
+      problem = "${showName userName}'s homes were handed over for ${showName system}, which cannot host a contract seat";
+      why = unbindableWhy;
+      fix = "Publish this user's binding artifacts for a Linux system, and a Mac's home outside the contract.";
     };
     assert diag.must {
       ok = userName == identity.username;
@@ -887,6 +1040,17 @@ let
         + "put an empty home under a session shape no host could ever select.";
       fix = "Build only the modes the user enables, or enable those modes in its `user.nix`.";
     };
+    assert diag.must {
+      ok = builtExcluded == [ ];
+      who = "mkContractUser";
+      problem =
+        "${showName userName} was handed home(s) for ${showList builtExcluded} on ${showName system}, "
+        + "which its `user.nix` excludes there";
+      why = excludedWhy;
+      fix =
+        "Skip excluded modes when building for ${showName system} (`mkContractFleet` does), or drop "
+        + "the system from those modes' `excludedSystems`.";
+    };
     let
       built = lib.mapAttrs (mode: home: mkContractPackageForHome { inherit pkgs home mode; }) homes;
     in
@@ -902,6 +1066,10 @@ let
         # up under that mode and finds them, whether it selected declaratively or at a greeter.
         modeParams = modeParamsOf who.declaration;
         contractPackages = built;
+        # The modes the user runs in but EXCLUDED on this system — a subset of `modes`, never of
+        # what was built. It is what lets a bind refuse an excluded mode by NAMING the exclusion,
+        # where without it the mode would read as one the home matrix took away (ADR-0029).
+        inherit excludedModes;
       };
     };
 
@@ -1063,13 +1231,19 @@ let
         sys:
         lib.mapAttrs (
           _: member:
-          lib.genAttrs (lib.intersectLists (modesOf sys) (enabledModesOf member.declaration)) (
-            mode:
-            buildHome {
-              inherit member mode;
-              pkgs = pkgsBySystem.${sys};
-            }
-          )
+          # …minus the modes the user EXCLUDED on this system (ADR-0029): a home the user says cannot
+          # be built here is not built, and the index still records why.
+          lib.genAttrs
+            (lib.subtractLists (excludedModesOn member.declaration sys) (
+              lib.intersectLists (modesOf sys) (enabledModesOf member.declaration)
+            ))
+            (
+              mode:
+              buildHome {
+                inherit member mode;
+                pkgs = pkgsBySystem.${sys};
+              }
+            )
         ) members
       );
 
@@ -1403,6 +1577,7 @@ let
               ;
             userModes = index.modes;
             published = publishedNames;
+            excluded = index.excludedModes or [ ];
           }).checks;
         selectModeOver {
           who = "bindContractUser";
@@ -1420,18 +1595,23 @@ let
     })
       { inherit config pkgs; };
 
-  # THE BIND'S OWN TWO REFUSALS, as data — what a bind checks BEFORE it selects. SPLIT (see
-  # `diagnostics.nix`), and this is the split's sharpest case in the repo: the matrix-subtraction
-  # message is not a label on a failure, it IS the requirement. The whole point of that guard is
-  # that it is NOT selection's refusal — one means "this user runs nothing this host runs", the
-  # other "the producer built nothing here for a mode both sides wanted" — and those have different
-  # causes, different fixes and different owners. Under `tryEval` they are one indistinguishable
-  # `success = false`, so "the two refusals are distinguishable" could be proven only by proxy,
-  # through where each fires rather than what either says.
+  # THE BIND'S OWN REFUSALS, as data — what a bind (declarative, or the greeter's) checks BEFORE it
+  # selects. SPLIT (see `diagnostics.nix`), and this is the split's sharpest case in the repo: the
+  # message is not a label on a failure, it IS the requirement. Neither guard is selection's
+  # refusal — that one means "this user runs nothing this host runs", the matrix guard "the
+  # producer built nothing here for a mode both sides wanted", the exclusion guard "the user said
+  # that mode's home cannot be built here" (ADR-0029) — and those have different causes, fixes and
+  # owners. Under `tryEval` they are one indistinguishable `success = false`, so "the refusals are
+  # distinguishable" could be proven only by proxy, through where each fires rather than what
+  # each says.
   #
   # No work of its own: the verdict is selection's. These are the preconditions it runs under.
   bindModeUnguarded =
     {
+      # WHO refuses. A declarative bind by default; the greeter passes its own name, because it runs
+      # these same checks at a login prompt (ADR-0020) and a reader must be able to tell which
+      # path refused.
+      who ? "bindContractUser",
       username,
       system,
       affordances,
@@ -1439,16 +1619,28 @@ let
       runs,
       userModes,
       published,
+      # The modes the USER excluded on this system (ADR-0029), off the index. Defaulted so an index
+      # baked before exclusions existed reads as excluding nothing, which is what it meant.
+      excluded ? [ ],
     }:
     let
       unknownAffordances = lib.subtractLists featureNames (lib.attrNames affordances);
+      # THE USER'S EXCLUSION. The same shape of disagreement as the subtraction below — a mode both
+      # sides run, with no home here — but a different OWNER: the user said this mode's home cannot
+      # be built for this system. Split out of `wantedUnpublished` so each refusal names its own
+      # cause.
+      #
+      # `wantedUnpublished` is every mode both sides want with no home published here, whichever
+      # side is to blame; the two refusals below split it by owner.
+      wantedUnpublished = lib.subtractLists published (lib.intersectLists runs userModes);
+      excludedUnpublished = lib.intersectLists excluded wantedUnpublished;
       # THE MATRIX SUBTRACTION. A mode this host RUNS and this user RUNS IN, which this system's
       # home matrix took AWAY, is a disagreement with no home to bind: the users repo said this
       # system's seats cannot run that mode, and a host on that system affords the feature it is
       # run under. Selection would swallow it — every such mode is absent from `published`, so the
       # fallback quietly picks the floor and activates a terminal home on a graphical seat with NO
       # message. This is why the index carries `modes` as well as `contractPackages`.
-      subtracted = lib.subtractLists published (lib.intersectLists runs userModes);
+      subtracted = lib.subtractLists excluded wantedUnpublished;
     in
     {
       # The subtraction reports BEFORE selection, deliberately: when it empties the published set
@@ -1457,7 +1649,7 @@ let
       checks = [
         {
           ok = unknownAffordances == [ ];
-          who = "bindContractUser";
+          inherit who;
           problem = "affordance(s) that are not features of this contract: ${showList unknownAffordances}";
           why =
             "An affordance names a FEATURE a host confers on an account. A misspelled one would "
@@ -1465,9 +1657,26 @@ let
             + "the host meant.";
           fix = "The features are ${showList featureNames}.";
         }
+        # Before the matrix's refusal: when both fire, the user's own statement is the more
+        # specific cause, and it is the one a host operator cannot fix by editing anything.
+        {
+          ok = excludedUnpublished == [ ];
+          inherit who;
+          problem =
+            "this host runs ${showList runs} and ${showName username} runs in "
+            + "${showList userModes}, but its own declaration excludes ${showList excludedUnpublished} on "
+            + "${showName system}";
+          why =
+            "The user says that home cannot be built for this system, so nothing was published for "
+            + "it here. Binding would fall back to the floor and activate a lesser session with no "
+            + "message at all.";
+          fix =
+            "Bind this user on a seat of another system, or (in the users repo) make the home "
+            + "build for ${showName system} and drop the exclusion.";
+        }
         {
           ok = subtracted == [ ];
-          who = "bindContractUser";
+          inherit who;
           problem =
             "this host runs ${showList runs} and ${showName username} runs in "
             + "${showList userModes}, but ${showList subtracted} is not published for "
@@ -1627,6 +1836,8 @@ in
     runsWith
     evalUserFile
     enabledModesOf
+    excludedModesOn
+    bindableSystem
     ;
 
   # WHAT A GREETER AFFORDS: the safe set, which is EMPTY.

@@ -206,6 +206,10 @@ provisioned by the user's own home module.
 - **matrix subtraction guard** — a mode this host runs and this user runs in, which this system's
   home matrix took away, is a disagreement with no home to bind. Without it, selection would quietly
   fall back to the floor and activate a terminal home on a graphical seat with no message at all.
+- **exclusion refusal** — the same disagreement with a different owner: the mode is missing because
+  the USER excluded it on this system, which the binding index records in `excludedModes`. Checked
+  before the matrix subtraction guard, and worded so a reader never edits a matrix row that took
+  nothing away ([0029](docs/adr/0029-a-user-may-exclude-a-system.md)).
 
 ## The producer surface
 
@@ -217,7 +221,18 @@ provisioned by the user's own home module.
 - **home matrix** — `mkHomeMatrix { systems }`: which modes each system bakes. Declared as
   **subtraction** — a row names only what its seats CANNOT run — because an under-bake is silent and
   an omitted mode must therefore default to baked. A contract that gains a mode bakes it everywhere
-  with no consumer edit.
+  with no consumer edit. Its systems must be **bindable**.
+- **bindable system** — a system a contract seat can exist on: one `lib.systems.elaborate` parses as
+  Linux (`bindableSystem`). The matrix, `mkContractHome`, `mkContractUser` and a user's exclusions
+  admit nothing else,
+  because the consumer half is NixOS modules and a home baked for a seatless system is a binding
+  artifact nothing can bind ([0028](docs/adr/0028-only-bindable-systems.md)). A Mac runs its home
+  WITHOUT the contract: the users repo builds it from the same declaration.
+- **excluded system** — `contract.<mode>.excludedSystems`, the user's own statement that a mode's
+  home cannot be built for a system. Subtractive like a row, and per mode like `configuration`. It
+  narrows what is BUILT, never what the user runs in: `modes` is unchanged and the gap is recorded
+  in the index's `excludedModes`. Must be spelled as nixpkgs' own double (`x86_64-linux`): a triple
+  names the same platform but matches no build, so it is refused rather than left to exclude nothing.
 - **row** vs **modes** — a **row** is what a fleet *declares* into `mkHomeMatrix`
   (`{ <mode> = bool; }`); **modes** is what it *returns* (`[ <mode> ]`). They sit either side of one
   function; a consumer never writes what the fold reads.
@@ -233,7 +248,8 @@ provisioned by the user's own home module.
   the adapter cannot derive, because a CLI fragment carries a user and a mode and has nowhere to put
   a third. A fleet baking for one system is not asked; a multi-system fleet that stays silent is
   refused when the adapter is read, never before.
-- **publication** — a system's row ∩ the modes the user runs in. The fold intersects *before* it
+- **publication** — a system's row ∩ the modes the user runs in, minus the modes the user excludes
+  there. The fold intersects *before* it
   builds, so a home nobody could bind is never built. A system baking none of a user's modes
   publishes an empty index entry there rather than refusing: the matrix is fail-**open** on
   coverage, and the refusal belongs at the bind, where both sides can be named.

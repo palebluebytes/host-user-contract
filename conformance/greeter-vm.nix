@@ -75,6 +75,41 @@ let
   expectedKeysFile = pkgs.writeText "expected-authorized-keys" (
     lib.concatMapStrings (k: "${k}\n") buildTimePlan.authorizedKeys
   );
+
+  # MODE SELECTION AT THE GREETER, over the two shapes the orchestrator hands it (ADR-0029). This
+  # seat runs `gui`. From the binding index the evaluator gets all three mode lists and must run the
+  # BIND's checks before selecting, so a user who runs `gui` but excluded it here is refused by
+  # name instead of being logged into the terminal home. The bare list (the homes-only probe) still
+  # selects as before.
+  indexJson = name: value: pkgs.writeText "published-${name}.json" (builtins.toJSON value);
+  indexBuiltBoth = indexJson "both" {
+    modes = [
+      "cli"
+      "gui"
+    ];
+    excluded = [ ];
+    published = [
+      "cli"
+      "gui"
+    ];
+  };
+  indexExcludedGui = indexJson "excluded" {
+    modes = [
+      "cli"
+      "gui"
+    ];
+    excluded = [ "gui" ];
+    published = [ "cli" ];
+  };
+  indexMatrixTookGui = indexJson "subtracted" {
+    modes = [
+      "cli"
+      "gui"
+    ];
+    excluded = [ ];
+    published = [ "cli" ];
+  };
+  homesOnlyList = indexJson "list" [ "cli" ];
 in
 mkSeatVM {
   name = "contract-greeter-provision";
@@ -185,5 +220,21 @@ mkSeatVM {
     machine.succeed("grep -q 'expected 5 arguments, got 6' /tmp/arity-many.err")
 
     print(machine.succeed("id example; getent passwd example"))
+
+    # ── Mode selection over the binding index (ADR-0029) ───────────────────────────────────
+    # Everything built: the rich mode wins, as before.
+    out = machine.succeed("contract-select-mode example ${indexBuiltBoth}")
+    assert out.strip() == "gui", f"expected gui, got {out!r}"
+    # The user excluded gui on this system: a REFUSAL naming the exclusion, never the floor.
+    machine.fail("contract-select-mode example ${indexExcludedGui} 2> /tmp/excluded.err")
+    err = machine.succeed("cat /tmp/excluded.err")
+    assert "greeter:" in err and "excludes" in err and "home matrix" not in err, err
+    # The home matrix took gui: refused too, and blamed on the matrix rather than the user.
+    machine.fail("contract-select-mode example ${indexMatrixTookGui} 2> /tmp/subtracted.err")
+    err = machine.succeed("cat /tmp/subtracted.err")
+    assert "home matrix" in err and "excludes" not in err, err
+    # The homes-only probe's bare list says nothing about why, so selection alone runs over it.
+    out = machine.succeed("contract-select-mode example ${homesOnlyList}")
+    assert out.strip() == "cli", f"expected cli, got {out!r}"
   '';
 }

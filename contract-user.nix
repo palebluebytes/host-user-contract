@@ -62,6 +62,28 @@
             default = { };
             description = "The home-manager module built for this mode. Two modes may name the same module; a mode with no configuration still yields an account and the contract's home baseline.";
           };
+
+          # THE SYSTEMS THIS MODE'S HOME CANNOT BE BUILT FOR — the user's own opt-out (ADR-0029).
+          #
+          # A fact about the HOME, so it lives beside the home it is about: the graphical home
+          # names an x86-only package, say, while the terminal home builds anywhere. It is per mode
+          # for the reason `configuration` is — a home is built per mode, and it is that content
+          # that fails to build.
+          #
+          # SUBTRACTIVE, like a home-matrix row and for the same reason: a list of the systems a
+          # home CANNOT build for keeps a fleet that adds a system building this user there by
+          # default, where a list of the systems it can would drop the user from it in silence.
+          #
+          # It narrows what is BUILT, never what the user runs in: the mode stays in the binding
+          # index's `modes`, and the system is recorded in its `excludedModes`, so a host that runs
+          # this mode on an excluded system gets a refusal naming the exclusion rather than a quiet
+          # fall back to the floor. Entries must be systems a contract seat can exist on.
+          excludedSystems = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            example = [ "aarch64-linux" ];
+            description = "Systems this mode's home cannot be built for. Nothing is built or published for the mode there, and a host that would bind it there refuses by name. Only bindable (Linux) systems may be named.";
+          };
         }
         # The mode's own PARAMETERS, declared in `modes.nix` beside the mode itself (gui's
         # `desktop`). They sit HERE, on the mode, rather than in a parallel namespace keyed by

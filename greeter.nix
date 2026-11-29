@@ -86,6 +86,7 @@ let
   # spellings is a rule with two behaviours.
   modeSelectEval = import ./greeter/mode-select-eval.nix {
     inherit pkgs;
+    system = pkgs.stdenv.hostPlatform.system;
     # The seat's run set, frozen to store JSON. It can no longer be read out of the contract
     # source — it is a fact about THIS machine — so it joins the two files below as a build-time
     # fact the login-time tools read. That also makes it auditable: `cat` this path and you know

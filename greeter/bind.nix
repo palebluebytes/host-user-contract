@@ -93,9 +93,18 @@ pkgs.writeShellApplication {
     # Neither readable ⇒ no published set, and the evaluator answers with the floor, which every
     # host runs. A seat whose homeBuilder builds something else entirely lands here, which is why
     # it is a warning rather than a refusal.
+    #
+    # The index probe hands over the entry's three mode lists RAW: what the user runs in, what it
+    # excluded on this system, and what was actually built here (`contractPackages`). This script
+    # computes nothing from them. The evaluator runs the bind's own checks over them, so a mode both
+    # sides want with no home here is refused by name, exactly as a declarative bind refuses it,
+    # instead of quietly falling back to the floor (ADR-0029). `or [ ]` keeps an index baked before
+    # exclusions existed reading as excluding nothing.
     published=""
     if published=$(env NIX_CONFIG="$evalConfig" nix eval --json \
-        "$src#contractUsers.$system.$username.modes" 2>/dev/null); then
+        "$src#contractUsers.$system.$username" \
+        --apply 'e: { modes = e.modes; excluded = e.excludedModes or [ ]; published = builtins.attrNames e.contractPackages; }' \
+        2>/dev/null); then
       :
     elif published=$(env NIX_CONFIG="$evalConfig" nix eval --json \
         "$src#homes.$system.$username" --apply builtins.attrNames 2>/dev/null); then

@@ -4,9 +4,10 @@
 # the other half — that the guards which actually matter fill that shape with the right facts —
 # for the sites whose message IS the diagnosis rather than a label on one:
 #
-#   the bind's two refusals            the sharpest case, because the message is the REQUIREMENT.
-#                                      "this user runs nothing this host runs" and "the producer
-#                                      built nothing here for a mode both sides wanted" have
+#   the bind's three refusals          the sharpest case, because the message is the REQUIREMENT.
+#                                      "this user runs nothing this host runs", "the producer
+#                                      built nothing here for a mode both sides wanted" and "the
+#                                      user excluded that mode on this system" (ADR-0029) have
 #                                      different causes, different fixes and different owners — and
 #                                      under `tryEval` they are one indistinguishable failure.
 #   the home matrix's mode-row guard   write a key that is not a mode and the system silently bakes
@@ -82,6 +83,31 @@ let
             "phone"
           ];
           published = [ "gui" ];
+        }).checks;
+      offenders = [
+        "ada"
+        "x86_64-linux"
+        (diag.showList [ "phone" ])
+      ];
+    }
+    # THE BIND, the user's own exclusion (ADR-0029). The same shape as the matrix subtraction — a
+    # mode both sides run with no home here — but the USER said so, and the edit is theirs. It must
+    # name the user, the excluded mode and the system.
+    {
+      name = "the exclusion refusal names the user, the excluded mode and the system";
+      who = "bindContractUser";
+      checks =
+        (bindModeUnguarded {
+          username = "ada";
+          system = "x86_64-linux";
+          affordances = { };
+          runs = bound;
+          userModes = [
+            "gui"
+            "phone"
+          ];
+          published = [ "gui" ];
+          excluded = [ "phone" ];
         }).checks;
       offenders = [
         "ada"
@@ -335,6 +361,20 @@ let
     userModes = [ "gui" ];
     published = [ ];
   };
+  # USER-EXCLUDED: the very same input, except the USER excluded gui on this system. Nothing else
+  # differs, so whatever tells this refusal from the one above is the exclusion and only that.
+  excludedByUser = bindModeUnguarded {
+    username = "ada";
+    system = "x86_64-linux";
+    affordances = { };
+    runs = [
+      "cli"
+      "gui"
+    ];
+    userModes = [ "gui" ];
+    published = [ ];
+    excluded = [ "gui" ];
+  };
   # UNSUPPORTED MODE: nothing was taken away — this user simply runs nothing this host runs.
   unsupported = selectionUnguarded {
     who = "bindContractUser";
@@ -382,6 +422,27 @@ in
           && !lib.hasInfix "x86_64-linux" u
           && !lib.hasInfix "home matrix" u;
       }
+      # ── The user's exclusion is a THIRD, distinguishable refusal (ADR-0029) ───────────────
+      # The same missing home as the matrix subtraction, with a different owner: attributing it
+      # to the matrix would send the reader to edit a row that took nothing away.
+      {
+        name = "refusals: a user-excluded mode is refused by its own message, not the matrix's";
+        ok =
+          let
+            e = problemOf excludedByUser;
+          in
+          e != null
+          && messageOf excludedByUser != messageOf subtracted
+          && !lib.hasInfix "home matrix" e
+          && lib.hasInfix "excludes" e;
+      }
+      {
+        # …and only ONE refusal fires for it: the mode is the user's exclusion, so the matrix check
+        # beside it has nothing left to report.
+        name = "refusals: an excluded mode does not ALSO read as matrix-subtracted";
+        ok = lib.length (lib.filter (c: !c.ok) excludedByUser.checks) == 1;
+      }
+
       # WHICH of the two a reader gets when both would fire is the assert order inside
       # `bindContractUser`, not a property of either kernel — `conformance/turnkey-bind.nix` proves
       # that at the bind. What is provable here is that both DO fire on this input, which is what

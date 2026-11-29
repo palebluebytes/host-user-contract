@@ -630,10 +630,11 @@ in
         ];
     }
     {
-      name = "mkContractUsers: the binding index carries { identity; modes; modeParams; contractPackages }";
+      name = "mkContractUsers: the binding index carries { identity; modes; modeParams; contractPackages; excludedModes }";
       ok =
         lib.attrNames emittedIndex == [
           "contractPackages"
+          "excludedModes"
           "identity"
           "modeParams"
           "modes"

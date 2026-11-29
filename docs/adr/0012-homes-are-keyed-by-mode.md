@@ -46,6 +46,13 @@ against: a rule naming a system the fleet does not bake, a system left unclassif
 unrestrictedness contradicting the rule. An unrestricted system is a row that takes nothing away, so
 there is no second statement for a first to disagree with.
 
+What a row can name is bounded twice. Its **systems** must be ones a contract seat can bind on, which
+means Linux ([0028](0028-only-bindable-systems.md)): a row for a Mac would bake binding artifacts
+nothing can bind. Below the matrix, a **user** can subtract further for itself, per mode
+(`excludedSystems`, [0029](0029-a-user-may-exclude-a-system.md)). That is subtractive for the same
+reason a row is, and it is the user's fact rather than the fleet's, so it lives in the declaration
+and not here.
+
 ## The manifest freezes the mode
 
 `contract-manifest.json`:

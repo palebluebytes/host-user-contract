@@ -168,6 +168,47 @@ in
         }) ? modules;
     }
 
+    # ── SYSTEM EXCLUSIONS (ADR-0029) ──────────────────────────────────────────────────────────
+    {
+      # An exclusion may only name a system a contract seat runs on. A Mac is not one, so excluding
+      # it is either a typo or a hope that the contract can opt a user out of a machine it never
+      # serves (ADR-0028) — a named refusal either way.
+      name = "declaration: excluding a system no contract seat runs on (aarch64-darwin) is a hard error";
+      ok =
+        !(builtins.tryEval (
+          builtins.deepSeq (mkMembers { usersDir = ./fixtures/exclusions/unbindable; }) true
+        )).success;
+    }
+    {
+      # The control: the byte-identical declaration excluding a Linux system reads back, and the
+      # exclusion is there to be read.
+      name = "declaration: excluding a Linux system is accepted and reads back (the control)";
+      ok =
+        (mkMembers { usersDir = ./fixtures/exclusions/bindable; }).arm.declaration.gui.excludedSystems == [
+          "aarch64-linux"
+        ];
+    }
+    {
+      # A triple names a bindable platform, but every comparison is against nixpkgs' own double, so
+      # it would match nothing and exclude nothing — refused rather than silently inert.
+      name = "declaration: excluding a system by a spelling other than nixpkgs' own double is a hard error";
+      ok =
+        !(builtins.tryEval (
+          builtins.deepSeq (mkMembers { usersDir = ./fixtures/exclusions/misspelt; }) true
+        )).success;
+    }
+    {
+      # An exclusion is a SETTING of its mode, so on a mode never enabled it is dead data.
+      name = "declaration: an exclusion on a mode that is never enabled is dead data";
+      ok =
+        !(builtins.tryEval (builtins.deepSeq (mkMembers { usersDir = ./fixtures/exclusions/dead; }) true))
+        .success;
+    }
+    {
+      name = "declaration: `excludedSystems` defaults to excluding nothing";
+      ok = silent.cli.excludedSystems == [ ] && silent.gui.excludedSystems == [ ];
+    }
+
     # ── THE REFERENCE ATOM ───────────────────────────────────────────────────────────────────
     {
       # The portable reference user's real `user.nix`, read by this suite exactly as the producer
