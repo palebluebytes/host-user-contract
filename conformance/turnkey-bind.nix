@@ -21,7 +21,14 @@
   system,
 }:
 let
-  inherit (toolkit) eval evalDeclaration referenceUsersDir;
+  inherit (toolkit)
+    eval
+    evalDeclaration
+    referenceUsersDir
+    # A binding index as `mkContractUser` emits it, around the repo-path package fixtures — no
+    # `modeParams` unless asked, so every index here is also one baked before that field existed.
+    mkIndex
+    ;
   # The two reference atoms this domain borrows, BY ROLE, through the toolkit's reference seam
   # (./toolkit.nix): the users directory a producer bakes from, and the two people in it whose
   # declarations the coin reads. Nothing here names a path into `examples/` or a person in it.
@@ -30,14 +37,6 @@ let
   # the cli-only user is the one a producer can wrongly hand a gui home.
   portableName = portable.name;
   cliOnlyName = cliOnly.name;
-
-  # The repo-path fixture (a plain path, not a derivation) that stands in for a published
-  # contractPackage. `bindContractPackage` reads its manifest at eval time — no build, no IFD. It
-  # is frozen at `mode = "cli"`, which is why every index below that publishes `gui` reaches for
-  # the gui fixture instead: the coupling guard would otherwise refuse the pair, correctly.
-  cliFixture = ./fixtures/reference-contract-package;
-  guiFixture = ./fixtures/reference-contract-package-gui;
-  fixtureFor = mode: if mode == "gui" then guiFixture else cliFixture;
 
   # A real on-disk identity, reused for the binding index and the account assertions. The portable
   # user declares no privileged group; a second identity below declares `wheel` to prove the clamp
@@ -50,25 +49,6 @@ let
     username = "mallory";
     name = "Mallory Claimant";
   };
-
-  # Fabricate a binding index exactly as `mkContractUser` emits it — pure data.
-  # `contractPackages` is keyed by MODE, so its KEY SET is what this user publishes HERE (the modes
-  # it runs in, as the producer's matrix narrowed them) and selection reads exactly that.
-  #
-  # `modes` is the user's own declaration, carried beside the publication so the bind can tell a
-  # mode the user never ran in from one this system's matrix took away. It DEFAULTS to the
-  # published set — the case where the matrix took nothing — so only the subtraction fixture says
-  # otherwise.
-  mkIndex =
-    {
-      identity,
-      published,
-      modes ? published,
-    }:
-    {
-      inherit identity modes;
-      contractPackages = lib.genAttrs published fixtureFor;
-    };
 
   # A SOURCE stand-in: only the `contractUsers.<sys>.<user>` surface a bind reads. It is a plain
   # attrset, which is the point of the argument not being called `usersFlake` — nothing here

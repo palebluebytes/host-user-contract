@@ -60,6 +60,39 @@ rec {
     };
   grant = name: features: { contract.users.${name}.granted = features; };
 
+  # ── The BINDING INDEX side ───────────────────────────────────────────────────────────────────
+  # The repo-path fixture (a plain path, not a derivation) that stands in for a published
+  # contractPackage. `bindContractPackage` reads its manifest at eval time — no build, no IFD. It
+  # is frozen at `mode = "cli"`, which is why every index that publishes `gui` reaches for the gui
+  # fixture instead: the coupling guard would otherwise refuse the pair, correctly.
+  cliFixture = ./fixtures/reference-contract-package;
+  guiFixture = ./fixtures/reference-contract-package-gui;
+  fixtureFor = mode: if mode == "gui" then guiFixture else cliFixture;
+
+  # A binding index exactly as `mkContractUser` emits it — pure data, so a bind reads it with NO
+  # derivation build. `contractPackages` is keyed by MODE, so its KEY SET is what this user
+  # publishes HERE (the modes it runs in, as the producer's matrix narrowed them) and selection
+  # reads exactly that.
+  #
+  # `modes` is the user's own declaration, carried beside the publication so the bind can tell a
+  # mode the user never ran in from one this system's matrix took away. It DEFAULTS to the
+  # published set — the case where the matrix took nothing.
+  #
+  # `modeParams` is the per-mode parameter set (`modeParams.<mode>`). Left null, the index carries
+  # none at all — an index baked before the field existed, which a bind must still read.
+  mkIndex =
+    {
+      identity,
+      published,
+      modes ? published,
+      modeParams ? null,
+    }:
+    {
+      inherit identity modes;
+      contractPackages = lib.genAttrs published fixtureFor;
+    }
+    // lib.optionalAttrs (modeParams != null) { inherit modeParams; };
+
   # The failing assertions of an evaluated system (the matrix domain reads this).
   failing = c: builtins.filter (a: !a.assertion) c.assertions;
 
