@@ -61,8 +61,12 @@ to set the contract's own output aside first ([0027](0027-mode-need-not-change-h
 Publishing the value as data removes the writer and the subtraction together, and leaves the rule
 that **the contract composes no content into a home** true without qualification.
 
-A host on the declarative path is better served too: it reads the parameter at eval time, where it
-can wire its own display manager with it, rather than needing a runtime hook to read a dotfile.
+A host on the declarative path is better served too, though not by reading the index itself: to
+know which parameter applies it would first have to repeat the bind's selection. The bind already
+made that selection, so it hands the seat the result — `contract.display.requestedDesktops`, each
+bound user's `desktop` keyed by user ([0030](0030-build-time-requested-desktops.md)) — at eval time,
+where the host can wire its own display manager with it, rather than needing a runtime hook to read
+a dotfile.
 
 ## Full desktops work, and one launch detail is worth recording
 
@@ -109,7 +113,9 @@ Window managers need no special case. They are `desktops` entries with nothing u
   and never consulted the file.
 - **Thread the desktop from the greeter to the launcher as an argument and publish nothing** —
   rejected, and it is the tempting half-move. It fixes the home-content problem while leaving the
-  value reachable only by something that has already evaluated the user's flake, so a declarative
-  host has no route to it at all — strictly worse than the file, which at least existed. The
-  argument is how the launcher *receives* it; the index is how it is *published*, and both are
-  needed.
+  value reachable only by something that has already evaluated the user's flake, so the build-time
+  bind would have nothing to read and a declarative host no route to it at all — strictly worse
+  than the file, which at least existed. The argument is how the greeter's launcher *receives* it;
+  the index is how it is *published*; and on the declarative path the bind is what reads the index
+  and hands the seat its users' requests ([0030](0030-build-time-requested-desktops.md)). All three
+  are needed.

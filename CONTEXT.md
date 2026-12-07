@@ -94,11 +94,13 @@ two paths disagree about what a machine can run, the greeter is what the design 
   binding index as `modeParams.<mode>` — a projection of the registry's `options`, exactly as the
   declaration schema is — because a parameter is a fact about the user that a seat needs *before*
   it opens anything. A mode declaring none publishes `{ }`.
-- **offered desktops** — the desktops a seat's build-time-bound users declared:
-  `contract.display.desktops`, the `desktop` parameter of every account bound in a mode that carries
-  one, deduplicated, raw. `""` means the user left it to the seat's default. Read-only and derived
-  by the realization, as `display.enabled` is; a greeter-bound user is not in it (the greeter reads
-  the parameter itself). What each name launches is the seat's choice ([0030](docs/adr/0030-build-time-offered-desktops.md)).
+- **requested desktop** — the desktop a build-time-bound user asked a seat for: its entry in
+  `contract.display.requestedDesktops`, `{ <user> = "<desktop>"; }`, the `desktop` parameter of
+  every account a bind selected in a mode that carries one. Raw: `""` means the user left it to the
+  seat's default. Read-only and derived by the realization, as `display.enabled` is; an account no
+  bind wrote, and a greeter-bound user, are not in it (the greeter reads the parameter itself). What
+  the seat makes of a request — which desktops it *offers*, what each name launches — is the seat's
+  choice ([0030](docs/adr/0030-build-time-requested-desktops.md)).
 - **runs** — the modes a host runs: the floor, plus whatever `contract.modes` declares
   (`runsWith`). It **filters the registry** rather than concatenating the declaration, which makes
   the declaration a SET rather than a sequence — order and duplicates wash out, a redundantly

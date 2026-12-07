@@ -49,6 +49,7 @@ an earlier section — read the sections, not the number ranges.
 | [0016](0016-program-scope.md) | Program scope: the `nix-daemon` feature and the package policy |
 | [0028](0028-only-bindable-systems.md) | The contract builds only for systems a seat can bind on |
 | [0029](0029-a-user-may-exclude-a-system.md) | A user may exclude a system, per mode |
+| [0030](0030-build-time-requested-desktops.md) | The bind publishes each user's requested desktop on the build-time path |
 
 ## V — The greeter
 
@@ -59,7 +60,6 @@ an earlier section — read the sections, not the number ranges.
 | [0019](0019-host-is-the-trust-anchor.md) | The host is the sole trust anchor: pinned signers and a pinned eval posture |
 | [0020](0020-runtime-evaluates-the-kernels.md) | Runtime realization evaluates the contract's own kernels |
 | [0021](0021-display-server-agnostic.md) | The contract is display-server agnostic; the seat offers desktops |
-| [0030](0030-build-time-offered-desktops.md) | The contract derives a seat's offered desktops from mode parameters on the build-time path |
 
 ## VI — Proof, and two closed questions
 
