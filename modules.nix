@@ -62,11 +62,20 @@
                 default = floorMode;
                 description = "The session shape this account was bound in. Written by a bind; it decides which mode groups the account needs.";
               };
+              # The PARAMETERS the user declared for that mode, off its binding index (`modeParams.<mode>`),
+              # so a seat-wide fact that depends on them — the offered desktops — derives from the
+              # accounts alone, exactly as the display surface derives from `contract.modes`. Empty for
+              # a mode with no parameters, and for an account assembled by hand.
+              modeParams = lib.mkOption {
+                type = lib.types.attrs;
+                default = { };
+                description = "The mode parameters the user declared for the mode this account was bound in. Written by a bind.";
+              };
             };
           }
         );
         default = { };
-        description = "Per-user identity, grants and bound mode, written by a bind.";
+        description = "Per-user identity, grants, bound mode and its parameters, written by a bind.";
       };
 
       options.contract.exposed = lib.mkEnableOption "an exposed/agent-facing host — a plain fact a host operator records; the contract enforces nothing on it";

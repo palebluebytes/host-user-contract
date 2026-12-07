@@ -256,6 +256,12 @@ in
       ok = greeterHeadless.contract.greeter.runs == runsWith [ ];
     }
     {
+      # The greeter reads a user's `desktop` itself, at login; the build-time derivation knows
+      # nothing about users who arrive that way, and must not pretend to.
+      name = "greeter: a greeter seat with no build-time binds offers no desktops on the build-time path";
+      ok = greeterBound.contract.display.desktops == [ ];
+    }
+    {
       # SELECTION IS SINGLE-SOURCED. The greeter does not re-spell `selectModeOver` in shell: it
       # ships `contract-select-mode`, which evaluates the contract's own kernel at login. The
       # wiring is what needs asserting here — that the tool is actually on the seat — because a

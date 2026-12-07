@@ -1587,13 +1587,22 @@ let
           published = publishedNames;
         };
     in
-    (bindContractPackage {
-      contractPackage = index.contractPackages.${mode};
-      inherit (index) identity;
-      grants = grantsOf affordedNames;
-      inherit runs;
-    })
-      { inherit config pkgs; };
+    lib.mkMerge [
+      (
+        (bindContractPackage {
+          contractPackage = index.contractPackages.${mode};
+          inherit (index) identity;
+          grants = grantsOf affordedNames;
+          inherit runs;
+        })
+        { inherit config pkgs; }
+      )
+      # The selected mode's PARAMETERS, carried onto the account so the seat-wide facts that
+      # depend on them (the offered desktops, ADR-0030) derive from the accounts alone. Inside a
+      # config VALUE, like every other read of `system`. `or { }`: an index baked before
+      # `modeParams` existed reads as declaring none.
+      { contract.users.${index.identity.username}.modeParams = index.modeParams.${mode} or { }; }
+    ];
 
   # THE BIND'S OWN REFUSALS, as data — what a bind (declarative, or the greeter's) checks BEFORE it
   # selects. SPLIT (see `diagnostics.nix`), and this is the split's sharpest case in the repo: the

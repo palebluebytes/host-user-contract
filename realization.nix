@@ -29,6 +29,15 @@ let
   # Does any session shape this host runs need a shared display surface? Read off the mode
   # registry's own flag rather than by naming `gui` (ADR-0009).
   needsDisplay = lib.any (m: modeRegistry.${m}.display or false) runs;
+  # The desktops this seat's accounts were bound to ask for: the `desktop` parameter of every
+  # account bound in a mode that carries one, deduplicated. Read off the registry's own parameter
+  # set rather than by naming `gui` (ADR-0009). An account whose index carried no value (one bound
+  # by hand) asks for "" — the same answer as a user who left it empty: the seat's default.
+  offeredDesktops = lib.unique (
+    lib.concatMap (
+      u: lib.optional ((modeRegistry.${u.mode}.options or { }) ? desktop) (u.modeParams.desktop or "")
+    ) (lib.attrValues users)
+  );
 in
 {
   # A host that runs a display mode needs a shared display surface: neutral, session-agnostic data
@@ -44,6 +53,20 @@ in
     readOnly = true;
     default = needsDisplay;
     description = "This host runs a session shape that needs a shared display surface (derived from `contract.modes`). The session type is the seat's choice, not the contract's.";
+  };
+
+  # THE OFFERED DESKTOPS, on the build-time path (ADR-0030): what the users a bind selected in a
+  # desktop-carrying mode declared, so a host honours each user's `desktop` parameter without
+  # walking the binding index itself. Names pass through RAW — no registry, no mapping to a session
+  # package, no validation; interpreting them, and choosing what "" means, is the seat's business
+  # (ADR-0021). A greeter-bound user is not here: the greeter reads the parameter itself, at login.
+  #
+  # Read-only and default-derived, for the reason `enabled` is.
+  options.contract.display.desktops = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    readOnly = true;
+    default = offeredDesktops;
+    description = "The desktops this seat's bound users declared (the `desktop` parameter of each account bound in a mode that carries one), deduplicated. Raw names: \"\" means the user left it to the seat's default. What each name launches is the seat's choice, not the contract's.";
   };
 
   config = {

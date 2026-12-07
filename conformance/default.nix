@@ -262,6 +262,14 @@ let
         system
         ;
     })
+    (import ./offered-desktops.nix {
+      inherit
+        lib
+        toolkit
+        bindContractUsers
+        system
+        ;
+    })
     # The shipped TESTING surface: the seat harness the VM checks in ./flake.nix are built on, and
     # the only part of this directory anything outside it may name.
     (import ./testing-surface.nix {
