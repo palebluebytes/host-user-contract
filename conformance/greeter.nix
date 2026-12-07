@@ -258,8 +258,8 @@ in
     {
       # The greeter reads a user's `desktop` itself, at login; the build-time derivation knows
       # nothing about users who arrive that way, and must not pretend to.
-      name = "greeter: a greeter seat with no build-time binds offers no desktops on the build-time path";
-      ok = greeterBound.contract.display.desktops == [ ];
+      name = "greeter: a greeter seat with no build-time binds has no requested desktops on the build-time path";
+      ok = greeterBound.contract.display.requestedDesktops == { };
     }
     {
       # SELECTION IS SINGLE-SOURCED. The greeter does not re-spell `selectModeOver` in shell: it

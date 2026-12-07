@@ -262,7 +262,7 @@ let
         system
         ;
     })
-    (import ./offered-desktops.nix {
+    (import ./requested-desktops.nix {
       inherit
         lib
         toolkit

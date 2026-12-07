@@ -62,14 +62,24 @@
                 default = floorMode;
                 description = "The session shape this account was bound in. Written by a bind; it decides which mode groups the account needs.";
               };
-              # The PARAMETERS the user declared for that mode, off its binding index (`modeParams.<mode>`),
-              # so a seat-wide fact that depends on them — the offered desktops — derives from the
-              # accounts alone, exactly as the display surface derives from `contract.modes`. Empty for
-              # a mode with no parameters, and for an account assembled by hand.
+              # The PARAMETERS the user declared for that mode, off its binding index
+              # (`modeParams.<mode>`), so a seat-wide fact that depends on them — the requested
+              # desktops — derives from the accounts alone, exactly as the display surface derives
+              # from `contract.modes`.
+              #
+              # The BIND's to write and nobody else's: internal, and `unique` — exactly one
+              # definition — so a host defining it beside a bind is an eval error rather than a way
+              # to speak for a user (ADR-0030). Not `readOnly`: that counts the option default as a
+              # definition, so the bind could never write it at all. null means no bind wrote it —
+              # an account assembled by hand asks for nothing. The values were typed by the mode
+              # registry where the user declared them; this field only carries them.
               modeParams = lib.mkOption {
-                type = lib.types.attrs;
-                default = { };
-                description = "The mode parameters the user declared for the mode this account was bound in. Written by a bind.";
+                type = lib.types.unique {
+                  message = "`modeParams` is written by the contract's bind alone; a host cannot speak for a user's mode parameters.";
+                } (lib.types.nullOr (lib.types.attrsOf lib.types.raw));
+                default = null;
+                internal = true;
+                description = "The mode parameters the user declared for the mode this account was bound in, or null if no bind wrote it. Written by a bind, never by a host.";
               };
             };
           }

@@ -29,14 +29,12 @@ let
   # Does any session shape this host runs need a shared display surface? Read off the mode
   # registry's own flag rather than by naming `gui` (ADR-0009).
   needsDisplay = lib.any (m: modeRegistry.${m}.display or false) runs;
-  # The desktops this seat's accounts were bound to ask for: the `desktop` parameter of every
-  # account bound in a mode that carries one, deduplicated. Read off the registry's own parameter
-  # set rather than by naming `gui` (ADR-0009). An account whose index carried no value (one bound
-  # by hand) asks for "" — the same answer as a user who left it empty: the seat's default.
-  offeredDesktops = lib.unique (
-    lib.concatMap (
-      u: lib.optional ((modeRegistry.${u.mode}.options or { }) ? desktop) (u.modeParams.desktop or "")
-    ) (lib.attrValues users)
+  # What each account a bind wrote parameters for asks of the seat by way of a desktop: the
+  # `desktop` parameter, keyed by user. Generic over MODES — it names no `gui` — but keyed on the
+  # parameter NAME `desktop`; the bind has already filled in every parameter its mode carries, so
+  # presence here is the registry's answer, not a fallback.
+  requestedDesktops = lib.mapAttrs (_: u: u.modeParams.desktop) (
+    lib.filterAttrs (_: u: u.modeParams != null && u.modeParams ? desktop) users
   );
 in
 {
@@ -55,18 +53,20 @@ in
     description = "This host runs a session shape that needs a shared display surface (derived from `contract.modes`). The session type is the seat's choice, not the contract's.";
   };
 
-  # THE OFFERED DESKTOPS, on the build-time path (ADR-0030): what the users a bind selected in a
-  # desktop-carrying mode declared, so a host honours each user's `desktop` parameter without
-  # walking the binding index itself. Names pass through RAW — no registry, no mapping to a session
-  # package, no validation; interpreting them, and choosing what "" means, is the seat's business
-  # (ADR-0021). A greeter-bound user is not here: the greeter reads the parameter itself, at login.
+  # THE REQUESTED DESKTOPS, on the build-time path (ADR-0030): `{ <user> = "<desktop>"; }` for
+  # each account a bind selected in a mode that carries a `desktop` parameter, so a host honours
+  # each user's choice without walking the binding index itself. Values pass through RAW — no
+  # registry, no mapping to a session package, no validation; what each name launches, and what ""
+  # means, is the seat's business (ADR-0021). The set of names is the consumer's
+  # `unique (attrValues …)`. A greeter-bound user is not here: the greeter reads the parameter
+  # itself, at login.
   #
   # Read-only and default-derived, for the reason `enabled` is.
-  options.contract.display.desktops = lib.mkOption {
-    type = lib.types.listOf lib.types.str;
+  options.contract.display.requestedDesktops = lib.mkOption {
+    type = lib.types.attrsOf lib.types.str;
     readOnly = true;
-    default = offeredDesktops;
-    description = "The desktops this seat's bound users declared (the `desktop` parameter of each account bound in a mode that carries one), deduplicated. Raw names: \"\" means the user left it to the seat's default. What each name launches is the seat's choice, not the contract's.";
+    default = requestedDesktops;
+    description = "The desktop each bound user asked for, keyed by user: the `desktop` parameter of every account a bind selected in a mode that carries one. Raw names; \"\" means the user left it to the seat's default. What each name launches is the seat's choice, not the contract's.";
   };
 
   config = {

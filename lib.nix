@@ -1598,10 +1598,20 @@ let
         { inherit config pkgs; }
       )
       # The selected mode's PARAMETERS, carried onto the account so the seat-wide facts that
-      # depend on them (the offered desktops, ADR-0030) derive from the accounts alone. Inside a
-      # config VALUE, like every other read of `system`. `or { }`: an index baked before
-      # `modeParams` existed reads as declaring none.
-      { contract.users.${index.identity.username}.modeParams = index.modeParams.${mode} or { }; }
+      # depend on them (the requested desktops, ADR-0030) derive from the accounts alone. Inside a
+      # config VALUE, like every other read of `system`.
+      #
+      # THE ONE place a missing parameter is normalised: projected onto the mode registry's own
+      # parameter set, each one the index does not carry taking the registry's default. So an index
+      # baked before `modeParams` existed reads as a user who declared nothing, and every reader
+      # downstream sees the mode's full parameter set or none at all.
+      {
+        contract.users.${index.identity.username}.modeParams =
+          let
+            defaults = lib.mapAttrs (_: o: o.default) (modeRegistry.${mode}.options or { });
+          in
+          defaults // lib.intersectAttrs defaults (index.modeParams.${mode} or { });
+      }
     ];
 
   # THE BIND'S OWN REFUSALS, as data — what a bind (declarative, or the greeter's) checks BEFORE it
