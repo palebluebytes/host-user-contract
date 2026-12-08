@@ -94,7 +94,7 @@ let
     }
   ) identityOptions;
   # The manifest module: the single owner of the `contract-manifest.json` schema — the seam
-  # `mkContractPackage` writes through and `bindContractPackage` reads through.
+  # `mkContractPackage` writes through and a follow reads the built home's mode through.
   manifest = import ./manifest.nix { inherit lib; };
 
   # The check kit: the proofs a CONSUMER runs over its own repo (ADR-0025).
@@ -181,8 +181,8 @@ in
   inherit (identityJson) identityFile identitySchema;
 
   # ── Public FUNCTIONS ─────────────────────────────────────────────────────────────────────────
-  # The package-level kernels (mkContractPackage/mkContractPackageForHome/bindContractPackage) stay
-  # INTERNAL — see `internal` below.
+  # The package-level kernels (mkContractPackage/mkContractPackageForHome) and the bind's data half
+  # (bindAccount/readMember) stay INTERNAL — see `internal` below.
   lib = {
     inherit (contractLib) renderNixConfig;
 
@@ -339,6 +339,12 @@ in
       bindModeUnguarded
       ;
     inherit (checkKit) memberChecksUnguarded;
+    # The bind, split at its one read (ADR-0011): `readMember` reads a pinned source as data, and
+    # `bindAccount` is everything after it. The suite drives the second with fabricated members and
+    # proves the first against a committed source tree; `published` is the index's own renderer
+    # and reader, so a fabricated member is rendered exactly as `publish` renders a real one.
+    inherit (contractLib) bindAccount readMember;
+    inherit published;
     # The package-level kernels the public surface bakes and binds THROUGH.
     inherit (contractLib)
       mkContractPackage

@@ -50,7 +50,8 @@ in
   renderPublished = entriesBySystem: {
     version = contractVersion;
     systems = lib.mapAttrs (_: e: {
-      inherit (e) modes modeParams;
+      inherit (e) modes;
+      modeParams = e.modeParams or { };
       excludedModes = e.excludedModes or [ ];
       homes = lib.attrNames e.contractPackages;
     }) entriesBySystem;

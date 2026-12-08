@@ -26,7 +26,7 @@ silently when mistyped.
 Each entry has **real call sites that cannot get the result any other way without re-typing a
 contract rule**, and is **not a second spelling of anything kept**. The test is applied by
 subtraction: functions with no caller were internalized, and the package-level kernels
-(`mkContractPackage`, `mkContractPackageForHome`, `bindContractPackage`) live in `kit.internal`
+(`mkContractPackage`, `mkContractPackageForHome`) live in `kit.internal`
 where the conformance suite can prove them in isolation.
 
 The recurring **tell** that a rule belonged here was a producer holding both the rule *and the proof

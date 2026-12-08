@@ -8,8 +8,9 @@
 #              reads that index, selects the mode this host runs, and realizes the account.
 #
 # `mkContractUser`/`mkContractUsers`/`mkContractHome` sit under the fleet for producers whose bake
-# is not a full cross-product; `mkContractPackage`/`mkContractPackageForHome`/`bindContractPackage`
-# are the INTERNAL package-level kernels every public entry point speaks through.
+# is not a full cross-product; `mkContractPackage`/`mkContractPackageForHome` are the INTERNAL
+# package-level kernels every public entry point speaks through, and `bindAccount` is the bind with
+# its one read (`readMember`) taken out.
 {
   lib,
   registry,
@@ -597,8 +598,8 @@ let
       # RESOLVED at the write site, which is the one place every bind funnels through. The host
       # surface is `readOnly` and carries no option defaults (modules.nix), so an incomplete record
       # leaves the optional fields with no value at all — and `accountPlan` reads `sshKey` and
-      # `trustedKeys` off every account. A caller handing a raw identity (`bindContractPackage` is
-      # given one directly) therefore cannot be asked to remember; idempotent, so a record that
+      # `trustedKeys` off every account. A caller handing a raw identity (`bindAccount` is given
+      # one directly) therefore cannot be asked to remember; idempotent, so a record that
       # already came through `loadIdentity` passes untouched (ADR-0005).
       identity = resolveIdentity identity;
       granted = grants;
@@ -1440,11 +1441,30 @@ let
       username,
       affordances ? { },
     }:
-    { config, pkgs, ... }:
+    bindAccount (
+      readMember { inherit source username; }
+      // {
+        inherit url username affordances;
+      }
+    );
+
+  # A file in a source. A PATH source stays a path, so reading it never needs it copied into the
+  # store first (a lazy-trees evaluation that copies nothing — `nix flake check` — cannot read a
+  # path's virtual store copy); a flake input, or any string, is its store path.
+  atSource = source: rel: if builtins.isPath source then source + "/${rel}" else "${source}/${rel}";
+
+  # readMember: the bind's whole READ of a pinned source — one user's identity and published index,
+  # as data, with the missing index a named refusal. Everything after it works on data, so the
+  # conformance suite drives `bindAccount` with fabricated members and proves this reader
+  # separately, against a committed source tree.
+  readMember =
+    { source, username }:
     let
-      system = pkgs.stdenv.hostPlatform.system;
-      memberDir = "${source}/${published.memberDirOf username}";
-      indexFile = "${memberDir}/${published.publishedFileName}";
+      memberDir = atSource source (published.memberDirOf username);
+      indexFile = memberDir + "/${published.publishedFileName}";
+    in
+    {
+      identity = loadIdentity (memberDir + "/identity.json");
       index =
         if builtins.pathExists indexFile then
           published.readPublished indexFile
@@ -1457,13 +1477,28 @@ let
               + "realize the account without evaluating the user's Nix.";
             fix = "Publish the user in the users repo, then move this host's pin to that commit.";
           };
+    };
+
+  # bindAccount: the bind over DATA — a member as `readMember` returns it, the URL its home is
+  # followed from, and what this host affords. Internal: a host reaches it only through
+  # `bindContractUser`.
+  bindAccount =
+    {
+      identity,
+      index,
+      url ? null,
+      username,
+      affordances ? { },
+    }:
+    { config, pkgs, ... }:
+    let
+      system = pkgs.stdenv.hostPlatform.system;
       entry =
         index.systems.${system} or (diag.stop {
           who = "bindContractUser";
           problem = "${showName username}'s published index says nothing about ${showName system}";
           fix = "Does the users repo's home matrix build for ${showName system}?";
         });
-      identity = loadIdentity "${memberDir}/identity.json";
       affordedNames = grantedNamesOf affordances;
       runs = runsWith config.contract.modes;
       signers = config.contract.trustedSigners.${username} or [ ];
@@ -1503,7 +1538,9 @@ let
     };
     lib.mkMerge [
       {
-        contract.users.${username} =
+        # Forcing the MODE first means any read of the account runs the bind's refusals: a bind
+        # that refuses cannot half-realize an account whose grant still reads fine.
+        contract.users.${username} = builtins.seq mode (
           assert lib.assertMsg (signers != [ ]) (
             "contract: bindContractUser: ${username}'s home is followed, but this host pins no "
             + "signer for that principal. Set `contract.trustedSigners.${username} = [ \"ssh-ed25519 …\" ];` — "
@@ -1521,7 +1558,8 @@ let
                 defaults = lib.mapAttrs (_: o: o.default) (modeRegistry.${mode}.options or { });
               in
               defaults // lib.intersectAttrs defaults (entry.modeParams.${mode} or { });
-          };
+          }
+        );
       }
       (follow.followConfig {
         inherit
@@ -1717,8 +1755,8 @@ let
             lib.filterAttrs (
               n: t:
               t == "directory"
-              && builtins.pathExists "${source}/${published.memberDirOf n}/${published.publishedFileName}"
-            ) (builtins.readDir "${source}/users")
+              && builtins.pathExists (atSource source "${published.memberDirOf n}/${published.publishedFileName}")
+            ) (builtins.readDir (atSource source "users"))
           );
       names = lib.unique ((lib.optionals all publishedByDefault) ++ lib.attrNames users);
       # An entry's AFFORDANCES: everything in it that is not a bind setting. The guard below is what
@@ -1784,6 +1822,8 @@ in
     selectionUnguarded
     homeMatrixUnguarded
     bindModeUnguarded
+    bindAccount
+    readMember
     runsWith
     evalUserFile
     enabledModesOf
