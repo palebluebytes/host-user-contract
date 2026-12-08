@@ -10,8 +10,9 @@ writes and the values the contract writes back:
 contract.modes = [ "gui" ];                 # written by the operator
 contract.packagePolicy.allowedPrograms = […];
 contract.exposed = true;
-contract.users.<u> = { identity; granted; mode; };   # written by a bind
-contract.display.enabled                             # derived, readOnly
+contract.users.<u> = { identity; granted; mode; modeParams; };  # written by a bind
+contract.display.enabled                                        # derived, readOnly
+contract.display.requestedDesktops                              # derived, readOnly
 ```
 
 The user's own declaration lives under the **same word**, in its `user.nix`, on the other

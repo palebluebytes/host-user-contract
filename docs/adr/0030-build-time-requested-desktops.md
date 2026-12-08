@@ -36,9 +36,12 @@ one user a different desktop was to switch it on fleet-wide, over every other us
 The mechanism is small. The bind already reads the user's index to select a mode. It now also
 carries that mode's parameters onto the account, as `contract.users.<u>.modeParams`, beside the
 `mode` it already writes there, projected onto the mode registry's parameter set with each missing
-one at the registry's default — the one place a missing value is normalised. That field is internal
-and admits exactly one definition, the bind's, so a host cannot write through it to speak for a
-user. The realization derives the seat-wide set from the accounts alone, just as it derives
+one at the registry's default — the one place a missing value is normalised. An index baked before
+`modeParams` existed therefore asks for every parameter's default: a gui user from such an index
+requests `""`, the seat's default. The field is internal and **held**, in the posture of a bound
+account's identity ([0005](0005-identity-is-inert-data.md)): read-only with no default, so the
+bind's definition is the only one there can be, and a host defining it beside the bind — `mkForce`
+included — is an eval error, not an override. The realization derives the seat-wide set from the accounts alone, just as it derives
 `display.enabled` from `contract.modes`. It is generic over modes — it never names `gui`
 ([0009](0009-host-declares-modes.md)) — but keyed on the parameter *name* `desktop`.
 
@@ -65,8 +68,17 @@ seat with no build-time binds the set is empty, and that emptiness means *no bui
 - **No desktop has to be a fleet default any more.** A seat offers a desktop because a user bound
   there asked for it, or left the choice to the seat.
 - **Adding a desktop is still a host edit**, never a contract release.
-- **`contract.users.<u>` gains an internal `modeParams`**, written by the bind alone. An account
-  assembled by hand carries none and asks for nothing.
+- **`contract.users.<u>` gains an internal `modeParams`**, written by the bind, and a read-only
+  `requestedDesktop` derived from it. An account assembled by hand carries none and asks for
+  nothing.
+- **The hold protects a bound account, not a hand-made one.** On an account no bind wrote, a host
+  that defines `modeParams` is the only definition, and nothing in the module system tells a bind's
+  definition from a host's — `_file` is author-controlled, as [0005](0005-identity-is-inert-data.md)
+  found when it tried exactly that. A check that caught the accident and passed the intent would be
+  trusted for more than it does, so there is none. A host that writes the field is binding that
+  account by hand, which the trust anchor may ([0019](0019-host-is-the-trust-anchor.md)); the field
+  is internal, and never a documented surface of a host's. What the contract guarantees is that no
+  host can override what a bind wrote.
 
 ## Considered alternatives
 
