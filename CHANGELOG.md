@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.2.0](https://github.com/palebluebytes/host-user-contract/compare/host-user-contract-v0.1.1...host-user-contract-v0.2.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* `source` is a pinned source tree, not a users flake, and `contractUsers` is no longer read; every bind needs a `url` and `contract.trustedSigners.<user>`. The producer publishes, per member, `users/<u>/published.json` (a new versioned schema), `contract.serial` and `contract.sig`, a signature over the serial and the whole tree; earlier signatures do not verify, and every member re-signs on every publish. `bindContractPackage` and the boot-time contract-activate unit are gone. `contract.greeter.homeBuilder` is renamed `contract.homeBuilder` and narrowed from str to path. `contract-greeter-bind` no longer prompts or launches the session: it reads URL, username and password on stdin and prints `ok <desktop>`, and greetd's default session is the new `contract-greeter` UI. A walk-up URL must be https, github:, gitlab:, sourcehut: or a /nix/store path; a home without a readable contract-manifest.json is refused.
+
+### Features
+
+* bind an account from a published source and follow its signed home ([#126](https://github.com/palebluebytes/host-user-contract/issues/126)) ([9fbf451](https://github.com/palebluebytes/host-user-contract/commit/9fbf451a8db69d36637ede8c3722c5bf1a751724))
+* **contract:** key the build-time desktops by user as requestedDesktops ([254b321](https://github.com/palebluebytes/host-user-contract/commit/254b321e7653f6c5af1db96166597a53cb327b42))
+* **contract:** publish a seat's offered desktops on the build-time path ([e2e67a5](https://github.com/palebluebytes/host-user-contract/commit/e2e67a511971f212f546aa5b778dc3d5ad7f2ff7))
+* let a user exclude systems per mode, and build only for bindable ones ([1a72a88](https://github.com/palebluebytes/host-user-contract/commit/1a72a884a6b25c3a27fa4c69a1073aeb8b800325))
+
+
+### Bug Fixes
+
+* **contract:** hold a bound account's modeParams against mkForce ([37a270d](https://github.com/palebluebytes/host-user-contract/commit/37a270d8054580d35a5a9155c5c8fb44d80f06bf))
+
+
+### Documentation
+
+* **adr:** record requested desktops and file the record under the seam ([d541e22](https://github.com/palebluebytes/host-user-contract/commit/d541e22310883ad2e7979753f81821f21f33391c))
+* **adr:** record why offered desktops derive from mode parameters at build time ([93e03ca](https://github.com/palebluebytes/host-user-contract/commit/93e03ca91723f59461c476ac1664eb927e221edc))
+* **adr:** state what the hold on modeParams protects, and list the new options ([4ac9510](https://github.com/palebluebytes/host-user-contract/commit/4ac9510a7019331706c5e4aa4f4aeda99243d73a))
+* **research:** measure the posture floor and unlock KDF parameters ([#114](https://github.com/palebluebytes/host-user-contract/issues/114)) ([e25cdc5](https://github.com/palebluebytes/host-user-contract/commit/e25cdc5f53d3619666c9496d5667143a9e1e1fe5))
+* **research:** survey key delivery at an unfamiliar machine ([#105](https://github.com/palebluebytes/host-user-contract/issues/105)) ([cc87d1f](https://github.com/palebluebytes/host-user-contract/commit/cc87d1fb10778e86c3142f736f1534a91fc27f29))
+* **research:** survey the desktop secret-unlock surface ([#106](https://github.com/palebluebytes/host-user-contract/issues/106)) ([2232f80](https://github.com/palebluebytes/host-user-contract/commit/2232f806db569367703a8cac919c463b006de750))
+
 ## [0.1.1](https://github.com/palebluebytes/host-user-contract/compare/host-user-contract-v0.1.0...host-user-contract-v0.1.1) (2026-08-24)
 
 
