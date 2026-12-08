@@ -1713,6 +1713,27 @@ let
       # No `system` is read here, deliberately — see `publishedByDefault`. Each per-user bind reads
       # its own, inside a config value, where it is safe.
       #
+      # WHERE each user's home is followed from: its own `url`, else the default — but only when it also
+      # takes the default SOURCE. A user who names their own source and no URL would otherwise follow
+      # the default repo's tree while being bound from another's: `url` is the same source, unpinned.
+      urlFor =
+        name:
+        let
+          own = users.${name} or { };
+        in
+        own.url or (
+          if own.source or null == null then
+            url
+          else
+            diag.stop {
+              who = "bindContractUsers";
+              problem = "${showName name} names its own `source` but no `url` to follow its home from";
+              why =
+                "A user's `url` is their source, unpinned. The default `url` follows the default "
+                + "source, so it cannot stand in for a source this user names for themselves.";
+              fix = "Give the entry the URL its source is fetched from — `${name} = { source = …; url = \"git+ssh://…\"; };`.";
+            }
+        );
       # WHERE each user comes from: its own `source` if it named one, else the default. Stated once
       # so the two guards below and the bind itself cannot disagree about it.
       sourceFor =
@@ -1797,7 +1818,7 @@ let
         name:
         (bindContractUser {
           source = sourceFor name;
-          url = users.${name}.url or url;
+          url = urlFor name;
           username = name;
           affordances = affordancesOf name;
         })

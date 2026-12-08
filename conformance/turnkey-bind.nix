@@ -417,8 +417,19 @@ let
   mixed = boundBy {
     source = threeUp;
     all = true;
-    users.contractor.source = elsewhere;
+    users.contractor = {
+      source = elsewhere;
+      url = "path:/conformance/elsewhere";
+    };
   };
+  # …and the same entry with no `url` of its own: the default URL follows the DEFAULT source, so it
+  # cannot stand in for one this user names.
+  ownSourceNoUrl =
+    builtins.tryEval
+      (boundBy {
+        source = threeUp;
+        users.contractor.source = elsewhere;
+      }).contract.users.contractor.mode;
   strayKey = builtins.tryEval (
     builtins.deepSeq
       (boundBy {
@@ -772,6 +783,12 @@ in
     {
       name = "bindContractUser: a bind with no URL to follow the home from is a named error";
       ok = !urlless.success;
+    }
+    {
+      # `url` is the user's source, unpinned: a user bound from their own source never silently
+      # follows the default repo's tree.
+      name = "bindContractUsers: a per-user source with no per-user url is a named error";
+      ok = !ownSourceNoUrl.success;
     }
     {
       # A source cannot vouch for itself (ADR-0019): with no key pinned for the principal, nothing
