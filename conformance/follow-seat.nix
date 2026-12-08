@@ -19,6 +19,7 @@
 #   publish     testScript lines that put the source at `url` and sign the member, i.e. a publish.
 #   signServed  testScript lines that sign what is served now — publishing a tree already pushed.
 #   push        a shell command that commits and pushes what is served, unsigned.
+#   git         git on the publisher's working tree, as the publisher.
 #   served      the publisher's working tree, for a VM to change before it pushes or signs.
 #   vanish      testScript lines that take the remote away, as a forge that cannot be reached.
 #
@@ -74,6 +75,7 @@ in
   inherit
     username
     served
+    git
     push
     signServed
     ;

@@ -69,7 +69,26 @@ pkgs.writeShellApplication {
     # as a follow fetches it: no registry, the repo's nixConfig ignored, and a fresh fetcher cache, so
     # an unreachable source fails rather than logging a returning user in on the tree they had last
     # time. One attempt, not a follow's six: a person is waiting at the prompt, and may try again.
-    src=$(contract-fetch-source "$flake" 1 | jq -r .path)
+    #
+    # A STRANGER typed this URL, before any authentication, and this helper is root. So the fetch
+    # may reach only what anyone could: a REMOTE source, or a path already in the (world-readable)
+    # store — never a local file, which would copy whatever root can read into the store for all to
+    # see. And it carries none of the host's credentials: no git config or credential helper, no
+    # access token, no netrc, no ssh key (no ssh scheme at all), so a private repository the host
+    # can reach is not one a walk-up can fetch.
+    case "$flake" in
+      https://* | git+https://* | tarball+https://* | file+https://* | github:* | gitlab:* | sourcehut:* | path:/nix/store/*) ;;
+      *)
+        echo "greeter: '$flake' is not a source a walk-up login may fetch — give an https:// (or github:/gitlab:/sourcehut:) URL" >&2
+        exit 1
+        ;;
+    esac
+    fetchHome=$(mktemp -d)
+    trap 'rm -rf "$fetchHome"' EXIT
+    src=$(env HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      NIX_CONFIG="access-tokens =
+    netrc-file = /dev/null" \
+      contract-fetch-source "$flake" 1 | jq -r .path)
 
     # 3. authenticate EVAL-FREE (jq + crypt + Tier-1 signature) before any user Nix.
     printf '%s\n' "$password" | contract-greeter-auth "$src" "$username" "$tier" "$signers"

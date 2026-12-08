@@ -110,6 +110,7 @@ let
   published = import ./published.nix { inherit lib manifest; };
   follow = import ./follow.nix {
     inherit lib published;
+    inherit (manifest) manifestFileName;
     inherit (contractLib) renderNixConfig tier1EvalConfig;
   };
 

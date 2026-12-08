@@ -16,6 +16,7 @@
 {
   lib,
   published,
+  manifestFileName,
   renderNixConfig,
   tier1EvalConfig,
 }:
@@ -23,8 +24,17 @@ let
   inherit (published)
     publishedIndexOf
     signatureOf
+    serialOf
     signedSetScript
     ;
+
+  # What a signature actually covers: the publish's serial, then the signed set (./published.nix).
+  # The serial rides INSIDE the signed payload but outside the tree, so it is authenticated for
+  # this user without changing any other member's signed set. Shell; `$1` is the serial.
+  payloadScript = ''
+    printf 'contract-serial %s\n' "$1"
+    signed_set
+  '';
 
   # Every nix call on a source: the source's own nixConfig is ignored, and no registry is consulted —
   # not the global one, not the system's, not the user's. The URL is the source, never a name a
@@ -55,6 +65,19 @@ let
     system: user: mode:
     "contractUsers.${system}.${user}.contractPackages.${mode}";
 
+  # The lock entries a host refuses to fetch: an input READ OFF THE HOST'S OWN FILESYSTEM — an
+  # absolute path outside the store, or a `file:` git, tarball or file URL. The fetch runs as root,
+  # and the source's author picks the path; a store path, a path inside the source itself, or a
+  # remote is something they could have published anyway. Shell, reading `$src`; prints the
+  # offending URLs, one per line.
+  localLockInputsScript = ''
+    jq -r '.nodes[] | .locked? // empty
+        | select(
+            (.type == "path" and (.path | startswith("/")) and (.path | startswith("/nix/store/") | not))
+            or ((.type == "git" or .type == "tarball" or .type == "file") and (.url | startswith("file:"))))
+        | .path // .url' "$src/flake.lock"
+  '';
+
   # The builder a host gets when it binds none (`contract.homeBuilder = null`). Invoked as
   # `<builder> <src> <user> <mode>` with the posture in NIX_CONFIG; prints the package.
   defaultBuilder =
@@ -71,12 +94,18 @@ let
         pkgs.openssh
         pkgs.coreutils
         pkgs.findutils
+        pkgs.gnused
+        pkgs.git
       ];
     in
     {
-      # contract-sign [--unchecked] <user> <private-key>: sign `user`'s signed set in the source at
-      # $PWD and write the signature beside their index. The producer's last step before committing
-      # a publish.
+      # contract-sign [--unchecked] <user> <private-key>: sign the source at $PWD for `user`, writing
+      # their serial and signature beside their index. The producer's last step before committing
+      # a publish; with several members, each is signed, since any commit changes every member's
+      # signed set (./published.nix).
+      #
+      # The serial is the time of signing, or one past the last serial if the clock says otherwise,
+      # so it only grows: a follower refuses a tree whose serial is older than the home it runs.
       #
       # Before it signs, it checks the one rule following puts on the producer (ADR-0011): every
       # home the index publishes EVALUATES with import-from-derivation off, the posture a follower
@@ -95,31 +124,47 @@ let
           user=$1
           key=$2
           signed_set() { ${signedSetScript} }
+          payload() { ${payloadScript} }
           index="${publishedIndexOf "$user"}"
           [ -f "$index" ] || {
             echo "contract-sign: $index is missing — render the index first" >&2
             exit 1
           }
           if [ "$check" = 1 ]; then
-            jq -r '.systems // {} | to_entries[] | .key as $s | .value.homes[] | "\($s) \(.)"' "$index" |
-              while read -r system mode; do
-                attr="${homeAttr "$system" "$user" "$mode"}"
-                nix ${nixArgs} --option allow-import-from-derivation false \
-                  eval --raw "path:$PWD#$attr.drvPath" >/dev/null || {
-                  echo "contract-sign: $attr does not evaluate with import-from-derivation off — a follower could not build it" >&2
-                  exit 1
-                }
-              done
+            homes=$(jq -r '.systems // {} | to_entries[] | .key as $s | .value.homes[] | "\($s) \(.)"' "$index")
+            while read -r system mode; do
+              [ -n "$system" ] || continue
+              attr="${homeAttr "$system" "$user" "$mode"}"
+              # `toString` forces the home's whole derivation (its output path is a hash of all of
+              # it), so an IFD anywhere inside it surfaces here; a home that is already a store path
+              # is simply that path.
+              nix ${nixArgs} --option allow-import-from-derivation false \
+                eval --raw "path:$PWD#$attr" --apply toString >/dev/null || {
+                echo "contract-sign: $attr does not evaluate with import-from-derivation off — a follower could not build it" >&2
+                exit 1
+              }
+            done <<<"$homes"
           fi
-          # Written OUTSIDE the member directory first: a file appearing inside it while the set
-          # is listed would be signed along with it and never verify again.
+          last=0
+          if [ -f "${serialOf "$user"}" ]; then last=$(cat "${serialOf "$user"}"); fi
+          case "$last" in "" | *[!0-9]*) echo "contract-sign: ${serialOf "$user"} is not a serial" >&2; exit 1 ;; esac
+          now=$(date +%s)
+          serial=$((now > last ? now : last + 1))
+          # Written OUTSIDE the source first, then moved in: the signature and serial are not in
+          # the signed set, but nothing half-written should ever sit beside the index.
           tmp=$(mktemp)
-          signed_set "$user" | ssh-keygen -Y sign -q -f "$key" -n contract > "$tmp"
+          trap 'rm -f "$tmp"' EXIT
+          signed=$(payload "$serial")
+          ssh-keygen -Y sign -q -f "$key" -n contract <<<"$signed" > "$tmp"
+          printf '%s\n' "$serial" > "${serialOf "$user"}"
           mv "$tmp" "${signatureOf "$user"}"
         '';
       };
-      # contract-verify <src> <user> <allowed-signers-file>: does `user`'s signed set in `src` carry
-      # a signature by a key the HOST pinned for that principal? Exit status is the answer.
+      # contract-verify <src> <user> <allowed-signers-file>: does the source `src` carry, for `user`,
+      # a signature over their serial and the signed set by a key the HOST pinned for that
+      # principal? Exit status is the answer. On success it prints `<serial> <digest>`: the serial
+      # the signature covered, and the sha256 of exactly what was signed — so a caller acts on the
+      # bytes that were verified rather than listing the tree a second time.
       verify = pkgs.writeShellApplication {
         name = "contract-verify";
         inherit runtimeInputs;
@@ -129,10 +174,15 @@ let
           user=$2
           signers=$(readlink -f "$3")
           signed_set() { ${signedSetScript} }
+          payload() { ${payloadScript} }
           cd "$src"
-          [ -f "${signatureOf "$user"}" ] || exit 1
-          signed_set "$user" | ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
-            -s "${signatureOf "$user"}" >/dev/null
+          [ -f "${signatureOf "$user"}" ] && [ -f "${serialOf "$user"}" ] || exit 1
+          serial=$(cat "${serialOf "$user"}")
+          case "$serial" in "" | *[!0-9]*) exit 1 ;; esac
+          signed=$(payload "$serial")
+          ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
+            -s "${signatureOf "$user"}" <<<"$signed" >/dev/null
+          printf '%s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)"
         '';
       };
     };
@@ -148,6 +198,28 @@ let
     }:
     let
       builder = if homeBuilder != null then homeBuilder else defaultBuilder pkgs;
+      # The contract's own `readManifest` (./manifest.nix), executed over a built home's manifest:
+      # the version gate and the field set come from their one owner rather than a jq spelling of
+      # them. Contract code over a file the host built — no user Nix — so it runs unrestricted, as
+      # the greeter's other runtime evaluators do (./greeter/account-plan-eval.nix).
+      readManifest =
+        let
+          exprFile = pkgs.writeText "contract-read-manifest.nix" ''
+            let
+              lib = import ${pkgs.path}/lib;
+              kit = import ${import ./greeter/contract-source.nix { inherit pkgs; }}/kit.nix { inherit lib; };
+            in
+            kit.internal.readManifest (builtins.getEnv "CONTRACT_MANIFEST")
+          '';
+        in
+        pkgs.writeShellApplication {
+          name = "contract-read-manifest";
+          runtimeInputs = [ pkgs.nix ];
+          text = ''
+            CONTRACT_MANIFEST=$1 exec nix eval --impure --json \
+              --extra-experimental-features nix-command -f ${exprFile}
+          '';
+        };
     in
     {
       # contract-fetch-source <url> <attempts>: fetch the source AS DATA — no flake output is
@@ -205,8 +277,10 @@ let
       # verified tree `src` with the host's builder, under `posture` (a NIX_CONFIG body), and print
       # the package. The input closure is fetched first, so the restricted evaluation needs no
       # network; only the schemes the source's own lock uses are allowed (see `lockSchemesScript`).
-      # A package whose manifest freezes another mode is refused: the pin (or the greeter's
-      # selection) chose the mode, and a builder cannot change it.
+      # The package must carry a manifest this contract can read — on its compatibility line, for
+      # this user, frozen to `mode` — or it is refused: the pin (or the greeter's selection) chose
+      # the mode, and a builder cannot change it. A home with no manifest would skip the mode check
+      # and program scope both, so a missing one is a refusal, not a pass.
       build = pkgs.writeShellApplication {
         name = "contract-build-home";
         runtimeInputs = [
@@ -214,22 +288,37 @@ let
           pkgs.git
           pkgs.jq
           pkgs.coreutils
+          readManifest
         ];
         text = ''
           src=$1
           user=$2
           mode=$3
           posture=$4
+          if [ -f "$src/flake.lock" ]; then
+            onhost=$(${localLockInputsScript})
+            [ -z "$onhost" ] || {
+              echo "the source locks inputs on this host's own filesystem, which it will not read for a home: $onhost" >&2
+              exit 1
+            }
+          fi
           nix ${nixArgs} flake archive "$src" >/dev/null
           uris=$(${lockSchemesScript})
           pkg=$(env NIX_CONFIG="$posture
           allowed-uris = $uris" ${builder} "$src" "$user" "$mode")
           [ -x "$pkg/activate" ] || { echo "the home built for $user ($pkg) has no activate" >&2; exit 1; }
-          built=$(jq -r .mode "$pkg/contract-manifest.json" 2>/dev/null || echo "")
-          if [ -n "$built" ] && [ "$built" != "$mode" ]; then
-            echo "the home built for $user is a $built home, not $mode — refusing it" >&2
+          manifest=$(contract-read-manifest "$pkg/${manifestFileName}") || {
+            echo "the home built for $user ($pkg) carries no manifest this contract can read — refusing it" >&2
             exit 1
-          fi
+          }
+          for field in username:"$user" mode:"$mode"; do
+            want=''${field#*:}
+            got=$(jq -r --arg f "''${field%%:*}" '.[$f]' <<<"$manifest")
+            [ "$got" = "$want" ] || {
+              echo "the home built for $user declares ''${field%%:*} '$got', not '$want' — refusing it" >&2
+              exit 1
+            }
+          done
           echo "$pkg"
         '';
       };
@@ -241,7 +330,7 @@ let
         name = "contract-activate-home";
         runtimeInputs = [ pkgs.util-linux ];
         text = ''
-          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $2/activate"
+          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $(printf %q "$2/activate")"
         '';
       };
     };
@@ -278,6 +367,13 @@ let
           )
         )
       );
+      # Everything ON THIS HOST that decides what a follow builds from a verified tree: the build
+      # step (which carries the builder), the posture, the program-scope policy. Part of the edge
+      # key, so a host that changes any of them rebuilds the home under the new terms rather than
+      # keeping one built under the old.
+      hostTerms = builtins.hashString "sha256" (
+        builtins.unsafeDiscardStringContext "${home.build} ${policy} ${renderNixConfig tier1EvalConfig}"
+      );
       follow = pkgs.writeShellApplication {
         name = unit;
         runtimeInputs = [
@@ -299,7 +395,6 @@ let
           state=/var/lib/contract-follow/$user
           posture=${lib.escapeShellArg (renderNixConfig tier1EvalConfig)}
           mkdir -p "$state"
-          signed_set() { ${signedSetScript} }
           say() { echo "contract-follow[$user]: $*" >&2; }
           # Every way a follow can decline keeps the home the account has, and every one is a
           # FAILURE, said as one (ADR-0011): a unit that reports success must mean the account runs
@@ -314,14 +409,21 @@ let
 
           # 2. VERIFY against the signers THIS HOST pinned for this principal. An unsigned or
           #    mis-signed tree is never built: pushing is not publishing.
-          contract-verify "$src" "$user" ${signersFile} ||
+          verified=$(contract-verify "$src" "$user" ${signersFile}) ||
             keep "$rev carries no signature by a pinned key for $user"
+          read -r serial signed <<<"$verified"
 
-          # Edge-triggered on WHAT WAS SIGNED and the mode, not on the commit: a commit that touches
-          # nothing this user signed changes nothing here, and a home the user activated themselves
-          # stands until they publish again.
-          signed=$(cd "$src" && signed_set "$user" | sha256sum | cut -d' ' -f1)
-          key="$signed $mode"
+          # REPLAY: a signature never expires, so an OLDER signed tree — one a source was rolled back
+          # to, or a mirror kept — verifies as well as the newest. Its serial gives it away: a follow
+          # never goes back past the publish the account already runs.
+          current=$(cat "$state/serial" 2>/dev/null || echo 0)
+          [ "$serial" -ge "$current" ] ||
+            keep "$rev is publish $serial, older than publish $current that $user runs"
+
+          # Edge-triggered on WHAT WAS SIGNED, the mode and this host's terms, not on the commit: a
+          # home the user activated themselves stands until they publish again or the host changes
+          # how it builds.
+          key="$signed $mode ${hostTerms}"
           if [ -f "$state/activated" ] && [ "$(cat "$state/activated")" = "$key" ]; then
             say "already following $rev ($mode)"
             exit 0
@@ -337,21 +439,26 @@ let
           nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
 
           # 5. ACTIVATE as the user.
-          contract-activate-home "$user" "$pkg"
+          contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
 
           # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the host's own
           #    packages for the programs the home declares AND the host allows.
-          if [ "$(jq length ${policy})" -gt 0 ] && [ -f "$pkg/contract-manifest.json" ]; then
+          if [ "$(jq length ${policy})" -gt 0 ]; then
+            # The build step refused a home without a readable manifest, so there is one.
+            allowed=$(jq -r --slurpfile pol ${policy} \
+              '.packages[] | select($pol[0][.] != null) | $pol[0][.]' "$pkg/${manifestFileName}") ||
+              keep "cannot read the manifest of $pkg"
             rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
             while read -r p; do
+              [ -n "$p" ] || continue
               for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
-            done < <(jq -r --slurpfile pol ${policy} \
-              '.packages[] | select($pol[0][.] != null) | $pol[0][.]' "$pkg/contract-manifest.json")
+            done <<<"$allowed"
             runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
           fi
 
           # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
           printf '%s' "$key" > "$state/activated"
+          printf '%s\n' "$serial" > "$state/serial"
           printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
           say "activated $rev ($mode): $pkg"
         '';
@@ -360,9 +467,12 @@ let
       # below), so seeing a published change needs neither sudo nor a logout.
       cli = pkgs.writeShellApplication {
         name = "contract-follow";
-        runtimeInputs = [ pkgs.systemd ];
+        runtimeInputs = [
+          pkgs.systemd
+          pkgs.coreutils
+        ];
         text = ''
-          exec systemctl start "contract-follow-''${1:-$USER}.service"
+          exec systemctl start "contract-follow-''${1:-$(id -un)}.service"
         '';
       };
     in

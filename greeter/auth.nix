@@ -45,13 +45,13 @@ pkgs.writeShellApplication {
     computed=$(perl -e 'print crypt($ARGV[0], $ARGV[1])' "$password" "$stored")
     [ "$computed" = "$stored" ] || { echo "auth: password mismatch" >&2; exit 1; }
 
-    # Tier 1 (semi-trusted): the member must be PUBLISHED — their signed set (their directory plus
-    # the root flake.nix and flake.lock) signed by a HOST-pinned key for this principal (ADR-0019).
+    # Tier 1 (semi-trusted): the member must be PUBLISHED — the whole source tree, with their
+    # serial, signed by a HOST-pinned key for this principal (ADR-0019).
     # The host is the SOLE Tier-1 trust anchor — a repo cannot vouch for its own tier. Note
     # identity.json.trustedKeys is SSH LOGIN keys (realization → authorizedKeys), never consulted here.
     if [ "$tier" = tier1 ]; then
       [ -s "$signers" ] || { echo "auth: tier1 requires host-pinned trusted signers" >&2; exit 1; }
-      contract-verify "$src" "$username" "$signers" \
+      contract-verify "$src" "$username" "$signers" >/dev/null \
         || { echo "auth: tier1 signature verification failed — '$username' is not published by a pinned key" >&2; exit 1; }
     fi
 

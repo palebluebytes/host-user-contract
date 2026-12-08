@@ -103,8 +103,18 @@ let
   # HIT, no in-VM build. (Sandboxed `nix build` of a fresh derivation inside a nested test VM cannot
   # reliably mount inputs; a real seat builds for real, and the home BUILD itself is proven by the
   # example user flake's package builds. This test's job is the bind LOOP, which it drives fully.)
+  # Its manifest, which the build step reads through the contract's `readManifest` and refuses a
+  # home without: this user, on this contract's line, frozen to the mode the greeter must select.
+  homeManifest = pkgs.writeText "contract-manifest.json" (
+    builtins.toJSON {
+      version = contractVersion;
+      inherit username;
+      mode = selectedMode;
+      packages = [ ];
+    }
+  );
   busybox = "${pkgs.pkgsStatic.busybox}/bin/busybox";
-  homeCmd = "${busybox} mkdir -p $out && ${busybox} cp ${activateScript} $out/activate && ${busybox} chmod +x $out/activate";
+  homeCmd = "${busybox} mkdir -p $out && ${busybox} cp ${activateScript} $out/activate && ${busybox} chmod +x $out/activate && ${busybox} cp ${homeManifest} $out/contract-manifest.json";
   homeDrv = derivation {
     name = "bind-loop-home";
     inherit system;
@@ -212,8 +222,9 @@ let
         rm "$out/users/${username}/published.json" "$out/users/${username}/contract.sig"
         install -m600 ${signer}/key "$TMPDIR/key"
         signed_set() { ${signedSetScript} }
-        (cd "$out" && signed_set ${username} | ssh-keygen -Y sign -q -f "$TMPDIR/key" -n contract) \
-          > "$TMPDIR/sig"
+        serial=$(cat "$out/users/${username}/contract.serial")
+        { printf 'contract-serial %s\n' "$serial"; (cd "$out" && signed_set); } |
+          ssh-keygen -Y sign -q -f "$TMPDIR/key" -n contract > "$TMPDIR/sig"
         mv "$TMPDIR/sig" "$out/users/${username}/contract.sig"
       '';
   # The desktop both sessions launch: it records who it runs as and in which logind session, then

@@ -18,12 +18,16 @@
 # without a boot in conformance/account-plan.nix.
 {
   pkgs,
+  lib,
   accountPlanEval,
   # What a greeter seat affords (the safe set) and the seat's enrolled groups, both frozen to store
   # JSON by greeter.nix. `provision` hands the grant to the evaluator and unions the seat groups
   # (baseline ∪ the `greeter-users` marker) into the record's groups before enrolling.
   greeterGrantsFile,
   seatGroupsFile,
+  # The seat's MARKER group, which every account this helper provisions carries: how it tells a
+  # returning walk-up from an account it must never touch.
+  markerGroup,
   # `contract-activate-home`, the activation a follow runs (./follow.nix `mkHomeTools`), so a
   # greeter login and a followed home are activated alike (ADR-0011).
   activateHome,
@@ -65,8 +69,17 @@ pkgs.writeShellApplication {
       *) echo "provision: unknown tier '$tier'" >&2; exit 1 ;;
     esac
 
+    # An account that already exists is one of TWO kinds, and only one is this helper's: a walk-up
+    # this seat provisioned before (it carries the seat's marker group), returning. Any other —
+    # root, a service account, an account the host declares — is never rewritten from a stranger's
+    # repo, whatever name the repo claims: its password, groups and keys are the host's.
     home="/home/$username"
-    if ! id -u "$username" >/dev/null 2>&1; then
+    if id -u "$username" >/dev/null 2>&1; then
+      id -nG "$username" | tr ' ' '\n' | grep -qx ${lib.escapeShellArg markerGroup} || {
+        echo "provision: '$username' is an account this seat did not provision — refusing to touch it" >&2
+        exit 1
+      }
+    else
       useradd --create-home --home-dir "$home" --shell /run/current-system/sw/bin/bash \
         --user-group "$username"
     fi

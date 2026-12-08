@@ -170,6 +170,15 @@ mkSeatVM {
     # - the home activated AS the user
     machine.succeed("test -f /home/example/.contract-home-activated")
 
+    # A RETURNING walk-up is provisioned again (it carries the seat's marker group)…
+    machine.succeed("contract-greeter-provision example ${identityJson} ${activationStub} tier1 ${seatMode}")
+    # …but an account this seat did not provision is never rewritten from a repo, whatever name the
+    # repo claims: root here, which a stranger's identity.json must not hand a new password.
+    shadow = machine.succeed("getent shadow root")
+    machine.fail("contract-greeter-provision root ${identityJson} ${activationStub} tier1 ${seatMode} 2> /tmp/foreign.err")
+    machine.succeed("grep -q \"'root' is an account this seat did not provision\" /tmp/foreign.err")
+    assert machine.succeed("getent shadow root") == shadow
+
     # (The empty-sshKey branch of the rule — primary dropped, trustedKeys alone — is proven without a
     # boot in ./account-plan.nix now that the rule has a single source; the VM no longer carries a
     # second `nokey` fixture for it.)

@@ -219,7 +219,7 @@
           contractModule = self.nixosModules.default;
           inherit system;
           inherit (self.lib) bindContractUser mkSourceTools;
-          inherit (kit.internal) mkHomeTools;
+          inherit (kit.internal) mkHomeTools contractVersion;
         };
 
         # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17) on a followed

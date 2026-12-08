@@ -80,7 +80,8 @@ let
   # user never gets it), which is why the marker lives here on the seat side rather than inside the
   # seat-agnostic accountPlan.
   baselineGroups = lib.unique (lib.concatMap (m: modeRegistry.${m}.groups or [ ]) runs);
-  enrolledGroups = baselineGroups ++ [ "greeter-users" ];
+  markerGroup = "greeter-users";
+  enrolledGroups = baselineGroups ++ [ markerGroup ];
 
   # The shipped programs, one per file (the canonical mechanism + the replaceable UI). Each is
   # a writeShellApplication closed over only what it needs; bind orchestrates the rest.
@@ -133,9 +134,11 @@ let
   provisionScript = import ./greeter/provision.nix {
     inherit
       pkgs
+      lib
       accountPlanEval
       greeterGrantsFile
       seatGroupsFile
+      markerGroup
       ;
     activateHome = homeTools.activate;
   };
