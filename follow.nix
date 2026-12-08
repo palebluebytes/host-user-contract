@@ -162,9 +162,10 @@ let
       };
       # contract-verify <src> <user> <allowed-signers-file>: does the source `src` carry, for `user`,
       # a signature over their serial and the signed set by a key the HOST pinned for that
-      # principal? Exit status is the answer. On success it prints `<serial> <digest>`: the serial
-      # the signature covered, and the sha256 of exactly what was signed — so a caller acts on the
-      # bytes that were verified rather than listing the tree a second time.
+      # principal? Exit status is the answer. On success it prints `<serial> <digest> <key>`: the
+      # serial the signature covered, the sha256 of exactly what was signed — so a caller acts on
+      # the bytes that were verified rather than listing the tree a second time — and the
+      # fingerprint of the key that signed it, which a greeter seat pins a walk-up to (ADR-0031).
       verify = pkgs.writeShellApplication {
         name = "contract-verify";
         inherit runtimeInputs;
@@ -180,9 +181,11 @@ let
           serial=$(cat "${serialOf "$user"}")
           case "$serial" in "" | *[!0-9]*) exit 1 ;; esac
           signed=$(payload "$serial")
-          ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
-            -s "${signatureOf "$user"}" <<<"$signed" >/dev/null
-          printf '%s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)"
+          # ssh-keygen says which key it accepted: `Good "contract" signature for <user> with <type>
+          # key <fingerprint>`.
+          good=$(ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
+            -s "${signatureOf "$user"}" <<<"$signed")
+          printf '%s %s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)" "''${good##* }"
         '';
       };
     };
@@ -415,7 +418,7 @@ let
           #    mis-signed tree is never built: pushing is not publishing.
           verified=$(contract-verify "$src" "$user" ${signersFile}) ||
             keep "$rev carries no signature by a pinned key for $user"
-          read -r serial signed <<<"$verified"
+          read -r serial signed _ <<<"$verified"
 
           # REPLAY: a signature never expires, so an OLDER signed tree — one a source was rolled back
           # to, or a mirror kept — verifies as well as the newest. Its serial gives it away: a follow
