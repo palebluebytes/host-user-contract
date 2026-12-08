@@ -102,13 +102,14 @@
         description = "Per user, the SSH public keys whose signature over that user's published directory this host accepts. A followed home is built only from a tree one of them signed.";
       };
 
-      # HOW a followed home is built — `<builder> <src> <username> <mode>`, printing a store path
-      # with `activate` in it, run with the pinned posture as NIX_CONFIG. Null takes the contract's
-      # default: the source's own contractPackage for the mode.
+      # HOW a home is built from a source — a followed home and a greeter login alike:
+      # `<builder> <src> <username> <mode>`, printing a store path with `activate` in it, run with
+      # the pinned posture as NIX_CONFIG. Null takes the contract's default: the source's own
+      # contractPackage for the mode.
       options.contract.homeBuilder = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
         default = null;
-        description = "Builder for followed homes, called as `<builder> <src> <username> <mode>` under the pinned eval posture. Null uses the contract's default, which builds the source's contractPackage for the mode.";
+        description = "Builder for followed homes and greeter logins, called as `<builder> <src> <username> <mode>` under the pinned eval posture. Null uses the contract's default, which builds the source's contractPackage for the mode.";
       };
 
       # The host's half of program scope (ADR-0016): after each FOLLOW the profile is replaced with

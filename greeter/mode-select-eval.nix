@@ -2,16 +2,15 @@
 # of mode selection, on both paths — the greeter EXECUTES the kernel rather than re-spelling it in
 # jq, which is the duplication that had already drifted.
 #
-# CONTRACT-OWNED code over ALREADY-AUTHENTICATED data, run AFTER the eval-free auth gate, so it
-# evaluates no USER Nix. The user's flake IS evaluated at this step, but by the bind orchestrator,
-# one call earlier and under the Tier-1 restricted-eval posture (ADR-0019); what reaches this tool
-# is plain JSON: a list of mode names, or the binding index's three mode lists.
+# CONTRACT-OWNED code over ALREADY-AUTHENTICATED data, run AFTER the eval-free auth gate. What
+# reaches it is the member's PUBLISHED INDEX (`users/<u>/published.json`, ADR-0011) — the same file
+# a declarative bind reads, read by the same `readPublished`, so its version gate is the bind's.
+# No user Nix runs to select a mode: the first user Nix a login evaluates is the home build.
 #
-# THE SHELL THAT CALLS THIS KNOWS NO MODE NAME. The fallback is `kit.floorMode`, read from the
-# contract source. The seat's RUN SET cannot come from there — the contract does not know whether
-# this box has a display — so it is a fact about this machine (`contract.modes`), frozen to a store
-# file at build time and read from there, the same way `provision` reads the grant and the seat
-# groups.
+# THE SHELL THAT CALLS THIS KNOWS NO MODE NAME. The seat's RUN SET cannot come from the contract —
+# the contract does not know whether this box has a display — so it is a fact about this machine
+# (`contract.modes`), frozen to a store file at build time and read from there, the same way
+# `provision` reads the grant and the seat groups.
 {
   pkgs,
   # The seat's run set, frozen to store JSON by greeter.nix. A build-time fact, in the seat's own
@@ -25,54 +24,46 @@
   nixpkgsPath ? pkgs.path,
 }:
 let
-  # The evaluation, frozen to a store file. Only `kit.internal.selectModeOver` and `kit.floorMode`
-  # are forced, so the rest of the kit stays a lazy thunk at login.
+  # The evaluation, frozen to a store file. Only the kernels it names are forced, so the rest of the
+  # kit stays a lazy thunk at login.
   #
-  # TWO SHAPES of published data, and the richer one runs the BIND's own checks first. From the
-  # binding index the orchestrator passes `{ modes; excluded; published; }` — what the user runs
-  # in, what it excluded on this system, and what was actually built here. With all three the
-  # greeter can refuse exactly where `bindContractUser` refuses: a mode both sides want with no home
-  # here, whether the user excluded it (ADR-0029) or the home matrix took it away. Selection alone
-  # would quietly fall back to the floor and log a stranger into a terminal home on a graphical
-  # seat. From the homes-only fallback probe it gets a bare list, which says what was built and
-  # nothing about why, so only selection runs.
-  #
-  # AN ABSENT PUBLISHED SET IS THE FLOOR, and that answer is given HERE rather than by the caller:
-  # every host runs the floor by construction, so it is the one mode that is always a truthful
-  # answer, and putting the fallback beside the selection keeps the shell free of mode names.
+  # The bind's own checks run FIRST, over the index's three mode lists for this system — what the
+  # user runs in, what it excluded here, and what it publishes here — so the greeter refuses exactly
+  # where `bindContractUser` refuses: a mode both sides want with no home here, whether the user
+  # excluded it (ADR-0029) or the home matrix took it away. Selection alone would quietly fall back
+  # to the floor and log a stranger into a terminal home on a graphical seat.
   exprFile = pkgs.writeText "contract-select-mode.nix" ''
     let
       lib = import ${nixpkgsPath}/lib;
       kit = import ${src}/kit.nix { inherit lib; };
-      publishedFile = builtins.getEnv "CONTRACT_PUBLISHED";
+      inherit (kit.internal) diag;
       subject = builtins.getEnv "CONTRACT_SUBJECT";
       runs = builtins.fromJSON (builtins.readFile ${runsFile});
-      data = builtins.fromJSON (builtins.readFile publishedFile);
-      fromIndex = builtins.isAttrs data;
-      published = if fromIndex then data.published else data;
-      bindChecks =
-        if fromIndex then
-          (kit.internal.bindModeUnguarded {
-            who = "greeter";
-            username = subject;
-            system = "${system}";
-            affordances = { };
-            inherit runs published;
-            userModes = data.modes;
-            excluded = data.excluded;
-          }).checks
-        else
-          [ ];
+      index = kit.internal.published.readPublished (builtins.getEnv "CONTRACT_PUBLISHED");
+      entry =
+        index.systems.''${"${system}"} or (diag.stop {
+          who = "greeter";
+          problem = "''${subject}'s published index says nothing about ${system}";
+          fix = "Does the users repo's home matrix build for ${system}?";
+        });
     in
-    if publishedFile == "" then
-      kit.floorMode
-    else
-      assert kit.internal.diag.mustAll bindChecks;
-      kit.internal.selectModeOver {
+    assert diag.mustAll
+      (kit.internal.bindModeUnguarded {
         who = "greeter";
-        inherit subject runs published;
-        floor = kit.floorMode;
-      }
+        username = subject;
+        system = "${system}";
+        affordances = { };
+        inherit runs;
+        userModes = entry.modes;
+        published = entry.homes;
+        excluded = entry.excludedModes or [ ];
+      }).checks;
+    kit.internal.selectModeOver {
+      who = "greeter";
+      inherit subject runs;
+      published = entry.homes;
+      floor = kit.floorMode;
+    }
   '';
 in
 pkgs.writeShellApplication {
@@ -81,14 +72,14 @@ pkgs.writeShellApplication {
   text = ''
     subject=''${1:-}
     published=''${2:-}
-    [ -n "$subject" ] || {
-      echo "usage: contract-select-mode <username> [published-modes.json]" >&2
-      exit 1
-    }
-    if [ -n "$published" ] && [ ! -r "$published" ]; then
-      echo "contract-select-mode: cannot read published modes '$published'" >&2
+    if [ -z "$subject" ] || [ -z "$published" ]; then
+      echo "usage: contract-select-mode <username> <published.json>" >&2
       exit 1
     fi
+    [ -r "$published" ] || {
+      echo "contract-select-mode: cannot read the published index '$published'" >&2
+      exit 1
+    }
 
     # Evaluate the contract's own selection kernel and print the chosen mode. A refusal (no mode in
     # common, or two incomparable rich modes) throws the contract's own named diagnostic and exits

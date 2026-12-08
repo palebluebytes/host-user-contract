@@ -145,6 +145,8 @@
           contractModule = self.nixosModules.default;
           greeterModule = self.nixosModules.greeter;
           inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion;
         };
 
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user

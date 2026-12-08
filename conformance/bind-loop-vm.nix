@@ -23,6 +23,10 @@
   system,
   contractModule,
   greeterModule,
+  # The producer's `contract-sign`, so the fixture is PUBLISHED exactly as a users repo publishes.
+  mkSourceTools,
+  # The live contract version, for the fixture's published index (read through `readPublished`).
+  contractVersion,
 }:
 let
   inherit (pkgs) lib;
@@ -101,8 +105,8 @@ let
     ];
   };
   # The published outputs the builder reaches into, in the shape a real users flake publishes them:
-  # `homes.<system>.<user>.<mode>`, beside the `contractUsers` binding INDEX the greeter reads its
-  # modes off.
+  # `homes.<system>.<user>.<mode>`, beside the member's PUBLISHED INDEX (`users/<u>/published.json`)
+  # the greeter reads its modes off as data.
   #
   # THE FIXTURE PUBLISHES BOTH MODES, which is what makes this a proof of SELECTION rather than of
   # fallback. A greeter seat affords the safe set, so it runs `{ cli, gui }`; the rich mode must
@@ -133,9 +137,6 @@ let
           };
         in
         {
-          contractUsers.${system}.${username}.modes = [ ${
-            lib.concatMapStringsSep " " (m: ''"${m}"'') fixtureModes
-          } ];
           homes.${system}.${username} = {
             ${lib.concatMapStringsSep "\n          " (m: "${m} = home;") fixtureModes}
           };
@@ -143,32 +144,43 @@ let
     }
   '';
 
-  # The fetched "user repo": flake.nix + a no-input flake.lock (so archive does not regenerate one and
-  # change the signed tree) + identity.json (username + a known hashedPassword) + contract.sig, an SSH
-  # signature over the tree manifest the auth recomputes. Exactly the shape auth verifies.
-  # Signed by the harness's Tier-1 trust anchor (`signer`), whose public key seeds trustedSigners below.
+  # The member's published index: both modes, on this system.
+  publishedIndex = builtins.toJSON {
+    version = contractVersion;
+    systems.${system} = {
+      modes = fixtureModes;
+      homes = fixtureModes;
+      excludedModes = [ ];
+      modeParams = { };
+    };
+  };
+
+  # The fetched "user repo", PUBLISHED (ADR-0011): flake.nix + a no-input flake.lock (so archive
+  # does not regenerate one and change the signed tree) + the member's directory — identity.json
+  # (username + a known hashedPassword) and published.json — + the member's contract.sig over their
+  # signed set, made by the producer's own `contract-sign`. Signed by the harness's Tier-1 trust
+  # anchor (`signer`), whose public key the seat pins for this principal below.
   userRepo =
     pkgs.runCommand "bind-loop-user-repo"
       {
         nativeBuildInputs = [
-          pkgs.openssh
           pkgs.coreutils
           pkgs.perl
+          (mkSourceTools pkgs).sign
         ];
       }
       ''
-        mkdir -p "$out"
+        mkdir -p "$out/users/${username}"
         cp ${fixtureFlake} "$out/flake.nix"
         printf '%s' '{"nodes":{"root":{}},"root":"root","version":7}' > "$out/flake.lock"
 
         hash=$(perl -e 'print crypt($ARGV[0], $ARGV[1])' '${password}' '$6$bindloopsalt$')
         printf '{"username":"%s","name":"Bind Loop User","email":"alice@example.invalid","hashedPassword":"%s"}\n' \
-          '${username}' "$hash" > "$out/identity.json"
+          '${username}' "$hash" > "$out/users/${username}/identity.json"
+        cp ${pkgs.writeText "published.json" publishedIndex} "$out/users/${username}/published.json"
 
-        manifest=$(cd "$out" && find . -type f ! -name contract.sig -print0 | sort -z | xargs -0 sha256sum)
-        printf '%s' "$manifest" > "$TMPDIR/manifest"
-        ssh-keygen -Y sign -f ${signer}/key -n contract "$TMPDIR/manifest"
-        cp "$TMPDIR/manifest.sig" "$out/contract.sig"
+        install -m600 ${signer}/key "$TMPDIR/key"
+        (cd "$out" && contract-sign ${username} "$TMPDIR/key")
       '';
 in
 mkSeatVM {
@@ -189,10 +201,11 @@ mkSeatVM {
       ];
       nix.settings.substituters = lib.mkForce [ ];
 
-      # BIND the greeter's two host bindings: the homeBuilder and a desktop, plus the Tier-1 trust anchor.
+      # BIND the greeter's two host bindings: the home builder and a desktop, plus the Tier-1 trust
+      # anchor — pinned for THIS principal, the same pin a follow verifies against.
       contract.greeter.tier = "tier1";
-      contract.greeter.trustedSigners = [ signerPub ];
-      contract.greeter.homeBuilder = "${homeBuilder}";
+      contract.trustedSigners.${username} = [ signerPub ];
+      contract.homeBuilder = "${homeBuilder}";
       contract.greeter.desktops.marker.command =
         "${pkgs.coreutils}/bin/touch /home/${username}/.bind-loop-session";
       contract.greeter.defaultDesktop = "marker";
@@ -218,7 +231,7 @@ mkSeatVM {
 
     # Drive the REAL orchestrator exactly as a greetd login: flake URL + username + login password on
     # stdin. It archives the flake, authenticates eval-free against the Tier-1 signature, SELECTS a
-    # mode by reading the fixture's binding index, builds that home via the reference homeBuilder,
+    # mode by reading the member's published index, builds that home via the reference homeBuilder,
     # provisions the account, and launches the session.
     out = machine.succeed(
         "printf '%s\\n%s\\n%s\\n' "

@@ -48,6 +48,7 @@ let
     mkContractHome
     bindContractUsers
     renderNixConfig
+    mkSourceTools
     mkClaimReport
     mkProofPrelude
     ;
@@ -198,6 +199,7 @@ let
         safeSet
         tier1EvalConfig
         renderNixConfig
+        mkSourceTools
         ;
     })
     # The SHAPE of a refusal, proven at the constructor — the one place it can be, since `tryEval`

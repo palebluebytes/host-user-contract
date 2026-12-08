@@ -17,11 +17,13 @@
 # program per step, each in ./greeter/ so this module stays a thin schema + wiring layer:
 #   1. prompt (flake URL, username, password)              — replaceable UI    } ./greeter/bind.nix
 #   2. fetch SOURCE + input closure (nix flake archive)   — no user Nix yet    } (the orchestrator)
-#   3. authenticate EVAL-FREE (jq identity.json: password + Tier-1 signature) — ./greeter/auth.nix
+#   3. authenticate EVAL-FREE (jq users/<u>/identity.json: password + Tier-1 signature over the
+#      member's signed set) — ./greeter/auth.nix
 #   4. classify the tier                                   — host policy (contract.greeter.tier)
-#   4b. SELECT THE MODE: read the user's published modes off the flake's binding index and
-#       intersect them with what this seat runs — the same selection a declarative bind makes
-#   5/6. build the home under the PINNED restricted-eval posture — host BINDING (homeBuilder)
+#   4b. SELECT THE MODE: read the member's published index (data) and intersect it with what this
+#       seat runs — the same selection a declarative bind makes, over the same file
+#   5/6. build the home under the PINNED restricted-eval posture — `contract.homeBuilder`, by
+#        default the source's own contractPackage, as a follow builds it
 #   7. provision: FULLY realize the account + activate the home — CRUX        — ./greeter/provision.nix
 #   8. launch the session — the user's chosen DESKTOP                        — ./greeter/session.nix
 #
@@ -40,6 +42,8 @@
   renderNixConfig,
   identityFile,
   identityFields,
+  published,
+  follow,
 }:
 let
   # The Tier-1 restricted-eval posture, rendered to a NIX_CONFIG body the greeter
@@ -74,7 +78,24 @@ let
 
   # The shipped programs, one per file (the canonical mechanism + the replaceable UI). Each is
   # a writeShellApplication closed over only what it needs; bind orchestrates the rest.
-  authScript = import ./greeter/auth.nix { inherit pkgs identityFile identityFields; };
+  authScript = import ./greeter/auth.nix {
+    inherit pkgs identityFile identityFields;
+    inherit (published) memberDirOf;
+    inherit ((follow.mkSourceTools pkgs)) verify;
+  };
+
+  # WHO MAY PUBLISH what this seat lets in (ADR-0019), as an allowed-signers file. Two sources, one
+  # file: the keys the host pins PER PRINCIPAL (`contract.trustedSigners.<user>`, the same pins a
+  # follow verifies against), and the greeter's own `trustedSigners`, which may publish for ANY
+  # name — the walk-up case, where the seat cannot know its users in advance.
+  signerLines =
+    lib.concatLists (lib.mapAttrsToList (u: map (k: "${u} ${k}")) config.contract.trustedSigners)
+    ++ map (k: "* ${k}") cfg.trustedSigners;
+  signersFile =
+    if signerLines == [ ] then
+      "/var/empty/contract-greeter-signers"
+    else
+      pkgs.writeText "contract-greeter-allowed-signers" (lib.concatStringsSep "\n" signerLines + "\n");
 
   # The account-plan evaluator: the tool `provision` execs to compute the
   # account record from the ONE shared `accountPlan`, instead of re-spelling the fold in jq. Built
@@ -121,20 +142,30 @@ let
       authScript
       provisionScript
       sessionScript
+      signersFile
       ;
-    inherit (cfg)
-      tier
-      trustedSigners
-      homeBuilder
-      ;
+    inherit (published) memberDirOf publishedFileName;
+    inherit (follow) lockSchemesScript;
+    inherit (cfg) tier;
+    builder =
+      if config.contract.homeBuilder != null then
+        config.contract.homeBuilder
+      else
+        follow.defaultBuilder pkgs;
     modeSelectScript = modeSelectEval;
-    # The seat's own system, so the mode selection can look this user up in the flake's binding
-    # index (`contractUsers.<system>.<user>`). Read off the host's `pkgs`, exactly as a declarative
-    # bind reads it — the two paths must agree about which system's index they are reading.
+    # The seat's own system, so the mode selection reads this user's published index under the
+    # right key. Read off the host's `pkgs`, exactly as a declarative bind reads it — the two paths
+    # must agree about which system's index they are reading.
     system = pkgs.stdenv.hostPlatform.system;
   };
 in
 {
+  # The builder moved to `contract.homeBuilder`, shared with following: a walk-up login and a
+  # followed home are built by the same binding, by default the source's own contractPackage.
+  imports = [
+    (lib.mkRenamedOptionModule [ "contract" "greeter" "homeBuilder" ] [ "contract" "homeBuilder" ])
+  ];
+
   options.contract.greeter = {
     enable = lib.mkEnableOption ''
       the contract's reference runtime greeter (greetd + the eval-free
@@ -162,10 +193,11 @@ in
       default = tier1EvalConfig;
       description = ''
         Read-only introspection of the Tier-1 restricted-eval posture: the canonical Nix settings
-        the greeter hands the `homeBuilder` as NIX_CONFIG when it builds a host-signed home. Fixed
+        the greeter hands the builder as NIX_CONFIG when it builds a host-signed home. Fixed
         to the contract's `tier1EvalConfig` — `accept-flake-config = false` (the repo cannot widen
-        its own eval), `restrict-eval`, no IFD, and a sandboxed build. A host may add restrictions
-        in its homeBuilder, never remove these.
+        its own eval), `restrict-eval`, no IFD, and a sandboxed build — plus `allowed-uris` for the
+        schemes the source's own lock uses. A host may add restrictions in its `contract.homeBuilder`,
+        never remove these.
       '';
     };
 
@@ -173,41 +205,13 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = ''
-        Tier-1 allowed signers: SSH public keys whose signature over a user repo marks it
-        semi-trusted. This is the host's trust BINDING and the SOLE Tier-1
-        authority — empty means no repo is Tier-1 on this seat, and a repo cannot vouch for its own
-        tier. Distinct from the user's `identity.json.trustedKeys`, which are SSH LOGIN keys.
-      '';
-    };
-
-    homeBuilder = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.oneOf [
-          lib.types.str
-          lib.types.path
-          lib.types.package
-        ]
-      );
-      default = null;
-      description = ''
-        Host BINDING ("the host supplies only bindings"): a command invoked as
-        `homeBuilder <src> <username> <mode>` that builds the user's OWN home output through the
-        contract umbrella (typically
-        `nix build "<src>#homes.<system>.<username>.<mode>.activationPackage"`) under the tier's
-        restricted-eval posture, and prints the built home-activation package path.
-
-        The MODE is chosen by the greeter, not by this binding: the orchestrator reads the user's
-        published modes off the flake's binding index and intersects them with what this seat runs,
-        so a seat never hardcodes `gui` and a user who publishes only a terminal home gets one
-        rather than a `nix build` failure at the login prompt. A greeter binds an ORDINARY home —
-        there is no greeter-specific artifact, since a grant can never reach a home — so this is a
-        plain `nix build` against the nested `homes` output.
-
-        It is null by default because building a real home needs home-manager, which the contract
-        does not depend on; the host supplies it, exactly as it supplies the display bindings. The
-        reference greeter ships everything else — greetd wiring, the eval-free auth ordering, mode
-        selection, the runtime provisioning helper, and session selection — package-free at the
-        flake level.
+        Tier-1 allowed signers for ANY principal: SSH public keys whose signature over a member's
+        signed set (their `users/<u>/` directory plus the root `flake.nix` and `flake.lock`) marks
+        that member published and semi-trusted, whatever their name — the walk-up case. Keys pinned
+        for one principal belong in `contract.trustedSigners.<user>`, which this seat also honours.
+        This is the host's trust BINDING and the SOLE Tier-1 authority — with neither set, no repo
+        is Tier-1 on this seat, and a repo cannot vouch for its own tier. Distinct from the user's
+        `identity.json.trustedKeys`, which are SSH LOGIN keys.
       '';
     };
 

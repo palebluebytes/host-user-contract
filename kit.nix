@@ -152,6 +152,9 @@ let
       renderNixConfig
       ;
     inherit (identityJson) identityFile identityFields;
+    # The member layout, the signed set's verifier, the lock's schemes and the default builder —
+    # shared with following, so a walk-up login and a followed home agree on all four (ADR-0011).
+    inherit published follow;
   };
 in
 {
