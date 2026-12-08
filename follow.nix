@@ -379,8 +379,9 @@ let
   # person — before anything about the account can change — and nothing at all is written for a
   # name the gate does not admit.
   #
-  # The derivation carries the route's own `fetch` step (`passthru`), for a caller that must fetch
-  # a tree before handing it over — a greeter selecting a mode — without building a second copy.
+  # The derivation carries the route's own `fetch` and `verify` steps (`passthru`), for a caller that
+  # must look at a tree before handing it over — a greeter selecting a mode — without building a
+  # second copy of them.
   mkHomeArrival =
     pkgs:
     {
@@ -412,6 +413,7 @@ let
       name = "contract-home-arrival";
       passthru = {
         inherit (home) fetch;
+        inherit (tools) verify;
       };
       runtimeInputs = [
         pkgs.nix

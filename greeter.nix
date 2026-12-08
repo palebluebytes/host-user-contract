@@ -22,7 +22,7 @@
 #   2. fetch the SOURCE as data, as a follow does        — no user Nix yet    } ./greeter/bind.nix
 #   3. SELECT THE MODE: read the member's published index (data) and intersect  } (the root helper,
 #      it with what this seat runs — the same selection a declarative bind      }  one instance per
-#      makes, over the same file                                                }  connection on
+#      makes, over the same file, once its signature verifies                  }  connection on
 #   then the HOME-ARRIVAL ROUTE (../follow.nix), the program a follow runs:     }  the bind socket)
 #   4. verify the Tier-1 signature over the member's signed set, and hold the name to the seat's
 #      walk-up record (ADR-0031): no older serial, no other first-use key

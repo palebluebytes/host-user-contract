@@ -20,7 +20,7 @@
   # Where a member's index sits in a source, single-sourced from ./published.nix.
   publishedIndexOf,
   # The home-arrival route, bound to this host's builder and program-scope policy. Its own fetch
-  # step rides along (`homeArrival.fetch`, ../follow.nix).
+  # and verify steps ride along (`homeArrival.fetch`, `homeArrival.verify`, ../follow.nix).
   homeArrival,
   # The route's gate for a walk-up: authentication, then provisioning (./gate.nix).
   gateScript,
@@ -44,6 +44,7 @@ pkgs.writeShellApplication {
     pkgs.coreutils
     pkgs.util-linux
     homeArrival.fetch
+    homeArrival.verify
     homeArrival
     modeSelectScript
     indexReader
@@ -103,11 +104,18 @@ pkgs.writeShellApplication {
     # same code: `contract-select-mode` evaluates the contract's own bind checks and `selectModeOver`
     # over the member's PUBLISHED INDEX (ADR-0011), the very file a declarative bind reads. It is
     # data, signed with the rest of the member's directory, so selecting a mode runs none of the
-    # user's Nix; a member with no index has not published, and is refused by name. Whether the
-    # tree IS published is the route's to verify, before anybody is admitted.
+    # user's Nix; a member with no index has not published, and is refused by name.
+    #
+    # Selected only off a SIGNED index: the route's own verify step runs over the tree first, against
+    # the seat's signers, so an index nobody this seat trusts published is never parsed as root. The
+    # route verifies again, and holds the name to its walk-up record, before anybody is admitted.
     index="$src/${publishedIndexOf "$username"}"
     [ -f "$index" ] || {
       echo "greeter: $flake publishes no index for '$username' (${publishedIndexOf "<username>"}) — publish it first" >&2
+      exit 1
+    }
+    contract-verify "$src" "$username" "$signers" >/dev/null || {
+      echo "greeter: $flake carries no signature by a key this seat trusts for '$username'" >&2
       exit 1
     }
     # A refusal here is the contract's own named diagnostic, thrown by the kernel itself.

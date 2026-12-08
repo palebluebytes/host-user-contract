@@ -11,7 +11,8 @@
 # password, with the account's password, keys, groups and home untouched. A first login that fails
 # once its account is provisioned still leaves the name held to its key (`broken`, whose home does
 # not activate). A name the seat's own config declares is no walk-up: refused before the route
-# writes any state for it (`declared`). Then the record's
+# writes any state for it (`declared`). A tree whose signature does not cover its index is refused
+# before a mode is selected off it (`forged`). Then the record's
 # lifecycle: a walk-up with no record (provisioned before seats kept them) is a first login;
 # deleting the account keeps the record, so the name stays pinned — and its own walk-up's next
 # login activates a home again; removing the record is what frees it.
@@ -143,6 +144,8 @@ let
       }
     );
   publishedIndex = indexOn system;
+  # An index that says nothing about this seat's system: selecting over it is refused by name.
+  elsewhereIndex = indexOn "elsewhere-linux";
 
   # The three trees, signed in order so `older`'s serial is below `newer`'s (contract-sign only ever
   # grows a serial). Each carries its own password and login key, so the account shows which tree it
@@ -179,6 +182,11 @@ let
         tree $out/newer newer-pw newer
         cp $out/broken/users/${username}/contract.serial $out/newer/users/${username}/
         sign $out/newer a
+        # `newer`, its index swapped for one about another system after signing: the signature no
+        # longer covers what the tree carries.
+        cp -r $out/newer $out/forged
+        chmod -R u+w $out/forged
+        cp ${elsewhereIndex} $out/forged/users/${username}/published.json
         tree $out/declared declared-pw declared ${declared}
         sign $out/declared a ${declared}
         tree $out/other other-pw other
@@ -263,6 +271,13 @@ mkSeatVM {
     assert "authenticated" not in out, out
     machine.fail("test -e ${records}/${declared}")
     machine.fail("test -e /var/lib/contract-follow/${declared}")
+
+    # A tree whose signature does not cover the index it carries is refused as unsigned: no mode is
+    # selected off an index nobody published.
+    status, out = login("forged", "newer-pw")
+    assert status != 0 and "ok " not in out, out
+    assert "carries no signature" in out and "says nothing about" not in out, out
+    machine.fail("getent passwd ${username}")
 
     # A FIRST LOGIN THAT FAILS once its account is provisioned: its home does not activate. The
     # account changed, so the name is held already, to the serial and the wildcard key that signed it.
