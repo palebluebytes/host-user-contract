@@ -47,9 +47,11 @@ let
             echo "contract-sign: ${memberDirOf "$user"}/${publishedFileName} is missing — render the index first" >&2
             exit 1
           }
-          signed_set "$user" | ssh-keygen -Y sign -q -f "$key" -n contract \
-            > "${memberDirOf "$user"}/${signatureFileName}.tmp"
-          mv "${memberDirOf "$user"}/${signatureFileName}.tmp" "${memberDirOf "$user"}/${signatureFileName}"
+          # Written OUTSIDE the member directory first: a file appearing inside it while the set
+          # is listed would be signed along with it and never verify again.
+          tmp=$(mktemp)
+          signed_set "$user" | ssh-keygen -Y sign -q -f "$key" -n contract > "$tmp"
+          mv "$tmp" "${memberDirOf "$user"}/${signatureFileName}"
         '';
       };
       # contract-verify <src> <user> <allowed-signers-file>: does `user`'s signed set in `src` carry
