@@ -30,6 +30,9 @@
   # run set and the floor are read from the contract inside it, so nothing about what this machine
   # can run is stated here — see ./mode-select-eval.nix.
   modeSelectScript,
+  # The published index's runtime reader (./published.nix `mkIndexReader`): the mode's parameters
+  # come off the index through its owner, defaults and version gate included, never a jq path.
+  indexReader,
   # The seat's own system, so the user's published index is read under the right key.
   system,
 }:
@@ -43,6 +46,7 @@ pkgs.writeShellApplication {
     authScript
     provisionScript
     modeSelectScript
+    indexReader
   ];
   text = ''
     tier=${lib.escapeShellArg tier}
@@ -106,11 +110,13 @@ pkgs.writeShellApplication {
     mode=$(contract-select-mode "$username" "$index")
     echo "greeter: binding '$username' in mode '$mode'" >&2
 
-    # 4c. the selected mode's own PARAMETERS, off the same index. `desktop` is the one parameter a
-    # seat consumes today (ADR-0021); a mode declaring none yields nothing and the launcher falls
-    # back to the seat's default.
-    desktop=$(jq -r --arg s "$system" --arg m "$mode" \
-      '.systems[$s].modeParams[$m].desktop // ""' "$index")
+    # 4c. the selected mode's own PARAMETERS, off the same index and through its owner — the
+    # projection a declarative bind makes, so a parameter the index does not carry takes the mode
+    # registry's default here exactly as it does there. `desktop` is the one parameter a seat
+    # consumes today (ADR-0021); a mode that declares no such parameter yields none, and the
+    # launcher falls back to the seat's default.
+    params=$(contract-index-mode-params "$index" "$system" "$mode")
+    desktop=$(jq -r '.desktop // empty' <<<"$params")
 
     # 5/6. build the home exactly as a follow builds it — the host's `contract.homeBuilder` under
     # the restricted-eval posture, the input closure fetched first, the lock's own schemes allowed,

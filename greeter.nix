@@ -158,6 +158,7 @@ let
     inherit (published) identityOf publishedIndexOf;
     inherit (cfg) tier;
     modeSelectScript = modeSelectEval;
+    indexReader = published.mkIndexReader pkgs;
     # The seat's own system, so the mode selection reads this user's published index under the
     # right key. Read off the host's `pkgs`, exactly as a declarative bind reads it — the two paths
     # must agree about which system's index they are reading.
