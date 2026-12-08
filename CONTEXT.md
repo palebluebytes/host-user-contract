@@ -202,14 +202,18 @@ provisioned by the user's own home module.
 - **walk-up** — a person at a greeter seat whose account the seat does not declare: they type their
   source's URL, and the seat learns who they are from it. _Avoid_: "guest", "stranger account".
 - **walk-up record** — what a seat remembers about a walk-up name: the **home-arrival route**'s
-  state for it (`/var/lib/contract-follow/<user>/`), the newest **publish serial** it accepted for
-  the name and, when a wildcard key (`contract.greeter.trustedSigners`) published it, that key's
-  fingerprint, pinned on first use. A returning walk-up whose tree is older, or signed by another
-  key, is refused before its password is compared. Root-owned seat state that outlives the account:
-  only the seat's operator frees a name, by removing its record
-  ([0031](docs/adr/0031-a-seat-remembers-its-walk-ups.md)). The same state a follow keeps for a
-  **bound** account, so the serial has one owner; not the host's **pin**. A name the host pins
-  keys for (`contract.trustedSigners.<user>`) is governed by those keys, and its record pins no key.
+  state for it when a greeter calls the route (`/var/lib/contract-greeter/walk-ups/<user>/`), the
+  newest **publish serial** it accepted for the name and, when a wildcard key
+  (`contract.greeter.trustedSigners`) published it, that key's fingerprint, pinned on first use.
+  Recorded as soon as the route's gate admits the person, before the account can change. A
+  returning walk-up whose tree is older, or signed by another key, is refused before its password
+  is compared. Root-owned seat state that outlives the account: only the seat's operator frees a
+  name, by removing its record ([0031](docs/adr/0031-a-seat-remembers-its-walk-ups.md)). Kept apart
+  from a follow's state for a **bound** account (`/var/lib/contract-follow/<user>/`): the same
+  route writes both, with the same rules, into the directory its caller names. Not the host's
+  **pin**. A name the host pins keys for (`contract.trustedSigners.<user>`) is governed by those
+  keys, and its record pins no key. An account the seat did not provision — one the host declares,
+  say — is no walk-up, and gets no record.
 - **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
   connection on a socket only the unprivileged login UI can reach. It fetches and selects the mode,
   then hands the walk-up to the **home-arrival route** with its gate — authentication and
@@ -262,8 +266,10 @@ provisioned by the user's own home module.
   the mode → build under the tier's posture → GC root → activate as the user → program scope →
   provenance. Its callers hand it only what differs between them: the source, the user, the mode
   somebody else decided, the signers, the tier, the fetch attempts and — for a greeter, whose
-  account does not exist in advance — a **gate** that authenticates the person before the build
-  and provisions the account before activation. A follow and a greeter login are its two callers.
+  account does not exist in advance — a **gate** that admits the person (a walk-up's name, then
+  their password) before anything is built or written for the name, and provisions the account
+  before activation. Each caller also names where the route keeps its state and how it signs its
+  journal lines. A follow and a greeter login are its two callers.
 - **followed home** — a user's home as its source's newest signed tree describes it. The user
   accepts a new one by publishing; no host change is involved. Every home is a followed home: a
   bind binds an **account**, never a home. _Avoid_: "latest home", "live home", "pinned home".
@@ -397,7 +403,8 @@ present.
 - **walk-up record** vs **pin** — two things that each remember something about a user, held by
   different parties: the **pin** is the host's lock naming a source revision for a bound account;
   the **walk-up record** is the home-arrival route's state for a **walk-up** name — serial and
-  first-use key — the same state it keeps for a bound account's home. A host pinning signers for a
+  first-use key — kept by the same rules as, but apart from, the state it keeps for a bound
+  account's home. A host pinning signers for a
   name (`contract.trustedSigners.<user>`) is a third: a trust binding, not a record. Never call a
   walk-up record "a pin".
 - **user secret** is ambiguous on its own — say *public identity*, *hashedPassword*, or *feature

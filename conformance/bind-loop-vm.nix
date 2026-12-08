@@ -290,8 +290,8 @@ mkSeatVM {
     machine.succeed("journalctl -u 'contract-greeter-bind@*' --no-pager | grep -q \"binding '${username}' in mode '${selectedMode}'\"")
 
     # The home arrived through the home-arrival route, as a followed home does: rooted against
-    # garbage collection, with its provenance recorded…
-    state = "/var/lib/contract-follow/${username}"
+    # garbage collection, with its provenance recorded in the name's walk-up record…
+    state = "/var/lib/contract-greeter/walk-ups/${username}"
     package = machine.succeed(f"sed -n 's/^package=//p' {state}/provenance").strip()
     machine.succeed(f"grep -qx 'mode=${selectedMode}' {state}/provenance")
     assert machine.succeed(f"readlink {state}/home").strip() == package, package

@@ -372,8 +372,12 @@ let
   # user → program scope → provenance. Every way it declines keeps the home the account has and
   # exits 1, saying why; exit 0 means the account runs the newest signed tree, newly activated or
   # already. What it remembers per NAME — the serial, the pinned key, the edge key, the GC root,
-  # the profile, the provenance — lives under /var/lib/contract-follow/<user>, root's, and outlives
-  # the account: for a greeter's walk-up it is the seat's walk-up record (ADR-0031).
+  # the profile, the provenance — lives under `<stateDir>/<user>`, root's, and outlives the account.
+  # The CALLER names that directory, so a follow's state and a greeter's walk-up records (ADR-0031)
+  # never share one: a seat that both follows a declared account and greets walk-ups keeps the two
+  # apart. With a gate, the serial and pinned key are recorded the moment the gate admits the
+  # person — before anything about the account can change — and nothing at all is written for a
+  # name the gate does not admit.
   mkHomeArrival =
     pkgs:
     {
@@ -381,6 +385,10 @@ let
       homeBuilder,
       # The host's half of program scope (ADR-0016): `contract.packagePolicy.allowedPrograms`.
       allowedPrograms,
+      # Who is calling, as the journal should name them: `<logName>[<user>]: …`.
+      logName,
+      # Where the route keeps what it remembers per name: `<stateDir>/<user>`.
+      stateDir,
     }:
     let
       system = pkgs.stdenv.hostPlatform.system;
@@ -428,7 +436,7 @@ let
         ${posture.shellFunctions}
         # The caller's stdin is the gate's alone (a greeter's password): nothing else may read it.
         exec 3<&0 </dev/null
-        say() { echo "contract-home-arrival[$user]: $*" >&2; }
+        say() { echo ${lib.escapeShellArg logName}"[$user]: $*" >&2; }
         # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
         case "$user" in
           "" | .* | -* | *[!A-Za-z0-9._-]*)
@@ -436,8 +444,8 @@ let
             exit 2
             ;;
         esac
-        state=/var/lib/contract-follow/$user
-        mkdir -p "$state"
+        # Nothing is written here until the name is admitted: read, not created.
+        state=${lib.escapeShellArg stateDir}/$user
         # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
         # was checked, provisioned or built.
         admitted=''${gate:+no}
@@ -499,8 +507,12 @@ let
         key=$(jq -r .key <<<"$plan")
         action=$(jq -r .action <<<"$plan")
         [ "$action" != keep ] || keep "$rev $(jq -r .reason <<<"$plan")"
-        # The key the name is held to from now on (ADR-0031), remembered once the arrival succeeds.
-        pin() {
+        # What the name is held to from now on (ADR-0031): the serial it was given, and the key it is
+        # pinned to. Recorded before anything about the account can change — with a gate, as soon
+        # as it admits the person; without one, once the home is activated, as a follow always has.
+        record() {
+          mkdir -p "$state"
+          printf '%s\n' "$serial" > "$state/serial"
           p=$(jq -r '.pin // empty' <<<"$plan")
           if [ -n "$p" ]; then printf '%s\n' "$p" > "$state/key"; fi
         }
@@ -511,6 +523,7 @@ let
         if [ -n "$gate" ]; then
           "$gate" admit "$src" "$user" <&3 || { say "$rev: $user is not admitted"; exit 1; }
           admitted=yes
+          record
         fi
         exec 3<&-
 
@@ -518,13 +531,14 @@ let
           if [ -n "$gate" ]; then
             "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
           fi
-          pin
+          record
           say "already following $rev ($mode)"
           exit 0
         fi
 
         # 4. BUILD under the tier's posture, and root the home against garbage collection.
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
+        mkdir -p "$state"
         nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
 
         # 4b. PROVISION, when there is a gate: the account the home is activated into, realized
@@ -552,8 +566,7 @@ let
         # 7. PROVENANCE — the replacement for what the host's lock used to say about a home — and
         #    what the name is held to from now on.
         printf '%s' "$key" > "$state/activated"
-        printf '%s\n' "$serial" > "$state/serial"
-        pin
+        record
         printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
         say "activated $rev ($mode): $pkg"
       '';
@@ -582,7 +595,13 @@ let
       # mode, the host pinned the signers, and a follow builds at tier1 with six fetch attempts.
       follow = pkgs.writeShellApplication {
         name = unit;
-        runtimeInputs = [ (mkHomeArrival pkgs { inherit homeBuilder allowedPrograms; }) ];
+        runtimeInputs = [
+          (mkHomeArrival pkgs {
+            inherit homeBuilder allowedPrograms;
+            logName = "contract-follow";
+            stateDir = "/var/lib/contract-follow";
+          })
+        ];
         text = ''
           exec contract-home-arrival ${
             lib.escapeShellArgs [

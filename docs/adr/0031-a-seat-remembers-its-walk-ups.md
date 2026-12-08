@@ -23,7 +23,8 @@ followed from that:
 name a wildcard key published, the fingerprint of the key that published it first.**
 
 - **A first login** (no record for the name) accepts any serial and any key the seat trusts. Once
-  the account is provisioned, the seat records the serial and, if a wildcard key signed, that key.
+  the person is admitted, and before the account is provisioned, the seat records the serial and,
+  if a wildcard key signed, that key.
 - **A name the host pins keys for** (`contract.trustedSigners.<user>`) is governed by the host's
   pin. Only those keys may sign it, and a wildcard key does not reach it. The seat records no key of
   its own for it, but it still records and checks the serial. The pin can move without the seat's
@@ -36,8 +37,12 @@ name a wildcard key published, the fingerprint of the key that published it firs
 - **The record is root-owned seat state** and stays until an operator removes it, **even if the
   account is deleted**. A deleted walk-up's name stays pinned, so a stranger cannot reuse it.
   Freeing a name is a deliberate operator act. The record is the home-arrival route's own state for
-  the name (`/var/lib/contract-follow/<user>/`: `serial` and `key`), so the serial has one owner,
-  and the follow's *never goes back* and the walk-up's are one rule (revised 2026-12-09, below).
+  the name, written when a greeter calls the route, at `/var/lib/contract-greeter/walk-ups/<user>/`
+  (`serial` and `key`). One program reads and writes it, so the follow's *never goes back* and the
+  walk-up's are one rule (revised 2026-12-09, below).
+- **Only a walk-up has a record.** An account the seat did not provision — root, a service account,
+  an account the host declares and perhaps follows — is refused by the gate before its password is
+  compared, and before the route writes anything for the name.
 - **Recovery is operator-only.** A walk-up who loses or rotates their key asks the seat's operator,
   who removes the record. The next login then pins afresh.
 - **Migration is a first login.** A walk-up provisioned before seats kept records has no record,
@@ -48,17 +53,28 @@ The work lives on the **home-arrival route** a greeter login runs, as a follow d
 host pin for it, else the keys trusted for any name — and reports which key it accepted and which
 governed. The route's plan (`follow-plan.nix`) refuses an older serial and, for a name governed by
 keys for any name, a key other than the recorded one, before the route's gate asks for the
-password; its answer says which key to record. The route writes the record last, once the account
-is provisioned and its home activated, so a login that fails anywhere leaves the record as it was.
-The bind helper serializes logins per name, so two strangers racing for a new name cannot both pass
-a check meant for only one of them.
+password; its answer says which key to record. The route writes the record as soon as the gate
+admits the person, before it builds, provisions or activates anything. Every change to an account
+is then covered by a record: a first login whose activation fails after its account was
+provisioned still holds the name to its key, and a returning walk-up's serial moves forward even if
+a later step fails. The bind helper serializes logins per name, so two strangers racing for a new
+name cannot both pass a check meant for only one of them.
 
-*Revised 2026-12-09:* the record first lived in the greeter, at
-`/var/lib/contract-greeter/walk-ups/<user>`, with checks of its own in `contract-greeter-auth`.
-That gave the serial two owners, the route's and the greeter's, which could disagree. Moving the
-greeter onto the route moved the record into the route's state; the rules are unchanged. An account
-that no longer exists runs no home, so a deleted walk-up's next accepted login activates one again
-even though the record survived.
+*Revised 2026-12-09:* the record first lived in the greeter, with checks of its own in
+`contract-greeter-auth`. That gave the serial two owners, the route's and the greeter's, which
+could disagree. Moving the greeter onto the route moved the checks into the route; the rules are
+unchanged. An account that no longer exists runs no home, so a deleted walk-up's next accepted
+login activates one again even though the record survived.
+
+The route keeps its state wherever its caller says. A follow keeps it in
+`/var/lib/contract-follow/<user>/`, where 0.2.0 put it. A greeter keeps its walk-up records in
+`/var/lib/contract-greeter/walk-ups/<user>/`. Two directories, not one, because a seat may follow
+a declared account and greet walk-ups at once. In one shared directory, a walk-up tree claiming a
+followed account's name would write into that account's state. In two, the walk-up gets nothing
+for that name, and the follow's state is untouched. Nothing is migrated. The follow's directory is
+where 0.2.0 left it, so a follow keeps its serial and edge key across the upgrade. No release wrote
+walk-up records, so there is nothing of theirs to carry over. A walk-up provisioned by 0.2.0 has
+no record, and its next login is a first login (above).
 
 ## Consequences
 

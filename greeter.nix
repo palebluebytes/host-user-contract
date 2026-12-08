@@ -75,6 +75,8 @@ let
   # seat-agnostic accountPlan.
   baselineGroups = lib.unique (lib.concatMap (m: modeRegistry.${m}.groups or [ ]) runs);
   markerGroup = "greeter-users";
+  # Where the seat keeps its walk-up records, one directory per name (ADR-0031).
+  walkUpRecords = "/var/lib/contract-greeter/walk-ups";
   enrolledGroups = baselineGroups ++ [ markerGroup ];
 
   # The shipped programs, one per file (the canonical mechanism + the replaceable UI). Each is
@@ -123,10 +125,13 @@ let
   seatGroupsFile = pkgs.writeText "greeter-seat-groups.json" (builtins.toJSON enrolledGroups);
   # THE HOME-ARRIVAL ROUTE a follow runs, bound to the same `contract.homeBuilder` and the same
   # program-scope policy, so a walk-up login and a followed home arrive the same way (ADR-0011,
-  # ADR-0016). Its state for a walk-up name is the seat's walk-up record (ADR-0031).
+  # ADR-0016). Its state for a walk-up name is the seat's walk-up record (ADR-0031), kept in the
+  # greeter's own directory rather than beside the follows this host may also run.
   homeArrival = follow.mkHomeArrival pkgs {
     inherit (config.contract) homeBuilder;
     inherit (config.contract.packagePolicy) allowedPrograms;
+    logName = "contract-greeter";
+    stateDir = walkUpRecords;
   };
   provisionScript = import ./greeter/provision.nix {
     inherit
@@ -140,7 +145,13 @@ let
   };
   # What the seat adds to the route for a walk-up: authentication, then provisioning.
   gateScript = import ./greeter/gate.nix {
-    inherit pkgs authScript provisionScript;
+    inherit
+      pkgs
+      lib
+      authScript
+      provisionScript
+      markerGroup
+      ;
     inherit (published) identityOf;
   };
   sessionScript = import ./greeter/session.nix {
@@ -254,7 +265,7 @@ in
         and which govern that name alone: a key listed here does not reach a name the host pins.
         For any other name, the seat remembers which of these keys first published it and refuses
         the others for it, until the seat's operator removes the name's walk-up record,
-        `/var/lib/contract-follow/<user>/` (ADR-0031).
+        `/var/lib/contract-greeter/walk-ups/<user>/` (ADR-0031).
         This is the host's trust BINDING and the SOLE Tier-1 authority — with neither set, no repo
         is Tier-1 on this seat, and a repo cannot vouch for its own tier. Distinct from the user's
         `identity.json.trustedKeys`, which are SSH LOGIN keys.

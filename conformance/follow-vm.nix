@@ -216,6 +216,8 @@ mkSeatVM {
     machine.succeed("stat -c %U /home/testuser/.contract-activated | grep -qx testuser")
     machine.succeed("grep -q 'backup=contract-backup' /home/testuser/.contract-activated")
     machine.succeed("grep -qx 'mode=cli' /var/lib/contract-follow/testuser/provenance")
+    # The follow says so in the journal as itself, whichever route its home arrived by.
+    machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -qF 'contract-follow[testuser]: activated'")
     # The package is the home the source locked, as its own copy in the store.
     machine.succeed(
         "cmp ${home}/contract-manifest.json "
