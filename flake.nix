@@ -111,7 +111,7 @@
           # The shared plan + what a greeter affords, so the VM proves build↔runtime parity by
           # rendering the build-time account for its fixture identity and asserting `provision`
           # reproduces it.
-          inherit (kit.internal) accountPlan;
+          inherit (kit.internal) accountPlan contractVersion;
           inherit (self) greeterAffordances;
           inherit system;
         };
