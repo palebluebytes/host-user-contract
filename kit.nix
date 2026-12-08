@@ -113,8 +113,15 @@ let
   };
   # The Tier-1 eval POSTURE and everything that enforces it (./posture.nix).
   posture = import ./posture.nix { inherit lib; };
+  # A follow's decision, as a pure plan its script carries out (./follow-plan.nix).
+  followPlan = import ./follow-plan.nix { inherit lib; };
   follow = import ./follow.nix {
-    inherit lib published posture;
+    inherit
+      lib
+      published
+      posture
+      followPlan
+      ;
     inherit (manifest) manifestFileName;
   };
 
@@ -320,6 +327,9 @@ in
     # The posture's own shell (lock schemes, on-host lock refusal, tier dispatch), exposed so the
     # suite can drive it table-first rather than only through a VM's build.
     inherit posture;
+    # A follow's decision as a pure plan (./follow-plan.nix): proven by the suite, and executed at
+    # runtime by the follow's `contract-follow-plan`, which re-imports it from the contract source.
+    inherit followPlan;
     # The DIAGNOSTIC MODULE itself. Every refusal in this repo is `diag.say`'s output, and the shape
     # rules are provable only at that constructor (the argument is in ./diagnostics.nix), so the
     # suite unit-tests it directly. NOT a consumer surface — how the contract phrases its own

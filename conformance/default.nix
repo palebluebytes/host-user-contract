@@ -286,6 +286,11 @@ let
         contractVersion
         ;
     })
+    # A follow's decision, as the pure plan its script carries out.
+    (import ./follow-plan.nix {
+      inherit pkgs;
+      inherit (kit.internal) followPlan published contractVersion;
+    })
     (import ./requested-desktops.nix {
       inherit
         lib
