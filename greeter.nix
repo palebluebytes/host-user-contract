@@ -19,20 +19,21 @@
 # steps that touch the store or the account database run as root in a helper reached over a socket
 # only that user can open; and the session is greetd's own, opened through PAM:
 #   1. prompt (username; for a walk-up, also flake URL; password) — replaceable UI, ./greeter/ui.nix
-#      A DECLARED account (one this seat's config defines) skips to 8: its home is already followed.
 #   2. fetch the SOURCE as data, as a follow does        — no user Nix yet    } ./greeter/bind.nix
-#   3. authenticate EVAL-FREE (jq users/<u>/identity.json: Tier-1 signature over the member's
-#      signed set, held to the seat's walk-up record (ADR-0031), then the      } (the root helper,
-#      password) — ./greeter/auth.nix, ./greeter/walk-up.nix                    }
-#   4. classify the tier                                   — host policy        }  one instance per
-#   4b. SELECT THE MODE: read the member's published index (data) and intersect }  connection on
-#       it with what this seat runs — the same selection a declarative bind     }  the bind socket)
-#       makes, over the same file                                               }
-#   5/6. build the home under the PINNED restricted-eval posture — `contract.homeBuilder`, by
-#        default the source's own contractPackage, as a follow builds it
-#   7. provision: FULLY realize the account + activate the home — CRUX        — ./greeter/provision.nix
+#   3. SELECT THE MODE: read the member's published index (data) and intersect  } (the root helper,
+#      it with what this seat runs — the same selection a declarative bind      }  one instance per
+#      makes, over the same file                                                }  connection on
+#   then the HOME-ARRIVAL ROUTE (../follow.nix), the program a follow runs:     }  the bind socket)
+#   4. verify the Tier-1 signature over the member's signed set, and hold the name to the seat's
+#      walk-up record (ADR-0031): no older serial, no other first-use key
+#   5. its gate ADMITS: authenticate EVAL-FREE (jq users/<u>/identity.json + crypt) — ./greeter/auth.nix
+#   6. build the home under the tier's PINNED restricted-eval posture — `contract.homeBuilder`, by
+#      default the source's own contractPackage — and root it against garbage collection
+#   7. its gate PROVISIONS: FULLY realize the account — CRUX — ./greeter/provision.nix; then the
+#      route activates the home, applies program scope (ADR-0016) and records provenance
 #   8. greetd authenticates through PAM and opens the session; the launcher renders the user's
 #      DESKTOP in it                                                          — ./greeter/session.nix
+#   A DECLARED account (one this seat's config defines) skips 2–7: its home is already followed.
 #
 # Runtime grant effects are a STANDING greeter-seat baseline, not a per-login rebuild (ADR-0018):
 # this module declares the safe set's group memberships + a `greeter-users` marker group, and
@@ -78,16 +79,9 @@ let
 
   # The shipped programs, one per file (the canonical mechanism + the replaceable UI). Each is
   # a writeShellApplication closed over only what it needs; bind orchestrates the rest.
-  # A SEAT REMEMBERS ITS WALK-UPS (ADR-0031): per walk-up name, the newest serial this seat accepted
-  # and the key that first published it. Root-owned seat state, outside every home, so it outlives
-  # the account it describes: freeing a name is the operator's deliberate act.
-  walkUpRecords = "/var/lib/contract-greeter/walk-ups";
-  walkUpScript = import ./greeter/walk-up.nix { inherit pkgs; };
   authScript = import ./greeter/auth.nix {
     inherit pkgs identityFields;
     inherit (published) identityOf;
-    inherit ((follow.mkSourceTools pkgs)) verify;
-    walkUp = walkUpScript;
   };
 
   # WHO MAY PUBLISH what this seat lets in (ADR-0019), as an allowed-signers file. Two sources, one
@@ -127,9 +121,13 @@ let
   greeterGrantsFile = pkgs.writeText "greeter-grants.json" (builtins.toJSON greeterAffordances);
   runsFile = pkgs.writeText "greeter-runs.json" (builtins.toJSON runs);
   seatGroupsFile = pkgs.writeText "greeter-seat-groups.json" (builtins.toJSON enrolledGroups);
-  # fetch / build / activate: the very tools a follow runs, bound to the same `contract.homeBuilder`,
-  # so a walk-up login and a followed home arrive the same way (ADR-0011).
-  homeTools = follow.mkHomeTools pkgs { inherit (config.contract) homeBuilder; };
+  # THE HOME-ARRIVAL ROUTE a follow runs, bound to the same `contract.homeBuilder` and the same
+  # program-scope policy, so a walk-up login and a followed home arrive the same way (ADR-0011,
+  # ADR-0016). Its state for a walk-up name is the seat's walk-up record (ADR-0031).
+  homeArrival = follow.mkHomeArrival pkgs {
+    inherit (config.contract) homeBuilder;
+    inherit (config.contract.packagePolicy) allowedPrograms;
+  };
   provisionScript = import ./greeter/provision.nix {
     inherit
       pkgs
@@ -139,7 +137,11 @@ let
       seatGroupsFile
       markerGroup
       ;
-    activateHome = homeTools.activate;
+  };
+  # What the seat adds to the route for a walk-up: authentication, then provisioning.
+  gateScript = import ./greeter/gate.nix {
+    inherit pkgs authScript provisionScript;
+    inherit (published) identityOf;
   };
   sessionScript = import ./greeter/session.nix {
     inherit pkgs lib;
@@ -149,14 +151,12 @@ let
     inherit
       pkgs
       lib
-      authScript
-      provisionScript
+      gateScript
+      homeArrival
       signersFile
-      walkUpRecords
       ;
-    inherit homeTools;
-    walkUp = walkUpScript;
-    inherit (published) identityOf publishedIndexOf;
+    inherit ((follow.mkHomeTools pkgs { inherit (config.contract) homeBuilder; })) fetch;
+    inherit (published) publishedIndexOf;
     inherit (cfg) tier;
     modeSelectScript = modeSelectEval;
     indexReader = published.mkIndexReader pkgs;
@@ -253,8 +253,8 @@ in
         for one principal belong in `contract.trustedSigners.<user>`, which this seat also honours —
         and which govern that name alone: a key listed here does not reach a name the host pins.
         For any other name, the seat remembers which of these keys first published it and refuses
-        the others for it, until the seat's operator removes the name's walk-up record under
-        `/var/lib/contract-greeter/walk-ups/` (ADR-0031).
+        the others for it, until the seat's operator removes the name's walk-up record,
+        `/var/lib/contract-follow/<user>/` (ADR-0031).
         This is the host's trust BINDING and the SOLE Tier-1 authority — with neither set, no repo
         is Tier-1 on this seat, and a repo cannot vouch for its own tier. Distinct from the user's
         `identity.json.trustedKeys`, which are SSH LOGIN keys.
@@ -355,9 +355,6 @@ in
         StandardInput = "socket";
         StandardOutput = "socket";
         StandardError = "journal";
-        # The walk-up records' home (ADR-0031), root's alone; systemd never removes it.
-        StateDirectory = "contract-greeter";
-        StateDirectoryMode = "0700";
       };
     };
 
@@ -373,7 +370,7 @@ in
       uiScript
       bindScript
       authScript
-      walkUpScript
+      gateScript
       provisionScript
       sessionScript
       accountPlanEval

@@ -7,10 +7,11 @@
 #   older  a publish they have since superseded (key A, their OLD password `older-pw`) — a replay;
 #   other  a tree for their name by key B, a key the seat also trusts for any name — a takeover.
 #
-# Both attacks verify; both must be refused at the prompt, before the password is compared, with the
-# account's password, keys, groups and home untouched. Then the record's lifecycle: a walk-up with no
-# record (provisioned before seats kept them) is a first login; deleting the account keeps the
-# record, so the name stays pinned; removing the record is what frees it.
+# Both attacks verify; both must be refused on the home-arrival route, before its gate compares the
+# password, with the account's password, keys, groups and home untouched. Then the record's
+# lifecycle: a walk-up with no record (provisioned before seats kept them) is a first login;
+# deleting the account keeps the record, so the name stays pinned — and its own walk-up's next
+# login activates a home again; removing the record is what frees it.
 #
 # The homes are the bind-loop VM's minimal ones, built by the contract's default builder from the
 # fixture's own flake (offline, pre-seeded): this VM is about what the seat accepts, not what it builds.
@@ -37,7 +38,8 @@ let
   inherit (seatVM) mkSeatVM;
 
   username = "dana";
-  records = "/var/lib/contract-greeter/walk-ups";
+  # The name's walk-up record is the home-arrival route's state for it: one owner for the serial.
+  record = "/var/lib/contract-follow/${username}";
 
   # Two keys the seat trusts for ANY name (`contract.greeter.trustedSigners`).
   keys = pkgs.runCommand "walk-up-record-keys" { nativeBuildInputs = [ pkgs.openssh ]; } ''
@@ -168,8 +170,6 @@ mkSeatVM {
     };
 
   testScript = ''
-    import json
-
     def login(tree, password):
         """One walk-up login through the root bind helper, as the socket hands it over."""
         return machine.execute(
@@ -180,7 +180,11 @@ mkSeatVM {
         return int(machine.succeed(f"cat ${trees}/{tree}/users/${username}/contract.serial"))
 
     def record():
-        return json.loads(machine.succeed("cat ${records}/${username}"))
+        """The name's walk-up record: the route's own state for it."""
+        return {
+            "serial": int(machine.succeed("cat ${record}/serial")),
+            "key": machine.succeed("cat ${record}/key").strip(),
+        }
 
     def account():
         """Everything a provision writes: password, keys, groups."""
@@ -194,7 +198,8 @@ mkSeatVM {
         status, out = login(tree, password)
         assert status != 0 and "ok " not in out, out
         assert reason in out, out
-        assert "password mismatch" not in out and "before checking the password" in out, out
+        # Refused on the route, before its gate asked for the password at all.
+        assert "before admitting them" in out and "authenticated" not in out, out
         assert account() == before, "the account changed"
         machine.fail("test -e /home/${username}/.walk-up-home")
 
@@ -206,17 +211,23 @@ mkSeatVM {
     status, out = login("newer", "newer-pw")
     assert status == 0 and "ok " in out, out
     assert record() == {"serial": serial("newer"), "key": "${fpOf "a"}"}, record()
-    machine.succeed("stat -c '%U %a' ${records} | grep -qx 'root 700'")
+    machine.succeed("stat -c '%U' ${record} | grep -qx root")
+
+    # The same tree again: the home already runs it, and the login still authenticates.
+    status, out = login("newer", "wrong-pw")
+    assert status != 0 and "password mismatch" in out, out
+    status, out = login("newer", "newer-pw")
+    assert status == 0 and "ok " in out and "already following" in out, out
 
     # REPLAY: an older signed tree, with the password it carried, is refused before that password is
     # compared — it would otherwise reset the account to it.
-    refused("older", "older-pw", f"publish {serial('older')} is older than publish {serial('newer')} this seat has seen")
+    refused("older", "older-pw", f"is publish {serial('older')}, older than publish {serial('newer')} that ${username} runs")
 
     # TAKEOVER: a tree for this name by another key the seat trusts for any name.
-    refused("other", "other-pw", "signed by a different key than this account was first published with")
+    refused("other", "other-pw", "signed by a different key than ${username} was first published with")
 
     # A walk-up provisioned before seats kept records: its next login is a first login.
-    machine.succeed("rm ${records}/${username}")
+    machine.succeed("rm -r ${record}")
     status, out = login("newer", "newer-pw")
     assert status == 0 and "ok " in out, out
     assert record()["key"] == "${fpOf "a"}", record()
@@ -225,13 +236,19 @@ mkSeatVM {
     # (An operator deletes the user group too: this seat's userdel leaves it behind.)
     machine.succeed("userdel -r ${username}")
     machine.execute("groupdel ${username}")
-    machine.succeed("test -f ${records}/${username}")
+    machine.succeed("test -f ${record}/key")
     status, out = login("other", "other-pw")
     assert status != 0 and "signed by a different key" in out, out
     machine.fail("getent passwd ${username}")
 
+    # …while its own walk-up comes back to a home: the account that was deleted ran none, whatever
+    # the record says was activated for the name before.
+    status, out = login("newer", "newer-pw")
+    assert status == 0 and "ok " in out, out
+    machine.succeed("grep -qx gui /home/${username}/.walk-up-home")
+
     # Removing the record is what frees the name: the next login pins afresh.
-    machine.succeed("rm ${records}/${username}")
+    machine.succeed("rm -r ${record}")
     status, out = login("other", "other-pw")
     assert status == 0 and "ok " in out, out
     assert record() == {"serial": serial("other"), "key": "${fpOf "b"}"}, record()

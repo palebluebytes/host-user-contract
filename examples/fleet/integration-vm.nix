@@ -43,13 +43,18 @@ mkSeatVM {
     # The roaming user does not exist at build time — this seat never declared ${username}.
     machine.fail("getent passwd ${username}")
 
-    # Runtime provision the REAL home from ada's published `homes` output: fully realize the
-    # account from identity.json (shell-side realization, ADR-0020) and activate the actual
-    # home-manager generation as that user. The MODE rides along because the account plan folds
-    # the selected mode's groups in — and it is the SAME mode `homeActivation` was built for,
-    # named once by the caller, so the two cannot drift apart (ADR-0012).
-    machine.succeed("contract-greeter-provision ${username} ${identityJson} ${homeActivation} tier1 ${mode}")
+    # Runtime provision: fully realize the account from identity.json (shell-side realization,
+    # ADR-0020). The MODE rides along because the account plan folds the selected mode's groups
+    # in — and it is the SAME mode `homeActivation` was built for, named once by the caller, so the
+    # two cannot drift apart (ADR-0012).
+    machine.succeed("contract-greeter-provision ${username} ${identityJson} ${mode}")
     machine.succeed("getent passwd ${username}")
+
+    # Then activate the REAL home from ada's published `homes` output as that user, the way the
+    # home-arrival route activates one once provision returns: in a login session, with the
+    # route's backup extension. (The route itself needs a signed source to fetch; the contract's
+    # bind-loop VM drives it end to end.)
+    machine.succeed("runuser -l ${username} -c 'HOME_MANAGER_BACKUP_EXT=contract-backup ${homeActivation}/activate'")
 
     # The account is realized from the real identity (GECOS), not a stub.
     machine.succeed("getent passwd ${username} | cut -d: -f5 | grep -qi reference")

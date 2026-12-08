@@ -142,7 +142,7 @@ mkSeatVM {
     machine.fail("getent passwd example")
 
     # RUNTIME provision: the shell-side realization (ADR-0020).
-    machine.succeed("contract-greeter-provision example ${identityJson} ${activationStub} tier1 ${seatMode}")
+    machine.succeed("contract-greeter-provision example ${identityJson} ${seatMode}")
     machine.succeed("getent passwd example")
 
     # Account fully realized by RENDERING the record the shared accountPlan evaluates for this
@@ -163,15 +163,15 @@ mkSeatVM {
         "test \"$(id -nG example | tr ' ' '\\n' | grep -vx example | sort | paste -sd, -)\""
         " = ${lib.escapeShellArg expectedGroupsCsv}"
     )
-    # - the home activated AS the user
-    machine.succeed("test -f /home/example/.contract-home-activated")
+    # - and NO home activated: that is the home-arrival route's, once provision returns (bind-loop VM)
+    machine.fail("test -e /home/example/.contract-home-activated")
 
     # A RETURNING walk-up is provisioned again (it carries the seat's marker group)…
-    machine.succeed("contract-greeter-provision example ${identityJson} ${activationStub} tier1 ${seatMode}")
+    machine.succeed("contract-greeter-provision example ${identityJson} ${seatMode}")
     # …but an account this seat did not provision is never rewritten from a repo, whatever name the
     # repo claims: root here, which a stranger's identity.json must not hand a new password.
     shadow = machine.succeed("getent shadow root")
-    machine.fail("contract-greeter-provision root ${identityJson} ${activationStub} tier1 ${seatMode} 2> /tmp/foreign.err")
+    machine.fail("contract-greeter-provision root ${identityJson} ${seatMode} 2> /tmp/foreign.err")
     machine.succeed("grep -q \"'root' is an account this seat did not provision\" /tmp/foreign.err")
     assert machine.succeed("getent shadow root") == shadow
 
@@ -199,40 +199,29 @@ mkSeatVM {
     # …and the contract no longer writes anything into the home to carry that choice (ADR-0027).
     machine.fail("test -e /home/example/.contract-desktop")
 
-    # Only a tier1 account is provisioned. Tier 2 (ephemeral) is designed-for but DEFERRED, and is
-    # refused BY NAME where the posture lives — the build step, before provision ever runs (proven
-    # in ../conformance/posture.nix). Provision's own refusal is the backstop for a direct call,
-    # asserted on the message for the same reason the arity claims below are: a bare `fail` cannot
-    # tell "refused for its tier" from "died for some other reason on the way".
-    machine.fail("contract-greeter-provision someone-else ${identityJson} ${activationStub} tier2 ${seatMode} 2> /tmp/tier2.err")
-    machine.succeed("grep -q 'only a tier1 account is provisioned' /tmp/tier2.err")
-    # …and the refusal is BEFORE any account work: the user it names must not exist afterwards.
-    machine.fail("getent passwd someone-else")
+    # (The tier is not provision's to check: the home-arrival route's build step is the one place a
+    # tier is looked up, and it refuses a tier with no posture before provision is ever asked —
+    # proven in ./posture.nix.)
 
-    # An unrecognised tier is refused too, and names the tier it got — the branch that catches a
-    # seat whose `contract.greeter.tier` binding has drifted to a value the helper never knew.
-    machine.fail("contract-greeter-provision someone-else ${identityJson} ${activationStub} tier9 ${seatMode} 2> /tmp/tier9.err")
-    machine.succeed("grep -q \"unknown tier 'tier9'\" /tmp/tier9.err")
-    machine.fail("getent passwd someone-else")
-
-    # ARITY IS THE INTERFACE: five positional arguments, in a fixed order. A drifted caller must be
+    # ARITY IS THE INTERFACE: three positional arguments, in a fixed order. A drifted caller must be
     # told SO — this guard exists for legibility, not for catching drift earlier, since the fleet VM
     # already caught it.
     #
     # So the claim is about the MESSAGE, not just the exit status: `set -u` already failed a
-    # four-argument call with `$5: unbound variable`, so a bare `machine.fail` would pass against
+    # two-argument call with `$3: unbound variable`, so a bare `machine.fail` would pass against
     # the very behaviour this replaced and prove nothing (ADR-0022 — a negative claim that cannot
     # fail for the right reason is vacuous). stderr is captured to a file rather than piped, because
     # the helper runs under `pipefail` and a pipeline would conflate "refused" with "grep found it".
-    # The five-argument call above is the positive control: this arity, and only this one, works.
-    machine.fail("contract-greeter-provision example ${identityJson} ${activationStub} tier1 2> /tmp/arity-few.err")
-    machine.succeed("grep -q 'expected 5 arguments, got 4' /tmp/arity-few.err")
+    # The three-argument call above is the positive control: this arity, and only this one, works.
+    machine.fail("contract-greeter-provision example ${identityJson} 2> /tmp/arity-few.err")
+    machine.succeed("grep -q 'expected 3 arguments, got 2' /tmp/arity-few.err")
     machine.succeed("grep -q 'usage: contract-greeter-provision' /tmp/arity-few.err")
 
-    # …and the other direction, which `set -u` could never catch: a SIXTH argument was silently
-    # ignored, so a caller passing one had no way to learn it was not being read.
-    machine.fail("contract-greeter-provision example ${identityJson} ${activationStub} tier1 ${seatMode} extra 2> /tmp/arity-many.err")
-    machine.succeed("grep -q 'expected 5 arguments, got 6' /tmp/arity-many.err")
+    # …and the other direction, which `set -u` could never catch: a FOURTH argument — the
+    # activation package and tier it used to take, say — silently ignored, so a caller passing one
+    # had no way to learn it was not being read.
+    machine.fail("contract-greeter-provision example ${identityJson} ${activationStub} ${seatMode} 2> /tmp/arity-many.err")
+    machine.succeed("grep -q 'expected 3 arguments, got 4' /tmp/arity-many.err")
 
     print(machine.succeed("id example; getent passwd example"))
 

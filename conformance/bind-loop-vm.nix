@@ -4,9 +4,10 @@
 # person would, through both of the UI's paths:
 #
 #   - a WALK-UP (alice): flake URL + username + password → the unprivileged UI hands them over the
-#     bind socket to the root helper → archive (real fetch of a local flake) → eval-free Tier-1
-#     signature auth → mode selection → the default builder (a REAL runtime `nix build`) → provision
-#     (account realization, home activated) → greetd opens the session through PAM.
+#     bind socket to the root helper → fetch (real fetch of a local flake) → mode selection → the
+#     home-arrival route: Tier-1 signature verification → eval-free password auth → the default
+#     builder (a REAL runtime `nix build`) → GC root → provision (account realization) → activation
+#     → program scope → provenance → greetd opens the session through PAM.
 #   - a DECLARED account (carol, in the seat's own config): username + password → greetd's PAM →
 #     session. Nothing is fetched or built at the prompt.
 #
@@ -84,7 +85,12 @@ let
           builtins.toJSON {
             version = contractVersion;
             inherit username mode;
-            packages = [ ];
+            # What program scope intersects with the seat's policy (ADR-0016): one program the
+            # seat allows, one it does not.
+            packages = [
+              "hello"
+              "curl"
+            ];
           }
         )
       } $out/contract-manifest.json
@@ -204,6 +210,8 @@ mkSeatVM {
       contract.trustedSigners.${username} = [ signerPub ];
       contract.greeter.desktops.marker.command = markerDesktop;
       contract.greeter.defaultDesktop = "marker";
+      # Program scope applies to a walk-up as to a follow (ADR-0016): only hello is allowed.
+      contract.packagePolicy.allowedPrograms = [ "hello" ];
 
       # An account the seat's own config declares: it logs in with its password alone.
       users.users.${declared} = {
@@ -280,6 +288,20 @@ mkSeatVM {
     # goes wrong.
     machine.succeed("grep -qx ${selectedMode} /home/${username}/.bind-loop-home")
     machine.succeed("journalctl -u 'contract-greeter-bind@*' --no-pager | grep -q \"binding '${username}' in mode '${selectedMode}'\"")
+
+    # The home arrived through the home-arrival route, as a followed home does: rooted against
+    # garbage collection, with its provenance recorded…
+    state = "/var/lib/contract-follow/${username}"
+    package = machine.succeed(f"sed -n 's/^package=//p' {state}/provenance").strip()
+    machine.succeed(f"grep -qx 'mode=${selectedMode}' {state}/provenance")
+    assert machine.succeed(f"readlink {state}/home").strip() == package, package
+    roots = machine.succeed("nix-store --gc --print-roots")
+    assert f"{state}/home -> {package}\n" in roots, roots
+    # …and under the seat's program scope: the seat's own hello, declared and allowed; no curl,
+    # declared but not allowed.
+    hello = machine.succeed("readlink -f /home/${username}/.nix-profile/bin/hello").strip()
+    assert hello.startswith("/nix/store/") and hello.endswith("/bin/hello") and "-hello-" in hello, hello
+    machine.fail("test -e /home/${username}/.nix-profile/bin/curl")
 
     # Ending the session gives the seat back to the greeter.
     machine.succeed(f"loginctl terminate-session {sid}")
