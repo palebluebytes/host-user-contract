@@ -254,7 +254,13 @@ provisioned by the user's own home module.
   bound mode under the pinned posture, activate it as the user. It runs at boot, at login and on
   `contract-follow`. Any reason it declines — unreachable, unsigned, the mode no longer published, a
   failed build — keeps the current home and is a failure, said as one. Also a verb: a host *follows*
-  a user's home.
+  a user's home. A follow is the first caller of the **home-arrival route**.
+- **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
+  arrives by: fetch the source as data → verify the user's signature → refuse an older serial than
+  the account runs → check the index still publishes the mode → build under the tier's posture →
+  GC root → activate as the user → program scope → provenance. Its callers hand it only what
+  differs between them: the source, the user, the mode somebody else decided, the signers, the tier
+  and the fetch attempts.
 - **followed home** — a user's home as its source's newest signed tree describes it. The user
   accepts a new one by publishing; no host change is involved. Every home is a followed home: a
   bind binds an **account**, never a home. _Avoid_: "latest home", "live home", "pinned home".
