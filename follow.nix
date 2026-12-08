@@ -164,7 +164,7 @@ let
 
           # 3. The pin chose the mode; the followed tree must still publish a home for it.
           if ! jq -e --arg s "$system" --arg m "$mode" '.systems[$s].homes | index($m)' \
-              "$src/${memberDirOf "$username"}/${publishedFileName}" >/dev/null; then
+              "$src/${memberDirOf username}/${publishedFileName}" >/dev/null; then
             say "$rev publishes no $mode home for $system — keeping the current home"
             exit 0
           fi
