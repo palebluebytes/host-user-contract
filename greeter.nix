@@ -45,17 +45,10 @@
   greeterAffordances,
   runsWith,
   tier1EvalConfig,
-  renderNixConfig,
   identityFields,
   published,
   follow,
 }:
-let
-  # The Tier-1 restricted-eval posture, rendered to a NIX_CONFIG body the greeter
-  # exports to the host's homeBuilder. Single-sourced from the contract's canonical tier1EvalConfig
-  # via the contract's own renderer, so what the greeter applies is exactly what conformance proves.
-  tier1NixConfig = renderNixConfig tier1EvalConfig;
-in
 {
   config,
   pkgs,
@@ -149,7 +142,6 @@ let
     inherit
       pkgs
       lib
-      tier1NixConfig
       authScript
       provisionScript
       signersFile

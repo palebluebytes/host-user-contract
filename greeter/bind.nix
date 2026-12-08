@@ -23,7 +23,6 @@
   tier,
   # The allowed-signers FILE the auth step verifies against, rendered by greeter.nix.
   signersFile,
-  tier1NixConfig,
   authScript,
   provisionScript,
   # The mode-selection evaluator: the contract's OWN `selectModeOver`, executed at login. The seat's
@@ -48,16 +47,6 @@ pkgs.writeShellApplication {
     tier=${lib.escapeShellArg tier}
     signers=${signersFile}
     system=${lib.escapeShellArg system}
-
-    # The restricted-eval posture the home is built under, DISPATCHED BY TIER (ADR-0019): a
-    # host-signed repo is still built under an eval posture it cannot widen. Tier-scoped on purpose
-    # — tier2 (untrusted, ephemeral) is DEFERRED and refused HERE, before any build, rather than
-    # silently building under tier1's floor. accept-flake-config=false is applied to the fetch too
-    # (below), so the repo's own nixConfig is ignored even while locking.
-    case "$tier" in
-      tier1) evalConfig=${lib.escapeShellArg tier1NixConfig} ;;
-      *) echo "greeter: no eval posture defined for tier '$tier' (tier2 deferred)" >&2; exit 1 ;;
-    esac
 
     # 1. what the UI collected, one per line.
     read -r flake
@@ -114,8 +103,10 @@ pkgs.writeShellApplication {
 
     # 5/6. build the home exactly as a follow builds it — the host's `contract.homeBuilder` under
     # the restricted-eval posture, the input closure fetched first, the lock's own schemes allowed,
-    # and a home frozen to another mode refused — except that the posture is dispatched by tier.
-    activation=$(contract-build-home "$src" "$username" "$mode" "$evalConfig")
+    # and a home frozen to another mode refused. The step is handed this seat's TIER and looks the
+    # posture up itself (ADR-0019, ./posture.nix), so a tier with no posture — tier2, deferred — is
+    # refused there, before anything is built or any account touched.
+    activation=$(contract-build-home "$src" "$username" "$mode" "$tier")
 
     # 7. FULLY realize the account (shell-side realization.nix) and activate the (secret-free) home.
     # The MODE goes with it: a graphical session's input groups ride the mode, so the account plan

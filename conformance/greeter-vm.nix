@@ -203,13 +203,13 @@ mkSeatVM {
     # …and the contract no longer writes anything into the home to carry that choice (ADR-0027).
     machine.fail("test -e /home/example/.contract-desktop")
 
-    # Tier 2 (ephemeral) provisioning is designed-for but DEFERRED — the helper refuses it BY NAME,
-    # before touching the account. Asserted on the message for the same reason the arity claims
-    # below are: a bare `fail` cannot tell "refused because tier2 is deferred" from "died for some
-    # other reason on the way", and the design point (ADR-0018) is that tier2 is refused rather
-    # than silently downgraded to tier1's posture.
+    # Only a tier1 account is provisioned. Tier 2 (ephemeral) is designed-for but DEFERRED, and is
+    # refused BY NAME where the posture lives — the build step, before provision ever runs (proven
+    # in ../conformance/posture.nix). Provision's own refusal is the backstop for a direct call,
+    # asserted on the message for the same reason the arity claims below are: a bare `fail` cannot
+    # tell "refused for its tier" from "died for some other reason on the way".
     machine.fail("contract-greeter-provision someone-else ${identityJson} ${activationStub} tier2 ${seatMode} 2> /tmp/tier2.err")
-    machine.succeed("grep -q 'tier2 (ephemeral) provisioning is deferred' /tmp/tier2.err")
+    machine.succeed("grep -q 'only a tier1 account is provisioned' /tmp/tier2.err")
     # …and the refusal is BEFORE any account work: the user it names must not exist afterwards.
     machine.fail("getent passwd someone-else")
 

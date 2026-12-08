@@ -17,8 +17,9 @@
   lib,
   published,
   manifestFileName,
-  renderNixConfig,
-  tier1EvalConfig,
+  # The Tier-1 eval posture and its enforcement (./posture.nix): the build step asks it for the
+  # posture of a tier, and the producer's IFD check for the very same one.
+  posture,
 }:
 let
   inherit (published)
@@ -36,27 +37,7 @@ let
     signed_set
   '';
 
-  # Every nix call on a source: the source's own nixConfig is ignored, and no registry is consulted —
-  # not the global one, not the system's, not the user's. The URL is the source, never a name a
-  # registry entry could redirect, and fetching the global registry needs a network a direct source
-  # may not.
-  nixArgs = "--extra-experimental-features 'nix-command flakes' --option accept-flake-config false --option use-registries false --option flake-registry ''";
-
-  # The `allowed-uris` a restricted evaluation of a fetched source needs: the SCHEMES its own lock
-  # uses, and no other. Restricted evaluation refuses every URI, even a locked input already in the
-  # store, and `allowed-uris` matches a prefix only up to a `/` or a whole scheme — never a repo URL
-  # followed by `?ref=…`. Not a widening in practice: flake evaluation is pure, so any fetch it makes
-  # must be locked, and nothing outside the store becomes readable. Shell, reading `$src`.
-  lockSchemesScript = ''
-    jq -r '[.nodes[] | .locked? // empty
-        | if .type == "github" then "github:"
-          elif .type == "gitlab" then "gitlab:"
-          elif .type == "git" then "git+\(.url | split(":")[0]):"
-          elif .type == "path" then "path:"
-          elif .type == "tarball" then (.url | split(":")[0]) as $s | "\($s):", "tarball+\($s):"
-          elif .type == "file" then (.url | split(":")[0]) as $s | "\($s):", "file+\($s):"
-          else empty end] | unique | join(" ")' "$src/flake.lock"
-  '';
+  inherit (posture) nixArgs;
 
   # The attribute a source publishes a home at, for the default builder and the producer's IFD check
   # alike: the source's own contractPackage for the mode, which carries `activate` AND the manifest
@@ -64,19 +45,6 @@ let
   homeAttr =
     system: user: mode:
     "contractUsers.${system}.${user}.contractPackages.${mode}";
-
-  # The lock entries a host refuses to fetch: an input READ OFF THE HOST'S OWN FILESYSTEM — an
-  # absolute path outside the store, or a `file:` git, tarball or file URL. The fetch runs as root,
-  # and the source's author picks the path; a store path, a path inside the source itself, or a
-  # remote is something they could have published anyway. Shell, reading `$src`; prints the
-  # offending URLs, one per line.
-  localLockInputsScript = ''
-    jq -r '.nodes[] | .locked? // empty
-        | select(
-            (.type == "path" and (.path | startswith("/")) and (.path | startswith("/nix/store/") | not))
-            or ((.type == "git" or .type == "tarball" or .type == "file") and (.url | startswith("file:"))))
-        | .path // .url' "$src/flake.lock"
-  '';
 
   # The builder a host gets when it binds none (`contract.homeBuilder = null`). Invoked as
   # `<builder> <src> <user> <mode>` with the posture in NIX_CONFIG; prints the package.
@@ -109,8 +77,10 @@ let
       #
       # Before it signs, it checks the one rule following puts on the producer (ADR-0011): every
       # home the index publishes EVALUATES with import-from-derivation off, the posture a follower
-      # builds it under. Only evaluation — nothing is built — so a home that would need IFD is
-      # refused here rather than at every host that follows it. `--unchecked` skips that, for a
+      # builds it under. It evaluates under that posture itself — tier1's, rendered by ./posture.nix
+      # with the source's own lock schemes allowed — so the producer and the follower cannot drift
+      # on what "evaluates" means. Only evaluation — nothing is built — so a home that would need
+      # IFD is refused here rather than at every host that follows it. `--unchecked` skips that, for a
       # source whose homes are stand-ins with no flake to evaluate (the conformance fixtures).
       sign = pkgs.writeShellApplication {
         name = "contract-sign";
@@ -125,6 +95,7 @@ let
           key=$2
           signed_set() { ${signedSetScript} }
           payload() { ${payloadScript} }
+          ${posture.shellFunctions}
           index="${publishedIndexOf "$user"}"
           [ -f "$index" ] || {
             echo "contract-sign: $index is missing — render the index first" >&2
@@ -132,13 +103,19 @@ let
           }
           if [ "$check" = 1 ]; then
             homes=$(jq -r '.systems // {} | to_entries[] | .key as $s | .value.homes[] | "\($s) \(.)"' "$index")
+            if [ -n "$homes" ]; then
+              conf=$(posture_config tier1 "$PWD") || {
+                echo "contract-sign: a follower would refuse this source before building it" >&2
+                exit 1
+              }
+            fi
             while read -r system mode; do
               [ -n "$system" ] || continue
               attr="${homeAttr "$system" "$user" "$mode"}"
               # `toString` forces the home's whole derivation (its output path is a hash of all of
               # it), so an IFD anywhere inside it surfaces here; a home that is already a store path
               # is simply that path.
-              nix ${nixArgs} --option allow-import-from-derivation false \
+              NIX_CONFIG="$conf" nix ${nixArgs} \
                 eval --raw "path:$PWD#$attr" --apply toString >/dev/null || {
                 echo "contract-sign: $attr does not evaluate with import-from-derivation off — a follower could not build it" >&2
                 exit 1
@@ -273,10 +250,13 @@ let
         '';
       };
 
-      # contract-build-home <src> <user> <mode> <posture>: build `user`'s home for `mode` out of the
-      # verified tree `src` with the host's builder, under `posture` (a NIX_CONFIG body), and print
-      # the package. The input closure is fetched first, so the restricted evaluation needs no
-      # network; only the schemes the source's own lock uses are allowed (see `lockSchemesScript`).
+      # contract-build-home <src> <user> <mode> <tier>: build `user`'s home for `mode` out of the
+      # verified tree `src` with the host's builder, under the eval posture of `tier`, and print the
+      # package. The posture is looked up here, from ./posture.nix — a caller names a tier, never
+      # hands over settings — and a tier with none (tier2, deferred) is refused there, as is a
+      # source locking inputs on this host's own filesystem. The input closure is fetched first, so
+      # the restricted evaluation needs no network; only the schemes the source's own lock uses are
+      # allowed.
       # The package must carry a manifest this contract can read — on its compatibility line, for
       # this user, frozen to `mode` — or it is refused: the pin (or the greeter's selection) chose
       # the mode, and a builder cannot change it. A home with no manifest would skip the mode check
@@ -294,18 +274,11 @@ let
           src=$1
           user=$2
           mode=$3
-          posture=$4
-          if [ -f "$src/flake.lock" ]; then
-            onhost=$(${localLockInputsScript})
-            [ -z "$onhost" ] || {
-              echo "the source locks inputs on this host's own filesystem, which it will not read for a home: $onhost" >&2
-              exit 1
-            }
-          fi
+          tier=$4
+          ${posture.shellFunctions}
+          conf=$(posture_config "$tier" "$src")
           nix ${nixArgs} flake archive "$src" >/dev/null
-          uris=$(${lockSchemesScript})
-          pkg=$(env NIX_CONFIG="$posture
-          allowed-uris = $uris" ${builder} "$src" "$user" "$mode")
+          pkg=$(env NIX_CONFIG="$conf" ${builder} "$src" "$user" "$mode")
           [ -x "$pkg/activate" ] || { echo "the home built for $user ($pkg) has no activate" >&2; exit 1; }
           manifest=$(contract-read-manifest "$pkg/${manifestFileName}") || {
             echo "the home built for $user ($pkg) carries no manifest this contract can read — refusing it" >&2
@@ -376,7 +349,7 @@ let
       # key, so a host that changes any of them rebuilds the home under the new terms rather than
       # keeping one built under the old.
       hostTerms = builtins.hashString "sha256" (
-        builtins.unsafeDiscardStringContext "${home.build} ${policy} ${renderNixConfig tier1EvalConfig}"
+        builtins.unsafeDiscardStringContext "${home.build} ${policy} ${posture.renderNixConfig posture.tier1EvalConfig}"
       );
       follow = pkgs.writeShellApplication {
         name = unit;
@@ -397,7 +370,6 @@ let
           mode=${lib.escapeShellArg mode}
           system=${lib.escapeShellArg system}
           state=/var/lib/contract-follow/$user
-          posture=${lib.escapeShellArg (renderNixConfig tier1EvalConfig)}
           mkdir -p "$state"
           say() { echo "contract-follow[$user]: $*" >&2; }
           # Every way a follow can decline keeps the home the account has, and every one is a
@@ -439,7 +411,7 @@ let
             keep "$rev publishes no $mode home for $system"
 
           # 4. BUILD under the pinned posture (the greeter's step 5/6).
-          pkg=$(contract-build-home "$src" "$user" "$mode" "$posture") || keep "the build of $rev failed"
+          pkg=$(contract-build-home "$src" "$user" "$mode" tier1) || keep "the build of $rev failed"
           nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
 
           # 5. ACTIVATE as the user.

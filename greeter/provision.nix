@@ -65,8 +65,9 @@ pkgs.writeShellApplication {
 
     case "$tier" in
       tier1) : ;; # persisted (a normal account with a real home, ADR-0018)
-      tier2) echo "provision: tier2 (ephemeral) provisioning is deferred (ADR-0018)" >&2; exit 1 ;;
-      *) echo "provision: unknown tier '$tier'" >&2; exit 1 ;;
+      # Any other tier was already refused by the build step, which has no posture for it
+      # (./posture.nix); this is the backstop for a direct call, not a second statement of policy.
+      *) echo "provision: unknown tier '$tier' — only a tier1 account is provisioned" >&2; exit 1 ;;
     esac
 
     # An account that already exists is one of TWO kinds, and only one is this helper's: a walk-up
