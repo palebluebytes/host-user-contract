@@ -223,11 +223,15 @@ provisioned by the user's own home module.
   source (`users/<user>/published.json`), one entry per system, naming the homes the source
   publishes and holding no store path. It is what a bind reads, so a host binds without evaluating
   the source at all, and a user without one cannot be bound.
-- **signed set** — what a user's signature covers: their own directory plus the root `flake.nix`
-  and `flake.lock`. Signed per user, by a key a host pins for that user, so members of one repo
-  publish independently. A tree whose signed set changed after signing is unsigned for that user.
-- **publish** — the user's act of writing their published index and signing their signed set, then
-  pushing. Pushing a commit is not publishing: only a signed tree is followed.
+- **signed set** — what a user's signature covers: every file in the source but the members'
+  signatures and serials, since a home's build may read any of it. Signed per user, by a key a host
+  pins for that user, so each member's publish is their own act — but any commit changes every
+  member's signed set, so each re-signs on every publish. A tree changed after signing is unsigned.
+- **publish serial** — the integer `users/<user>/contract.serial`, signed with the tree, that only
+  grows from one publish to the next. A follow refuses a tree whose serial is older than the one the
+  account runs, so an old signed tree put back at the source does not verify its way back in.
+- **publish** — the user's act of writing their published index and signing the tree with a new
+  serial, then pushing. Pushing a commit is not publishing: only a signed tree is followed.
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.
@@ -393,7 +397,9 @@ present.
 - **an incompatible version is a refusal, not a warning** — a manifest off this contract's line is a
   hard, named error. There is no migration path and no advisory mode: a major release moved the
   agreement, and a bind would assemble an account against realization code the home was never built
-  for. `users.inputs.contract.follows = "contract"` sidesteps it — both sides become one contract.
+  for. A followed home's manifest is written by the contract the SOURCE locks, so the user stays on
+  a host's line by updating their own contract and publishing; the host's
+  `users.inputs.contract.follows = "contract"` keeps only the pin's reading in step.
 
 ## Load-bearing invariants
 

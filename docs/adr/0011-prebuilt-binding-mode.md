@@ -40,30 +40,36 @@ The first two designs each got one of these wrong.
   user's Nix and imports no derivation. A missing index is a named error: a host commits to an
   account in advance only for a user who has published.
 - **The home is followed.** It is the source's newest tree signed, by a key the host pins for that
-  user (`contract.trustedSigners.<user>`), over that user's directory plus the root `flake.nix` and
-  `flake.lock`. A follow fetches the tree as the system, verifies the signature, builds the user's
+  user (`contract.trustedSigners.<user>`), over the **whole tree** and the user's publish serial
+  ([0019](0019-host-is-the-trust-anchor.md)). A follow fetches the tree as the system, verifies the signature, builds the user's
   contractPackage for the bound mode with the host's `contract.homeBuilder` under the pinned
   posture ([0019](0019-host-is-the-trust-anchor.md)), and activates it as the user. It runs at boot,
   at login, and on `contract-follow`, which a user may run for themselves without privilege — a
   polkit rule lets each user start their own follow and no other. The account lingers, so the user
   services a home starts outlive the session its activation ran in, including at boot with nobody
   logged in.
-- **Publishing is the user's act of acceptance.** It renders the index, signs the user's directory
-  and pushes. Pushing alone publishes nothing: an unsigned tree is never built.
+- **Publishing is the user's act of acceptance.** It renders the index, signs the tree with a new
+  serial and pushes. Pushing alone publishes nothing: an unsigned tree is never built. Any commit
+  changes every member's signed set, so a repo with several members signs each of them on every
+  publish.
 
 ### What a follow promises
 
-- **Edge-triggered on what was signed.** A follow activates only when the digest of the signed set
-  or the bound mode changes. A commit outside the signed set changes nothing, and a home the user
-  activated by hand stands until they publish again.
+- **Edge-triggered on what was signed.** A follow activates only when what was signed, the bound
+  mode, or the host's own terms — its builder, posture and program-scope policy — change. A home
+  the user activated by hand stands until they publish again.
+- **Never goes back.** A signed tree whose serial is older than the publish the account runs is
+  refused: a source rolled back, or a mirror that kept an old tree, cannot return a home the user
+  has since replaced.
 - **Fails closed and keeps the last home.** An unreachable source, an unverifiable signature, a
   tree that no longer publishes the bound mode, or a failed build leaves the current home in place.
-  A machine that has never followed has the account with an empty home until it can. Each is a
+  A machine that has never followed has the account with an empty home until it can. So does a
+  home whose package carries no manifest this contract can read, or one for another user or mode:
+  without it the mode check and program scope would have nothing to check. Each is a
   **failed follow**, said as one — the follow's unit fails — so a follow that reports success means
   the account runs the newest signed tree. An unreachable source fails only after retries that
   outlast a boot whose names resolve late, and a follow fetches with no cache to answer from, so it
-  never reports a stale tree as current. A commit outside the signed set is not a decline: the
-  follow is already following it.
+  never reports a stale tree as current.
 - **Never touches the account.** A newer tree's identity or modes reach the account only through
   the pin. Following can change what a home contains, never who gets in or what they may do.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
@@ -83,8 +89,9 @@ only, so the check builds nothing.
 
 Restricted evaluation refuses even a locked input already in the store, and `allowed-uris` cannot
 match a repo URL followed by a query string. A follow therefore allows the **schemes** the source's
-own lock uses. Flake evaluation stays pure, so every fetch must still be locked, and nothing outside
-the store becomes readable.
+own lock uses. Flake evaluation stays pure, so every fetch must still be locked. A lock input on the
+host's own filesystem — an absolute path outside the store, or a `file:` URL — is refused before
+anything is fetched: the fetch runs as root, and the source's author chose the path.
 
 ### Who may publish
 

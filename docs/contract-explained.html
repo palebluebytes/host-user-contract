@@ -1218,8 +1218,9 @@ rich       = candidates &#8722; { floor }
     <code>0.3.1</code> and <code>0.3.9</code> are compatible while <code>0.4.0</code> is not.
   </p>
   <p class="rv">
-    Keeping <code>inputs.users.inputs.contract.follows = "contract"</code> in the host's flake sidesteps
-    the question entirely: both sides are then the same contract, by construction.
+    A followed home is built from the user's own source, so its manifest comes from the contract
+    <em>their</em> repo locks: a user stays on a host's line by updating that and publishing again.
+    Until they do, a host on a newer line refuses the new home by name and keeps the one they run.
   </p>
 
   <h3 class="rv">Activation, on the host</h3>

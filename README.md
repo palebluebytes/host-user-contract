@@ -20,7 +20,8 @@ users repo                            the contract                     host repo
   users/<u>/user.nix        ──bake──▶  mkContractFleet
   users/<u>/identity.json                 │ published
   users/<u>/published.json  ◀─────────────┘           ──pin──▶  bindContractUser  (the account)
-  users/<u>/contract.sig    ◀── contract-sign                     contract-follow   (the home)
+  users/<u>/contract.serial ◀── contract-sign                     contract-follow   (the home)
+  users/<u>/contract.sig    ◀──┘
 ```
 
 ---
