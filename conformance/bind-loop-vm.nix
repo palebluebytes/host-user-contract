@@ -33,8 +33,10 @@
   # The signed set's own listing (./published.nix), for the one fixture `contract-sign` will not
   # make: a member signed with no index.
   signedSetScript,
-  # The live contract version, for the fixture's published index (read through `readPublished`).
+  # The live contract version, for the homes' manifests (read through `readManifest`).
   contractVersion,
+  # The published index's owner (./published.nix): the fixture's index is rendered through it.
+  published,
 }:
 let
   inherit (pkgs) lib;
@@ -112,15 +114,14 @@ let
   );
 
   # The member's published index: both modes, on this system.
-  publishedIndex = builtins.toJSON {
-    version = contractVersion;
-    systems.${system} = {
-      modes = fixtureModes;
-      homes = fixtureModes;
-      excludedModes = [ ];
-      modeParams = { };
-    };
-  };
+  publishedIndex = builtins.toJSON (
+    published.renderPublished {
+      ${system} = {
+        modes = fixtureModes;
+        contractPackages = homes;
+      };
+    }
+  );
 
   # The fetched "user repo", PUBLISHED (ADR-0011): flake.nix + its lock (so archive does not
   # regenerate one and change the signed tree) + the member's directory — identity.json

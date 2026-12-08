@@ -111,7 +111,7 @@
           # The shared plan + what a greeter affords, so the VM proves build↔runtime parity by
           # rendering the build-time account for its fixture identity and asserting `provision`
           # reproduces it.
-          inherit (kit.internal) accountPlan contractVersion;
+          inherit (kit.internal) accountPlan published;
           inherit (self) greeterAffordances;
           inherit system;
         };
@@ -147,7 +147,7 @@
           greeterModule = self.nixosModules.greeter;
           inherit system;
           inherit (self.lib) mkSourceTools;
-          inherit (kit.internal) contractVersion;
+          inherit (kit.internal) contractVersion published;
           inherit (kit.internal.published) signedSetScript;
         };
 
@@ -219,7 +219,7 @@
           contractModule = self.nixosModules.default;
           inherit system;
           inherit (self.lib) bindContractUser mkSourceTools;
-          inherit (kit.internal) mkHomeTools contractVersion;
+          inherit (kit.internal) mkHomeTools contractVersion published;
         };
 
         # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17) on a followed
