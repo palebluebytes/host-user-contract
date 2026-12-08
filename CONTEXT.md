@@ -200,14 +200,26 @@ provisioned by the user's own home module.
   plain data. A host selects by *reading* it, never by building every home to inspect a manifest; a
   greeter reads `modes` off it with one cheap `nix eval`, and the selected mode's `modeParams` with
   another.
-- **source** — whatever publishes that index. Usually a pinned users flake, but nothing requires a
-  flake (the conformance suite hands plain attrsets), which is why the argument is not
-  `usersFlake`. It is per-user with a top-level default, so one host can bind across repos.
+- **source** — the user's flake URL: the one address a user has, the same one a greeter is handed.
+  Per-user with a top-level default, so one host can bind across repos. A host may evaluate a
+  source's Nix only in an evaluation of its own under the pinned posture — **never inside the host's
+  system evaluation**.
+- **published index** — the binding index rendered as a file **inside the source**, one per system,
+  naming homes that are already built. Optional: it lets a host bind without evaluating the
+  source at all. Usable only when the source's tree signature verifies, which is what makes it
+  fresh — a tree changed after publishing is unsigned, so its index is never read.
+- **publish** — the user's act of building their homes, writing the published index and signing
+  the tree. Pushing a commit is not publishing: only a signed tree is followed.
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.
 - **contractPackage** — what a producer publishes per home: the activation script plus a
   `contract-manifest.json` sidecar freezing `{ version, username, packages, mode }`.
+- **followed home** — a user's home as its source's newest signed tree describes it. The user
+  accepts a new one by publishing; no host change is involved. Every home is a followed home: a
+  bind binds an **account**, never a home. _Avoid_: "latest home", "live home", "pinned home".
+- **pin** — the revision of a source a host's lock names. It decides the **account** (identity,
+  modes) and nothing else, so a host moves it only when an account changes.
 - **coupling guard** — a host may activate a home only if it actually runs the mode that home was
   built for. Selection satisfies it by construction; the guard covers the internal kernel path.
 - **matrix subtraction guard** — a mode this host runs and this user runs in, which this system's

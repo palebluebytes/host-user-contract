@@ -106,6 +106,13 @@ let
   # folding them in would make that file's own header false (issues #87, #91).
   claimReport = import ./claim-report.nix { inherit lib diag; };
 
+  # The PUBLISHED INDEX and the signed set (./published.nix), and FOLLOWING (./follow.nix).
+  published = import ./published.nix { inherit lib manifest; };
+  follow = import ./follow.nix {
+    inherit lib published;
+    inherit (contractLib) renderNixConfig tier1EvalConfig;
+  };
+
   # --- the two substantial pieces, split out for focus ---
   contractLib = import ./lib.nix {
     inherit
@@ -116,8 +123,10 @@ let
       grantLib
       userOptions
       diag
+      published
+      follow
       ;
-    inherit (identityJson) resolveIdentity;
+    inherit (identityJson) resolveIdentity loadIdentity;
   };
   modules = import ./modules.nix {
     inherit
@@ -282,6 +291,11 @@ in
     # package-free rule as the four above, different question (`claim-report.nix` carries both
     # signatures, and why they are one file).
     inherit (claimReport) mkClaimReport mkProofPrelude;
+
+    # mkSourceTools `pkgs` → `{ sign; verify; }`: the producer's `contract-sign <user> <key>`, which
+    # signs a member's published directory, and the `contract-verify` a follower runs. One file
+    # owns both, so they cannot hash different sets (ADR-0011).
+    inherit (follow) mkSourceTools;
   };
 
   # ── INTERNAL ─────────────────────────────────────────────────────────────────────────────────
@@ -329,7 +343,6 @@ in
     inherit (contractLib)
       mkContractPackage
       mkContractPackageForHome
-      bindContractPackage
       ;
     # The USER DECLARATION schema module, so the suite can evaluate a synthetic declaration against
     # the real options rather than a copy of them.
