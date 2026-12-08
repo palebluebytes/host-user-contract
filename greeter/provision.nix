@@ -24,6 +24,9 @@
   # (baseline ∪ the `greeter-users` marker) into the record's groups before enrolling.
   greeterGrantsFile,
   seatGroupsFile,
+  # `contract-activate-home`, the activation a follow runs (./follow.nix `mkHomeTools`), so a
+  # greeter login and a followed home are activated alike (ADR-0011).
+  activateHome,
 }:
 pkgs.writeShellApplication {
   name = "contract-greeter-provision";
@@ -33,6 +36,7 @@ pkgs.writeShellApplication {
     pkgs.coreutils
     pkgs.util-linux
     accountPlanEval
+    activateHome
   ];
   text = ''
     # ARITY IS THE INTERFACE: five positional args, in a fixed order. Check it explicitly so a
@@ -106,9 +110,9 @@ pkgs.writeShellApplication {
 
     install -d -o "$username" -g "$username" "$home"
 
-    # Activate the built home AS the user — the runtime equivalent of the declarative
-    # home-manager activation a build-time user gets, run now instead of at switch time.
-    runuser -u "$username" -- env HOME="$home" "$activation/activate"
+    # Activate the built home AS the user, exactly as a follow activates one: in a login session,
+    # with a backup extension for anything a settings app replaced.
+    contract-activate-home "$username" "$activation"
     echo "provision: $username realized (tier=$tier) + home activated" >&2
   '';
 }

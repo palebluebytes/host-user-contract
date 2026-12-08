@@ -33,6 +33,9 @@
   greeterModule,
   # The producer's `contract-sign`, so the fixture is PUBLISHED exactly as a users repo publishes.
   mkSourceTools,
+  # The signed set's own listing (./published.nix), for the one fixture `contract-sign` will not
+  # make: a member signed with no index.
+  signedSetScript,
   # The live contract version, for the fixture's published index (read through `readPublished`).
   contractVersion,
 }:
@@ -188,7 +191,30 @@ let
         cp ${pkgs.writeText "published.json" publishedIndex} "$out/users/${username}/published.json"
 
         install -m600 ${signer}/key "$TMPDIR/key"
-        (cd "$out" && contract-sign ${username} "$TMPDIR/key")
+        # `--unchecked`: the fixture's homes are stand-ins with no `contractUsers` to evaluate, and a
+        # build sandbox has no store to evaluate them in.
+        (cd "$out" && contract-sign --unchecked ${username} "$TMPDIR/key")
+      '';
+  # The same member, signed but with NO published index — what a hand-rolled signer could produce,
+  # since `contract-sign` refuses to. The signature is good, so only the greeter's own index check
+  # stands between it and a login.
+  unpublishedRepo =
+    pkgs.runCommand "bind-loop-unpublished-repo"
+      {
+        nativeBuildInputs = [
+          pkgs.coreutils
+          pkgs.findutils
+          pkgs.openssh
+        ];
+      }
+      ''
+        cp -r --no-preserve=mode ${userRepo} "$out"
+        rm "$out/users/${username}/published.json" "$out/users/${username}/contract.sig"
+        install -m600 ${signer}/key "$TMPDIR/key"
+        signed_set() { ${signedSetScript} }
+        (cd "$out" && signed_set ${username} | ssh-keygen -Y sign -q -f "$TMPDIR/key" -n contract) \
+          > "$TMPDIR/sig"
+        mv "$TMPDIR/sig" "$out/users/${username}/contract.sig"
       '';
   # The desktop both sessions launch: it records who it runs as and in which logind session, then
   # stays up, so the session can be inspected while it is live.
@@ -236,6 +262,7 @@ mkSeatVM {
       virtualisation.additionalPaths = [
         homeDrv
         userRepo
+        unpublishedRepo
         signer
       ];
     };
@@ -269,6 +296,17 @@ mkSeatVM {
     machine.fail("pgrep -u root -f bin/contract-greeter$")
     machine.succeed("stat -c '%U:%G %a' /run/contract-greeter/bind.sock | grep -qx 'root:greeter 660'")
     machine.fail("runuser -u ${declared} -- ${socat} -u /dev/null UNIX-CONNECT:/run/contract-greeter/bind.sock")
+
+    # 0. A member who signed but published no index is refused by name, before any account exists —
+    # asked over the helper's socket as the UI asks it.
+    out = machine.succeed(
+        "printf 'path:${unpublishedRepo}\\n${username}\\n${password}\\n' "
+        # `-t`: socat otherwise closes half a second after its stdin ends, before the helper answers.
+        + "| runuser -u greeter -- ${socat} -t 120 - UNIX-CONNECT:/run/contract-greeter/bind.sock"
+    )
+    assert "publishes no index" in out, out
+    assert "ok " not in out, out
+    machine.fail("getent passwd ${username}")
 
     # 1. A WALK-UP, typed at the greeter: flake URL, username, password.
     machine.wait_until_tty_matches("1", "login: ")

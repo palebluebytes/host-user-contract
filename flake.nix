@@ -148,6 +148,7 @@
           inherit system;
           inherit (self.lib) mkSourceTools;
           inherit (kit.internal) contractVersion;
+          inherit (kit.internal.published) signedSetScript;
         };
 
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
@@ -218,7 +219,7 @@
           contractModule = self.nixosModules.default;
           inherit system;
           inherit (self.lib) bindContractUser mkSourceTools;
-          inherit (kit.internal) contractVersion;
+          inherit (kit.internal) mkHomeTools;
         };
 
         # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17) on a followed

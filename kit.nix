@@ -309,6 +309,10 @@ in
   # this attrset is load-bearing at runtime and must not be renamed to something that says "for the
   # tests".
   internal = {
+    # The steps a follow and a greeter login share — fetch, build, activate (./follow.nix). Internal
+    # because a host reaches them only through a bind or the greeter; exposed so the follow VM can
+    # drive the fetch step on its own and prove it consults no registry.
+    inherit (follow) mkHomeTools;
     # The DIAGNOSTIC MODULE itself. Every refusal in this repo is `diag.say`'s output, and the shape
     # rules are provable only at that constructor (the argument is in ./diagnostics.nix), so the
     # suite unit-tests it directly. NOT a consumer surface — how the contract phrases its own

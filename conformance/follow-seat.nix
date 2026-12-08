@@ -2,16 +2,25 @@
 # source tree, read as data — and the home from the same source served at runtime, signed in the VM
 # by the seat harness's signer exactly as `publish` signs a real one.
 #
+# The home is built one of two ways:
+#
+#   - by the contract's DEFAULT builder, from a `served` flake the caller supplies — the source's own
+#     `contractUsers.<system>.<user>.contractPackages.<mode>`, built under the pinned posture. The
+#     caller pre-seeds what that build resolves to (`seed`), since a nested test VM cannot run a
+#     fresh sandboxed build; the evaluation, the posture and the `allowed-uris` are all real. The
+#     publish is CHECKED: `contract-sign` evaluates every published home with IFD off before signing.
+#   - by a stand-in `homeBuilder` that answers with `contractPackage`, so a VM about something after
+#     the build (program scope, say) needs no flake at all. The publish is `--unchecked`: there is no
+#     home to evaluate.
+#
 # What it hands a VM:
 #
-#   seat      the bind, the pinned signer, and a `homeBuilder` that answers with `contractPackage`
-#             — a stand-in for building the source's home, so no home-manager runs in the VM. The
-#             follow still does everything around it: fetch, verify, mode check, activate, scope.
-#   publish   testScript lines that put the source at `url` and sign the member, i.e. a publish.
+#   seat        the bind, the pinned signer, and the builder (or the seed for the default one).
+#   publish     testScript lines that put the source at `url` and sign the member, i.e. a publish.
 #   signServed  testScript lines that sign what is served now — publishing a tree already pushed.
-#   touch     testScript lines that change the member's directory WITHOUT signing it: a push that
-#             publishes nothing.
-#   vanish    testScript lines that take the remote away, as a forge that cannot be reached.
+#   push        a shell command that commits and pushes what is served, unsigned.
+#   served      the publisher's working tree, for a VM to change before it pushes or signs.
+#   vanish      testScript lines that take the remote away, as a forge that cannot be reached.
 #
 # The source is served as a BARE git repository over `git+file://`, so the fetch needs no network and
 # no forge, yet takes the path a forge source takes: Nix keeps a cached clone of it, and would answer
@@ -23,9 +32,13 @@
   mkSourceTools,
   signer,
   signerPub,
-  # The package the stand-in builder answers with: `$out/activate` and a `contract-manifest.json`.
-  contractPackage,
+  # EITHER the package a stand-in builder answers with: `$out/activate` and a `contract-manifest.json`…
+  contractPackage ? null,
+  # …OR the source's own flake: `{ flake; lock; seed; }` — its `flake.nix` and `flake.lock` files, and
+  # the store paths its build and its inputs resolve to, pre-seeded into the VM.
+  source ? null,
 }:
+assert (contractPackage == null) != (source == null);
 let
   username = "testuser";
   # The pin: identity and published index, nothing else (./fixtures/sources/follow-seat).
@@ -36,13 +49,34 @@ let
   git = "${pkgs.git}/bin/git -C ${served} -c user.name=publisher -c user.email=publisher@example.invalid";
   # Commit everything and push it: what reaches the remote is what a follow can see.
   push = "${git} add -A && ${git} commit -q --allow-empty -m push && ${git} push -q origin HEAD:main";
-  sign = (mkSourceTools pkgs).sign;
+  sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign${
+    lib.optionalString (source == null) " --unchecked"
+  }";
   signServed = ''
-    machine.succeed("cd ${served} && ${sign}/bin/contract-sign ${username} /root/publish-key && ${push}")
+    machine.succeed("cd ${served} && ${sign} ${username} /root/publish-key && ${push}")
   '';
+  inherit (pkgs) lib;
+  flake =
+    if source != null then source.flake else pkgs.writeText "flake.nix" "{ outputs = _: { }; }\n";
+  lock =
+    if source != null then
+      source.lock
+    else
+      pkgs.writeText "flake.lock" (
+        builtins.toJSON {
+          nodes.root = { };
+          root = "root";
+          version = 7;
+        }
+      );
 in
 {
-  inherit username;
+  inherit
+    username
+    served
+    push
+    signServed
+    ;
 
   seat = {
     imports = [
@@ -51,13 +85,25 @@ in
         url = "git+file://${remote}";
         inherit username;
       })
+      (
+        if source != null then
+          { virtualisation.additionalPaths = source.seed; }
+        else
+          {
+            # Handed the source, the user and the mode like any builder; prints the home. The
+            # posture is in its NIX_CONFIG, which the stand-in has no evaluation to apply to.
+            contract.homeBuilder = pkgs.writeShellScript "follow-seat-home-builder" ''
+              echo ${contractPackage}
+            '';
+          }
+      )
     ];
     contract.trustedSigners.${username} = [ signerPub ];
-    # Handed the source, the user and the mode like any builder; prints the home. The posture is
-    # in its NIX_CONFIG, which the stand-in has no evaluation to apply to.
-    contract.homeBuilder = pkgs.writeShellScript "follow-seat-home-builder" ''
-      echo ${contractPackage}
-    '';
+    # The publisher signs in the VM, and a checked publish evaluates the source: flakes on.
+    nix.settings.experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
   };
 
   # Serve the source and sign the member: a publish.
@@ -67,18 +113,11 @@ in
         "${pkgs.git}/bin/git init -q --bare -b main ${remote}",
         "${pkgs.git}/bin/git init -q -b main ${served} && ${git} remote add origin ${remote}",
         "cp -r --no-preserve=mode ${pinned}/. ${served}/",
-        "printf '{ outputs = _: { }; }\\n' > ${served}/flake.nix",
-        "printf '{\"nodes\":{\"root\":{}},\"root\":\"root\",\"version\":7}\\n' > ${served}/flake.lock",
+        "cp --no-preserve=mode ${flake} ${served}/flake.nix",
+        "cp --no-preserve=mode ${lock} ${served}/flake.lock",
         "install -m600 ${signer}/key /root/publish-key",
     )
     ${signServed}
-  '';
-
-  # Sign what is served now, changes and all: publishing a tree already pushed.
-  inherit signServed;
-
-  touch = ''
-    machine.succeed("echo unsigned > ${served}/users/${username}/unsigned-change && ${push}")
   '';
 
   vanish = ''

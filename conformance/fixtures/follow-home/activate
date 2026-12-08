@@ -1,0 +1,3 @@
+#!/bin/sh
+mkdir -p "$HOME"
+echo "followed home activated for $USER backup=${HOME_MANAGER_BACKUP_EXT:-}" >> "$HOME/.contract-activated"

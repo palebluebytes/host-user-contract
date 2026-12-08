@@ -20,7 +20,7 @@
 # only that user can open; and the session is greetd's own, opened through PAM:
 #   1. prompt (username; for a walk-up, also flake URL; password) — replaceable UI, ./greeter/ui.nix
 #      A DECLARED account (one this seat's config defines) skips to 8: its home is already followed.
-#   2. fetch SOURCE + input closure (nix flake archive)   — no user Nix yet    } ./greeter/bind.nix
+#   2. fetch the SOURCE as data, as a follow does        — no user Nix yet    } ./greeter/bind.nix
 #   3. authenticate EVAL-FREE (jq users/<u>/identity.json: password + Tier-1 signature over the
 #      member's signed set) — ./greeter/auth.nix                               } (the root helper,
 #   4. classify the tier                                   — host policy        }  one instance per
@@ -127,6 +127,9 @@ let
   greeterGrantsFile = pkgs.writeText "greeter-grants.json" (builtins.toJSON greeterAffordances);
   runsFile = pkgs.writeText "greeter-runs.json" (builtins.toJSON runs);
   seatGroupsFile = pkgs.writeText "greeter-seat-groups.json" (builtins.toJSON enrolledGroups);
+  # fetch / build / activate: the very tools a follow runs, bound to the same `contract.homeBuilder`,
+  # so a walk-up login and a followed home arrive the same way (ADR-0011).
+  homeTools = follow.mkHomeTools pkgs { inherit (config.contract) homeBuilder; };
   provisionScript = import ./greeter/provision.nix {
     inherit
       pkgs
@@ -134,6 +137,7 @@ let
       greeterGrantsFile
       seatGroupsFile
       ;
+    activateHome = homeTools.activate;
   };
   sessionScript = import ./greeter/session.nix {
     inherit pkgs lib;
@@ -149,14 +153,9 @@ let
       provisionScript
       signersFile
       ;
-    inherit (published) memberDirOf publishedFileName;
-    inherit (follow) lockSchemesScript;
+    inherit homeTools;
+    inherit (published) memberDirOf publishedIndexOf;
     inherit (cfg) tier;
-    builder =
-      if config.contract.homeBuilder != null then
-        config.contract.homeBuilder
-      else
-        follow.defaultBuilder pkgs;
     modeSelectScript = modeSelectEval;
     # The seat's own system, so the mode selection reads this user's published index under the
     # right key. Read off the host's `pkgs`, exactly as a declarative bind reads it — the two paths

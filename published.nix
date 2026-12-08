@@ -27,8 +27,11 @@ let
 in
 {
   publishedFileName = fileName;
-  signatureFileName = sigFileName;
   inherit memberDirOf;
+  # Where `user`'s index and signature sit in a source, relative to its root — the two paths every
+  # reader of a published source needs, so none of them assembles one from the parts.
+  publishedIndexOf = user: "${memberDirOf user}/${fileName}";
+  signatureOf = user: "${memberDirOf user}/${sigFileName}";
 
   # THE SIGNED SET, as the shell fragment that lists it — NUL-separated paths relative to the
   # source root, sorted. A user vouches for their own directory and for the two root files that

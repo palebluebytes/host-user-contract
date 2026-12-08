@@ -1461,7 +1461,7 @@ let
     { source, username }:
     let
       memberDir = atSource source (published.memberDirOf username);
-      indexFile = memberDir + "/${published.publishedFileName}";
+      indexFile = atSource source (published.publishedIndexOf username);
     in
     {
       identity = loadIdentity (memberDir + "/identity.json");
@@ -1471,7 +1471,7 @@ let
         else
           diag.stop {
             who = "bindContractUser";
-            problem = "the pinned source holds no published index for ${showName username} (${published.memberDirOf username}/${published.publishedFileName})";
+            problem = "the pinned source holds no published index for ${showName username} (${published.publishedIndexOf username})";
             why =
               "A host binds an account only for a user who has PUBLISHED: the index is what lets it "
               + "realize the account without evaluating the user's Nix.";
@@ -1481,7 +1481,8 @@ let
 
   # bindAccount: the bind over DATA — a member as `readMember` returns it, the URL its home is
   # followed from, and what this host affords. Internal: a host reaches it only through
-  # `bindContractUser`.
+  # `bindContractUser`, which is why its refusals say `who = "bindContractUser"` — a diagnostic names
+  # the function the host called, not the one that happened to notice.
   bindAccount =
     {
       identity,
@@ -1753,9 +1754,7 @@ let
         else
           lib.attrNames (
             lib.filterAttrs (
-              n: t:
-              t == "directory"
-              && builtins.pathExists (atSource source "${published.memberDirOf n}/${published.publishedFileName}")
+              n: t: t == "directory" && builtins.pathExists (atSource source (published.publishedIndexOf n))
             ) (builtins.readDir (atSource source "users"))
           );
       names = lib.unique ((lib.optionals all publishedByDefault) ++ lib.attrNames users);

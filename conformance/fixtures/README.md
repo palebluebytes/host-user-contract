@@ -19,8 +19,15 @@ file (the equivalence assertion tells you when they diverge).
 `users/<u>/published.json`, nothing else. `three-up` and `elsewhere` drive `bindContractUsers` over a
 whole source (selection of a subset, `all`, a per-user source, a member with no index);
 `follow-seat` is the pin the follow VMs bind. Each `published.json` is the renderer's output for the
-member it describes, and `conformance/turnkey-bind.nix` claims so: when the contract version moves,
-that claim fails first — rewrite each file's `version` (the VMs read the same files).
+member it describes, and `conformance/turnkey-bind.nix` claims so. Their `version` is **not
+hand-maintained**: release-please moves it with the contract's (`release-please-config.json`
+`extra-files`), as it does for the reference packages above. Anything else the renderer changes,
+regenerate by hand; the claim says which file has drifted.
+
+`follow-home/` and `follow-input/` are what the follow VM's source publishes: a home, as a
+fixed-output derivation's contents, and a locked input its evaluation reads. Their NAR hashes are
+written into `conformance/follow-vm.nix`; change a file here and update the hash there (`nix hash
+path`), or the VM fails to build the home.
 
 `private-repo-identity.json` is an identity carrying a `$6$` sha512crypt hash — legal under the
 private-repo credential posture, and therefore the offender a `require = "yescrypt"` check must
