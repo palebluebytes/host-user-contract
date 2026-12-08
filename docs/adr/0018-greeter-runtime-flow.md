@@ -13,23 +13,29 @@ ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
    credentials — no git config, access token, netrc or ssh key. Fetching as a separate unprivileged
    user was the alternative; it needs that user admitted to the Nix daemon, which a host restricting
    `allowed-users` would have to arrange by hand.
-3. **Authenticate eval-free** — `jq` the member's `users/<u>/identity.json`; for a trusted tier
-   verify the member's signature over the signed tree ([0019](0019-host-is-the-trust-anchor.md)) —
-   the same check a follow makes ([0011](0011-prebuilt-binding-mode.md)) — and hold a returning
-   walk-up to the seat's walk-up record ([0031](0031-a-seat-remembers-its-walk-ups.md)); only then
-   verify the password with libc `crypt`.
-4. **Select the mode** from the member's published index — data, signed with the rest of the
+3. **Select the mode** from the member's published index — data, signed with the rest of the
    tree — by the contract's own kernel ([0013](0013-selection.md),
    [0020](0020-runtime-evaluates-the-kernels.md)). A member with no index has not published, and is
    refused by name.
-5. **Build** the user's own published home for that mode, under the pinned eval posture — the first
-   line of the stranger's Nix ever to run, built by the follow's own build step
-   (`contract.homeBuilder`, by default the source's own contractPackage), which fetches the input
-   closure first.
-6. **Provision** — fully realize the account and activate the home as a follow does, then start the
-   session.
 
-Fetching the input closure before the build is what makes step 5 coherent: a restricted eval cannot
+The rest is the **home-arrival route** a follow runs ([0011](0011-prebuilt-binding-mode.md)), handed
+the fetched tree, the selected mode and one fetch attempt, with the greeter's gate:
+
+4. **Verify** the member's signature over the signed tree
+   ([0019](0019-host-is-the-trust-anchor.md)) — the route's own step, as on a follow — and hold the
+   name to its walk-up record ([0031](0031-a-seat-remembers-its-walk-ups.md)).
+5. **Authenticate eval-free** — the gate's `admit`: `jq` the member's `users/<u>/identity.json` and
+   verify the password with libc `crypt`. A tree step 4 refuses never has its password compared.
+6. **Build** the user's own published home for that mode, under the tier's pinned eval posture —
+   the first line of the stranger's Nix ever to run, built by the follow's own build step
+   (`contract.homeBuilder`, by default the source's own contractPackage), which fetches the input
+   closure first, and is the one place the tier is checked. The home is rooted against garbage
+   collection.
+7. **Provision** — the gate's `provision`: fully realize the account. Then the route activates the
+   home, applies program scope ([0016](0016-program-scope.md)) and records provenance, as for a
+   follow, and the session starts.
+
+Fetching the input closure before the build is what makes step 6 coherent: a restricted eval cannot
 reach the network, so every locked input must already be a store path. *Fetch as data, then build restricted* mirrors
 *authenticate as data, then run code*.
 

@@ -31,22 +31,34 @@ name a wildcard key published, the fingerprint of the key that published it firs
 - **A returning walk-up** is refused if its tree's serial is older than the recorded one, or, for a
   name the seat pinned, if a different key signed it. The refusal comes after signature verification
   and before the password is compared. Nothing is provisioned or activated, and the message names
-  the reason: *publish 3 is older than publish 5 this seat has seen*, or *signed by a different key
-  than this account was first published with — ask the seat's operator*.
-- **The record is root-owned seat state** (`/var/lib/contract-greeter/walk-ups/<user>`) and stays
-  until an operator removes it, **even if the account is deleted**. A deleted walk-up's name stays
-  pinned, so a stranger cannot reuse it. Freeing a name is a deliberate operator act.
+  the reason: *is publish 3, older than publish 5 that dana runs*, or *is signed by a different key
+  than dana was first published with here — ask this machine's operator*.
+- **The record is root-owned seat state** and stays until an operator removes it, **even if the
+  account is deleted**. A deleted walk-up's name stays pinned, so a stranger cannot reuse it.
+  Freeing a name is a deliberate operator act. The record is the home-arrival route's own state for
+  the name (`/var/lib/contract-follow/<user>/`: `serial` and `key`), so the serial has one owner,
+  and the follow's *never goes back* and the walk-up's are one rule (revised 2026-12-09, below).
 - **Recovery is operator-only.** A walk-up who loses or rotates their key asks the seat's operator,
   who removes the record. The next login then pins afresh.
 - **Migration is a first login.** A walk-up provisioned before seats kept records has no record,
   so its next login records one.
 
-Three programs share the work. `contract-verify` reports which key it accepted alongside the serial
-and digest. `contract-greeter-auth` picks the keys that govern the name, verifies, checks the record
-and only then compares the password. Its answer is what to record. The bind helper writes the record
-last, once the account is provisioned, so a login that fails anywhere leaves the record as it was.
-It also serializes logins per name, so two strangers racing for a new name cannot both pass a check
-meant for only one of them.
+The work lives on the **home-arrival route** a greeter login runs, as a follow does
+([0011](0011-prebuilt-binding-mode.md)). `contract-verify` picks the keys that govern the name — a
+host pin for it, else the keys trusted for any name — and reports which key it accepted and which
+governed. The route's plan (`follow-plan.nix`) refuses an older serial and, for a name governed by
+keys for any name, a key other than the recorded one, before the route's gate asks for the
+password; its answer says which key to record. The route writes the record last, once the account
+is provisioned and its home activated, so a login that fails anywhere leaves the record as it was.
+The bind helper serializes logins per name, so two strangers racing for a new name cannot both pass
+a check meant for only one of them.
+
+*Revised 2026-12-09:* the record first lived in the greeter, at
+`/var/lib/contract-greeter/walk-ups/<user>`, with checks of its own in `contract-greeter-auth`.
+That gave the serial two owners, the route's and the greeter's, which could disagree. Moving the
+greeter onto the route moved the record into the route's state; the rules are unchanged. An account
+that no longer exists runs no home, so a deleted walk-up's next accepted login activates one again
+even though the record survived.
 
 ## Consequences
 

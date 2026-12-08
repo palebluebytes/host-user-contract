@@ -125,18 +125,25 @@ repo they control; that adds nothing to what write access already gave them.
   code; it materializes only in the user's own home build, never in the host's system `pkgs`.
 - **IFD is banned throughout, and that is load-bearing elsewhere.** It is what closes the
   auto-classification route in [0023](0023-no-classification-of-home-content.md).
-- **The greeter is the same flow at a login prompt.** It authenticates on the member's identity,
-  verifies the same signature with the same verifier, selects from the same published index, and
-  fetches, builds and activates with the follow's own programs — the same `contract.homeBuilder`, the
-  same mode check, the same backup extension. What it adds is what a walk-up seat lacks: no pin,
-  so the account is provisioned at runtime with the safe set, and no host-held state for the
-  account, so the seat keeps its own — a **walk-up record** of the newest serial it accepted per
-  name, which holds the greeter to the same *never goes back* rule a follow keeps, and of the
-  wildcard key that first published the name ([0031](0031-a-seat-remembers-its-walk-ups.md)). It
-  differs from a follow in more than one setting: it tries an unreachable source once, because a
-  person is waiting at the prompt and can try again; it fetches only a source anyone could reach,
-  with none of the host's credentials, because a stranger typed the URL; and it authenticates a
-  password before it builds anything.
+- **The greeter is the same flow at a login prompt.** A walk-up's home arrives through the
+  **home-arrival route** a follow runs — one program that fetches, verifies, decides by the same
+  plan, builds with the same `contract.homeBuilder` under the tier's posture, roots the home against
+  garbage collection, activates it with the same backup extension, applies program scope
+  ([0016](0016-program-scope.md)) and records provenance. The route's state for the name is the
+  seat's **walk-up record** ([0031](0031-a-seat-remembers-its-walk-ups.md)), so the greeter keeps
+  *never goes back* by the follow's own rule. What still differs is what a walk-up seat lacks a pin
+  for, and the person waiting at it:
+  - **It decides the account and mode at runtime.** It selects the mode from the same published
+    index before calling the route, and hands the route a **gate**: once the tree is verified and
+    the plan would not refuse it, the gate authenticates the password, before anything is built;
+    once the home is built, it provisions the account with the safe set, before activation. A
+    follow has no gate and never touches the account.
+  - **It may trust keys for any name**, and the route then pins a name to the first such key that
+    publishes it; a follow verifies only keys the host pins for that principal.
+  - **It fetches what a stranger typed**: only a source anyone could reach, with none of the
+    host's credentials, and it tries once, because a person is waiting and can try again.
+  - **Its account may be new.** An account that does not exist runs no home, so the route
+    activates one for it even when the name's record says the same tree was activated before.
 
 ## Considered alternatives
 

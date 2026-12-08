@@ -52,6 +52,15 @@ host's policy allows. Rejection is harsh and could leave a person without a work
 this is the *degradation* posture, in contrast to the mode mismatch of
 [0013](0013-selection.md), which is a refusal because nobody can rescue it.
 
+### 4. It applies to walk-ups too
+
+A greeter seat's walk-up gets the same program scope as a followed home (amended 2026-12-09). Both
+arrive through the one home-arrival route ([0011](0011-prebuilt-binding-mode.md)), which applies the
+host's `allowedPrograms` ∩ the home's manifest after every activation, whoever the account is for.
+An empty list means no policy, so the walk-up's own profile stands. A walk-up never holds
+`nix-users` (§1), so on a seat that restricts the daemon a walk-up is always daemon-restricted, and
+the policy bounds what its session reaches by name.
+
 ## The residual risk is accepted and named
 
 A capable daemon-restricted user can execute a program by absolute store path without it appearing

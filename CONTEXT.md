@@ -201,18 +201,19 @@ provisioned by the user's own home module.
   caller's answer**, not the binding's: a seat never hardcodes one.
 - **walk-up** — a person at a greeter seat whose account the seat does not declare: they type their
   source's URL, and the seat learns who they are from it. _Avoid_: "guest", "stranger account".
-- **walk-up record** — what a seat remembers about a walk-up name
-  (`/var/lib/contract-greeter/walk-ups/<user>`): the newest **publish serial** it accepted for the
-  name and, when a wildcard key (`contract.greeter.trustedSigners`) published it, that key's
+- **walk-up record** — what a seat remembers about a walk-up name: the **home-arrival route**'s
+  state for it (`/var/lib/contract-follow/<user>/`), the newest **publish serial** it accepted for
+  the name and, when a wildcard key (`contract.greeter.trustedSigners`) published it, that key's
   fingerprint, pinned on first use. A returning walk-up whose tree is older, or signed by another
   key, is refused before its password is compared. Root-owned seat state that outlives the account:
   only the seat's operator frees a name, by removing its record
-  ([0031](docs/adr/0031-a-seat-remembers-its-walk-ups.md)). Not the follow's own state, which
-  tracks a **bound** account's home, and not the host's **pin**; a name the host pins keys for
-  (`contract.trustedSigners.<user>`) is governed by those keys, and its record holds a serial only.
+  ([0031](docs/adr/0031-a-seat-remembers-its-walk-ups.md)). The same state a follow keeps for a
+  **bound** account, so the serial has one owner; not the host's **pin**. A name the host pins
+  keys for (`contract.trustedSigners.<user>`) is governed by those keys, and its record pins no key.
 - **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
-  connection on a socket only the unprivileged login UI can reach. It fetches, authenticates,
-  selects, builds and provisions a walk-up; the UI asks greetd for the session.
+  connection on a socket only the unprivileged login UI can reach. It fetches and selects the mode,
+  then hands the walk-up to the **home-arrival route** with its gate — authentication and
+  provisioning; the UI asks greetd for the session.
 - **provision** — the runtime, shell-side equivalent of the realization: it fully realizes the
   account from `identity.json` plus the safe-set grant, so a greeter user realizes identically to a
   build-time one — modulo the `greeter-users` seat marker, which is seat infrastructure rather than
@@ -257,10 +258,12 @@ provisioned by the user's own home module.
   a user's home. A follow is the first caller of the **home-arrival route**.
 - **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
   arrives by: fetch the source as data → verify the user's signature → refuse an older serial than
-  the account runs → check the index still publishes the mode → build under the tier's posture →
-  GC root → activate as the user → program scope → provenance. Its callers hand it only what
-  differs between them: the source, the user, the mode somebody else decided, the signers, the tier
-  and the fetch attempts.
+  the name has had, or a key other than the one it was pinned to → check the index still publishes
+  the mode → build under the tier's posture → GC root → activate as the user → program scope →
+  provenance. Its callers hand it only what differs between them: the source, the user, the mode
+  somebody else decided, the signers, the tier, the fetch attempts and — for a greeter, whose
+  account does not exist in advance — a **gate** that authenticates the person before the build
+  and provisions the account before activation. A follow and a greeter login are its two callers.
 - **followed home** — a user's home as its source's newest signed tree describes it. The user
   accepts a new one by publishing; no host change is involved. Every home is a followed home: a
   bind binds an **account**, never a home. _Avoid_: "latest home", "live home", "pinned home".
@@ -330,7 +333,8 @@ applications a user runs — is the user's own concern, and advisory whenever da
 present.
 
 - **package policy** — `contract.packagePolicy.allowedPrograms`: after activation, the host
-  replaces `~/.nix-profile` with the intersection of that list and the user's manifest packages.
+  replaces `~/.nix-profile` with the intersection of that list and the user's manifest packages —
+  for a followed home and a greeter's walk-up alike, since both arrive by the home-arrival route.
   Meaningful for a **daemon-restricted** user (no `nix-daemon` grant), for whom that profile is the
   only store they can reach.
 
@@ -390,12 +394,12 @@ present.
   experience that travels with the user as a published mode parameter, and the only thing the
   contract carries. **Session type** (`wayland`/`x11`) is not a contract concern at all: the seat's
   launch command owns it.
-- **walk-up record** vs **pin** vs the follow's state — three things that each remember something
-  about a user, held by different parties: the **pin** is the host's lock naming a source revision
-  for a bound account; the follow's state is the serial and home a **bound** account runs; the
-  **walk-up record** is a seat's memory of a **walk-up** name — serial and first-use key. A host
-  pinning signers for a name (`contract.trustedSigners.<user>`) is a fourth: a trust binding, not a
-  record. Never call a walk-up record "a pin".
+- **walk-up record** vs **pin** — two things that each remember something about a user, held by
+  different parties: the **pin** is the host's lock naming a source revision for a bound account;
+  the **walk-up record** is the home-arrival route's state for a **walk-up** name — serial and
+  first-use key — the same state it keeps for a bound account's home. A host pinning signers for a
+  name (`contract.trustedSigners.<user>`) is a third: a trust binding, not a record. Never call a
+  walk-up record "a pin".
 - **user secret** is ambiguous on its own — say *public identity*, *hashedPassword*, or *feature
   secret* (and note the contract handles only the first two).
 - **program scope vs system effects** — do not conflate "the host decides feature grants" with "the
