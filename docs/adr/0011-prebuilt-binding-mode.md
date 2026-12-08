@@ -128,9 +128,15 @@ repo they control; that adds nothing to what write access already gave them.
 - **The greeter is the same flow at a login prompt.** It authenticates on the member's identity,
   verifies the same signature with the same verifier, selects from the same published index, and
   fetches, builds and activates with the follow's own programs — the same `contract.homeBuilder`, the
-  same mode check, the same backup extension. What it adds is only what a walk-up seat lacks: no pin,
-  so the account is provisioned at runtime with the safe set. It differs in one setting: it tries an
-  unreachable source once, because a person is waiting at the prompt and can try again.
+  same mode check, the same backup extension. What it adds is what a walk-up seat lacks: no pin,
+  so the account is provisioned at runtime with the safe set, and no host-held state for the
+  account, so the seat keeps its own — a **walk-up record** of the newest serial it accepted per
+  name, which holds the greeter to the same *never goes back* rule a follow keeps, and of the
+  wildcard key that first published the name ([0031](0031-a-seat-remembers-its-walk-ups.md)). It
+  differs from a follow in more than one setting: it tries an unreachable source once, because a
+  person is waiting at the prompt and can try again; it fetches only a source anyone could reach,
+  with none of the host's credentials, because a stranger typed the URL; and it authenticates a
+  password before it builds anything.
 
 ## Considered alternatives
 
