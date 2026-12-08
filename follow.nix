@@ -173,15 +173,18 @@ let
           #    restricted evaluation needs no network (the greeter's step 2 → 5/6).
           nix --extra-experimental-features 'nix-command flakes' \
             --option accept-flake-config false flake archive "$src" >/dev/null
-          #    Restricted evaluation refuses every URI, even a locked input already in the store.
-          #    Allow EXACTLY what the source's own lock names, and nothing else: the source still
-          #    cannot reach a URI its lock does not pin, and cannot widen this itself.
+          #    Restricted evaluation refuses every URI, even a locked input already in the store, and
+          #    `allowed-uris` matches a prefix only up to a `/` or a whole scheme — never a repo
+          #    URL followed by `?ref=…`. So allow the SCHEMES the source's own lock uses, and no
+          #    other. That is not a widening in practice: flake evaluation is pure, so any fetch it
+          #    makes must be locked, and nothing outside the store becomes readable.
           uris=$(jq -r '[.nodes[] | .locked? // empty
-              | if .type == "github" then "github:\(.owner)/\(.repo)"
-                elif .type == "gitlab" then "gitlab:\(.owner)/\(.repo)"
-                elif .type == "git" then "git+\(.url)"
-                elif .type == "path" then "path:\(.path)"
-                elif .type == "tarball" or .type == "file" then .url
+              | if .type == "github" then "github:"
+                elif .type == "gitlab" then "gitlab:"
+                elif .type == "git" then "git+\(.url | split(":")[0]):"
+                elif .type == "path" then "path:"
+                elif .type == "tarball" then (.url | split(":")[0]) as $s | "\($s):", "tarball+\($s):"
+                elif .type == "file" then (.url | split(":")[0]) as $s | "\($s):", "file+\($s):"
                 else empty end] | unique | join(" ")' "$src/flake.lock")
           pkg=$(env NIX_CONFIG="$posture
           allowed-uris = $uris" ${builder} "$src" "$user" "$mode")
