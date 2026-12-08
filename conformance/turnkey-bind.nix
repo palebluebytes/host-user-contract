@@ -798,8 +798,8 @@ in
     }
     {
       # The committed trees are GENERATED, not hand-typed: each published index is what
-      # `renderPublished` gives for the member it describes. A contract version bump fails this
-      # claim first; rewrite each fixture's `version` (and anything renamed) to match.
+      # `renderPublished` gives for the member it describes. release-please moves each fixture's
+      # `version` with the contract's; anything else renamed, regenerate by hand.
       name = "fixtures: the committed source trees' published indexes are the renderer's output";
       ok =
         let

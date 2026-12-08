@@ -54,9 +54,13 @@ on `main` to compute the version bump and generate `CHANGELOG.md` (ADR-0024).
 - **Visible in the changelog:** `feat`, `fix`, `perf`, `refactor`, `docs`. **Hidden:** `test`,
   `chore`, `ci`, `build`, `style`.
 - **Never hand-edit** `CHANGELOG.md`, `.release-please-manifest.json`, `version.nix`, or the
-  `version` field in `conformance/fixtures/*/contract-manifest.json` — release-please owns all four
-  and moves them together. The fixtures must track the version because `readManifest` gates on it;
-  if they ever fall behind, the byte-equality check fails on `main` and one regeneration fixes it.
+  `version` field in `conformance/fixtures/*/contract-manifest.json` and in every committed
+  `published.json` (`conformance/fixtures/sources/`, `examples/users/users/`) — release-please owns
+  them all and moves them together. The fixtures must track the version because `readManifest` and
+  `readPublished` gate on it; if they ever fall behind, the equality checks fail on `main` and one
+  regeneration fixes it.
+- **A new committed `published.json` goes in `release-please-config.json`'s `extra-files`**, or
+  release-please leaves it behind at the next version.
 
 ## Agent skills
 
