@@ -210,8 +210,12 @@ mkSeatVM {
       contract.trustedSigners.${username} = [ signerPub ];
       contract.greeter.desktops.marker.command = markerDesktop;
       contract.greeter.defaultDesktop = "marker";
-      # Program scope applies to a walk-up as to a follow (ADR-0016): only hello is allowed.
-      contract.packagePolicy.allowedPrograms = [ "hello" ];
+      # Program scope applies to a walk-up as to a follow (ADR-0016): hello and jq are allowed, and
+      # the home declares hello and curl, so its profile is hello alone.
+      contract.packagePolicy.allowedPrograms = [
+        "hello"
+        "jq"
+      ];
 
       # An account the seat's own config declares: it logs in with its password alone.
       users.users.${declared} = {
@@ -297,11 +301,13 @@ mkSeatVM {
     assert machine.succeed(f"readlink {state}/home").strip() == package, package
     roots = machine.succeed("nix-store --gc --print-roots")
     assert f'"{state}/home" -> {package}\n' in roots, roots
-    # …and under the seat's program scope: the seat's own hello, declared and allowed; no curl,
-    # declared but not allowed.
+    # …and under the seat's program scope: the profile is the seat's OWN packages for what the home
+    # declares AND the seat allows — hello alone: not curl (declared, not allowed), not jq (allowed,
+    # not declared).
+    assert machine.succeed("readlink /home/${username}/.nix-profile").strip() == f"{state}/profile"
+    assert machine.succeed("ls /home/${username}/.nix-profile/bin").split() == ["hello"]
     hello = machine.succeed("readlink -f /home/${username}/.nix-profile/bin/hello").strip()
-    assert hello.startswith("/nix/store/") and hello.endswith("/bin/hello") and "-hello-" in hello, hello
-    machine.fail("test -e /home/${username}/.nix-profile/bin/curl")
+    assert hello == "${pkgs.hello}/bin/hello", hello
 
     # Ending the session gives the seat back to the greeter.
     machine.succeed(f"loginctl terminate-session {sid}")
