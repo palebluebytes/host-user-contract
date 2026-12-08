@@ -11,6 +11,10 @@ homes.<system>.<user>.<mode>                              = <evaluated home>;
 contractUsers.<system>.<user>.contractPackages.<mode>     = <package>;
 ```
 
+A host reads neither attribute: it reads `users/<user>/published.json`, the published index, which
+names the same modes per system as data, and a follow builds the one `contractPackages.<mode>` it
+needs ([0011](0011-prebuilt-binding-mode.md)).
+
 One key, one shape, no record and no pairing. N modes yield at most **N** homes per user.
 
 This replaced a powerset over the features whose grant could reach home content — one home per

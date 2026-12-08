@@ -37,8 +37,8 @@ or decides wayland versus x11.**
 ## The choice travels in the binding index, not in the home
 
 A desktop name is a **parameter of a mode**, which makes it a fact about the *user* — so it is
-published where every other fact about a user is published: the binding index,
-`contractUsers.<system>.<user>.modeParams.<mode>`
+published where every other fact about a user is published: the published index,
+`users/<user>/published.json` at `.systems.<system>.modeParams.<mode>`
 ([0011](0011-prebuilt-binding-mode.md)). A reader that has selected a mode looks that mode's
 parameters up and finds them, having built nothing and opened nothing.
 

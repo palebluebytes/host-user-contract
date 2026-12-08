@@ -27,6 +27,11 @@ The terms stay distinct, and conflating them was the original error:
 | `trustedSigners` | the **host** | the tier-1 signing authority |
 | `identity.trustedKeys` | the **repo** | SSH **login** keys, realized as `authorizedKeys` |
 
+A followed home ([0011](0011-prebuilt-binding-mode.md)) uses the same rule, pinned per principal:
+`contract.trustedSigners.<user>` names the keys that may publish that user's home, and a signature
+covers that user's directory plus the root `flake.nix` and `flake.lock`. The greeter still verifies
+a whole-tree signature against `contract.greeter.trustedSigners` until it is aligned.
+
 An intersection — *"both must vouch"* — was rejected as strictly worse than host-only: the
 repo-side key is attacker-controlled, so requiring it vouches for nothing, and it only adds a
 failure mode where an operator-trusted repo forgot to list a key.
@@ -54,6 +59,11 @@ The greeter renders this (`renderNixConfig`, single-sourced) and hands it to the
 as `NIX_CONFIG`, which **augments** the seat's own configuration — so a naive `nix build` binding
 inherits the floor for free. A host may **add** restrictions; it cannot remove these. The value is
 exposed read-only for operator audit, fixed to the contract's.
+
+A follow applies the same posture with one addition: `allowed-uris` set to the URL **schemes** the
+source's own `flake.lock` uses. Restricted evaluation otherwise refuses even a locked input already
+in the store, and a prefix match cannot name a repo URL that carries a query. Evaluation stays pure,
+so this admits only locked fetches; it widens nothing a flake's own config could reach.
 
 ## Consequences
 

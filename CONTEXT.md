@@ -204,12 +204,15 @@ provisioned by the user's own home module.
   Per-user with a top-level default, so one host can bind across repos. A host may evaluate a
   source's Nix only in an evaluation of its own under the pinned posture — **never inside the host's
   system evaluation**.
-- **published index** — the binding index rendered as a file **inside the source**, one per system,
-  naming homes that are already built. Optional: it lets a host bind without evaluating the
-  source at all. Usable only when the source's tree signature verifies, which is what makes it
-  fresh — a tree changed after publishing is unsigned, so its index is never read.
-- **publish** — the user's act of building their homes, writing the published index and signing
-  the tree. Pushing a commit is not publishing: only a signed tree is followed.
+- **published index** — the binding index rendered as a file **inside the user's directory** of the
+  source (`users/<user>/published.json`), one entry per system, naming the homes the source
+  publishes and holding no store path. It is what a bind reads, so a host binds without evaluating
+  the source at all, and a user without one cannot be bound.
+- **signed set** — what a user's signature covers: their own directory plus the root `flake.nix`
+  and `flake.lock`. Signed per user, by a key a host pins for that user, so members of one repo
+  publish independently. A tree whose signed set changed after signing is unsigned for that user.
+- **publish** — the user's act of writing their published index and signing their signed set, then
+  pushing. Pushing a commit is not publishing: only a signed tree is followed.
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.

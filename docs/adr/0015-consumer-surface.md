@@ -32,22 +32,25 @@ wants three* — and the account's name comes from the identity.
 
 ## `source`, not `usersFlake`
 
-The old name described the argument's *type* rather than its *role*, and the type is not even
-fixed — the conformance suite hands plain attrsets. What the argument means is *whatever publishes
-this binding index*.
+The old name described the argument's *type* rather than its *role*. What the argument means is
+*the pinned tree that publishes these users*: a plain source (`flake = false`) whose
+`users/<user>/identity.json` and `users/<user>/published.json` a bind reads as data
+([0011](0011-prebuilt-binding-mode.md)). Beside it, `url` is where a follow fetches the home from —
+the same source, unpinned.
 
 It is **per-user with a top-level default**, so one host can draw a service account from a different
-repo than its people. That makes `source` a **reserved bind key**, and a reserved key inside an
+repo than its people. That makes `source` and `url` **reserved bind keys**, and a reserved key inside an
 attrset of feature names is a collision waiting to happen — so the contract asserts that no feature
-is named `source`, on the same projection every bind reads. A feature ever given that name is a
+is named `source` or `url`, on the same projection every bind reads. A feature ever given either name is a
 named build error rather than a bind setting silently read as an affordance.
 
 ## What a bind does
 
-1. Read the binding index for this system and this person.
+1. Read this person's identity and published index from the pinned tree.
 2. Take the modes this machine runs ([0009](0009-host-declares-modes.md)).
 3. Select one ([0013](0013-selection.md)).
 4. Confer what was afforded, and realize the account.
+5. Install the follow that keeps the home on the newest tree signed by a key pinned for this person.
 
 The affordances are applied **after** selection and independently of it: a terminal-mode user can be
 afforded `sudo`, and a gui-mode user afforded nothing.
