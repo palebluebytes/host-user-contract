@@ -16,6 +16,8 @@
 {
   lib,
   published,
+  # A follow's decision as a pure plan (./follow-plan.nix), executed by the follow's script.
+  followPlan,
   manifestFileName,
   renderNixConfig,
   tier1EvalConfig,
@@ -388,6 +390,7 @@ let
           pkgs.util-linux
           tools.verify
           (published.mkIndexReader pkgs)
+          (followPlan.mkPlanner pkgs)
           home.fetch
           home.build
           home.activate
@@ -418,27 +421,32 @@ let
             keep "$rev carries no signature by a pinned key for $user"
           read -r serial signed <<<"$verified"
 
-          # REPLAY: a signature never expires, so an OLDER signed tree — one a source was rolled back
-          # to, or a mirror kept — verifies as well as the newest. Its serial gives it away: a follow
-          # never goes back past the publish the account already runs.
-          current=$(cat "$state/serial" 2>/dev/null || echo 0)
-          [ "$serial" -ge "$current" ] ||
-            keep "$rev is publish $serial, older than publish $current that $user runs"
-
-          # Edge-triggered on WHAT WAS SIGNED, the mode and this host's terms, not on the commit: a
-          # home the user activated themselves stands until they publish again or the host changes
-          # how it builds.
-          key="$signed $mode ${hostTerms}"
-          if [ -f "$state/activated" ] && [ "$(cat "$state/activated")" = "$key" ]; then
-            say "already following $rev ($mode)"
-            exit 0
-          fi
-
-          # 3. The pin chose the mode; the followed tree must still publish a home for it. Asked of
-          #    the index through its owner (./published.nix), so the version gate the host puts on
-          #    its pinned index at eval time holds here too: a tree on another line is not built.
-          why=$(contract-index-publishes "$src/${publishedIndexOf username}" "$system" "$mode" 2>&1) ||
-            keep "$rev $why"
+          # 3. DECIDE. Whether this follow activates, is already following, or keeps the home — and
+          #    why — is the plan's (./follow-plan.nix), a pure function of what was gathered here:
+          #    what was signed and its serial, the mode, this host's terms, what the account runs
+          #    now, and whether the tree still publishes the mode, asked of the index through its
+          #    owner (./published.nix) so the version gate a host puts on its pinned index holds for
+          #    a followed one too.
+          noHome=$(contract-index-publishes "$src/${publishedIndexOf username}" "$system" "$mode" 2>&1) && noHome=
+          plan=$(jq -n \
+            --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
+            --arg hostTerms ${hostTerms} \
+            --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
+            --arg activated "$(cat "$state/activated" 2>/dev/null || true)" \
+            --arg noHome "$noHome" \
+            '{ $user, $mode, $signed, $serial, $hostTerms,
+               recorded: { serial: $recordedSerial, activated: (if $activated == "" then null else $activated end) },
+               noHome: (if $noHome == "" then null else $noHome end) }' |
+            contract-follow-plan decide) || keep "cannot decide a follow of $rev"
+          key=$(jq -r .key <<<"$plan")
+          case "$(jq -r .action <<<"$plan")" in
+            activate) ;;
+            following)
+              say "already following $rev ($mode)"
+              exit 0
+              ;;
+            *) keep "$rev $(jq -r .reason <<<"$plan")" ;;
+          esac
 
           # 4. BUILD under the pinned posture (the greeter's step 5/6).
           pkg=$(contract-build-home "$src" "$user" "$mode" "$posture") || keep "the build of $rev failed"
@@ -447,18 +455,16 @@ let
           # 5. ACTIVATE as the user.
           contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
 
-          # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the host's own
-          #    packages for the programs the home declares AND the host allows.
-          if [ "$(jq length ${policy})" -gt 0 ]; then
-            # The build step refused a home without a readable manifest, so there is one.
-            allowed=$(jq -r --slurpfile pol ${policy} \
-              '.packages[] | select($pol[0][.] != null) | $pol[0][.]' "$pkg/${manifestFileName}") ||
-              keep "cannot read the manifest of $pkg"
+          # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
+          #    host's own packages for the programs the home declares AND the host allows.
+          scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
+            keep "cannot read the manifest of $pkg"
+          if [ "$scope" != null ]; then
             rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
             while read -r p; do
               [ -n "$p" ] || continue
               for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
-            done <<<"$allowed"
+            done < <(jq -r '.[]' <<<"$scope")
             runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
           fi
 

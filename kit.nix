@@ -114,7 +114,7 @@ let
   # A follow's decision, as a pure plan its script carries out (./follow-plan.nix).
   followPlan = import ./follow-plan.nix { inherit lib; };
   follow = import ./follow.nix {
-    inherit lib published;
+    inherit lib published followPlan;
     inherit (manifest) manifestFileName;
     inherit (contractLib) renderNixConfig tier1EvalConfig;
   };
