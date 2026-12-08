@@ -173,7 +173,18 @@ let
           #    restricted evaluation needs no network (the greeter's step 2 → 5/6).
           nix --extra-experimental-features 'nix-command flakes' \
             --option accept-flake-config false flake archive "$src" >/dev/null
-          pkg=$(env NIX_CONFIG="$posture" ${builder} "$src" "$user" "$mode")
+          #    Restricted evaluation refuses every URI, even a locked input already in the store.
+          #    Allow EXACTLY what the source's own lock names, and nothing else: the source still
+          #    cannot reach a URI its lock does not pin, and cannot widen this itself.
+          uris=$(jq -r '[.nodes[] | .locked? // empty
+              | if .type == "github" then "github:\(.owner)/\(.repo)"
+                elif .type == "gitlab" then "gitlab:\(.owner)/\(.repo)"
+                elif .type == "git" then "git+\(.url)"
+                elif .type == "path" then "path:\(.path)"
+                elif .type == "tarball" or .type == "file" then .url
+                else empty end] | unique | join(" ")' "$src/flake.lock")
+          pkg=$(env NIX_CONFIG="$posture
+          allowed-uris = $uris" ${builder} "$src" "$user" "$mode")
           built=$(jq -r .mode "$pkg/contract-manifest.json" 2>/dev/null || echo "")
           if [ -n "$built" ] && [ "$built" != "$mode" ]; then
             say "the home built for $user is a $built home, not $mode — refusing it"
