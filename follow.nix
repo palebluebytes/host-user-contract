@@ -24,6 +24,33 @@ let
     signedSetScript
     ;
 
+  # The `allowed-uris` a restricted evaluation of a fetched source needs: the SCHEMES its own lock
+  # uses, and no other. Restricted evaluation refuses every URI, even a locked input already in the
+  # store, and `allowed-uris` matches a prefix only up to a `/` or a whole scheme — never a repo URL
+  # followed by `?ref=…`. Not a widening in practice: flake evaluation is pure, so any fetch it makes
+  # must be locked, and nothing outside the store becomes readable. Shell, reading `$src`; shared
+  # by a follow and the greeter so the two build under one posture (ADR-0019).
+  lockSchemesScript = ''
+    jq -r '[.nodes[] | .locked? // empty
+        | if .type == "github" then "github:"
+          elif .type == "gitlab" then "gitlab:"
+          elif .type == "git" then "git+\(.url | split(":")[0]):"
+          elif .type == "path" then "path:"
+          elif .type == "tarball" then (.url | split(":")[0]) as $s | "\($s):", "tarball+\($s):"
+          elif .type == "file" then (.url | split(":")[0]) as $s | "\($s):", "file+\($s):"
+          else empty end] | unique | join(" ")' "$src/flake.lock"
+  '';
+
+  # The builder a host gets when it binds none (`contract.homeBuilder = null`): the source's own
+  # contractPackage for the mode, which carries `activate` AND the manifest the coupling check reads.
+  # Invoked as `<builder> <src> <user> <mode>` with the posture in NIX_CONFIG; prints the package.
+  defaultBuilder =
+    pkgs:
+    pkgs.writeShellScript "contract-home-builder" ''
+      exec ${pkgs.nix}/bin/nix --extra-experimental-features 'nix-command flakes' build --no-link \
+        --print-out-paths "$1#contractUsers.${pkgs.stdenv.hostPlatform.system}.$2.contractPackages.$3"
+    '';
+
   mkSourceTools =
     pkgs:
     let
@@ -60,9 +87,10 @@ let
         name = "contract-verify";
         inherit runtimeInputs;
         text = ''
-          src=$1
+          # Absolute before the `cd`, so a caller may hand relative paths.
+          src=$(readlink -f "$1")
           user=$2
-          signers=$3
+          signers=$(readlink -f "$3")
           signed_set() { ${signedSetScript} }
           cd "$src"
           [ -f "${memberDirOf "$user"}/${signatureFileName}" ] || exit 1
@@ -94,14 +122,7 @@ let
       # `activate` AND the manifest the coupling guard reads. A host may bind another, as the
       # greeter's `homeBuilder` is bound; it is handed NIX_CONFIG and must print a path with
       # `activate` in it.
-      builder =
-        if homeBuilder != null then
-          homeBuilder
-        else
-          pkgs.writeShellScript "contract-home-builder" ''
-            exec nix --extra-experimental-features 'nix-command flakes' build --no-link \
-              --print-out-paths "$1#contractUsers.${system}.$2.contractPackages.$3"
-          '';
+      builder = if homeBuilder != null then homeBuilder else defaultBuilder pkgs;
       # The host's half of program scope (ADR-0016), as data the follow reads after each build: the
       # host's OWN package for every program it allows. Intersected with the home's manifest at
       # runtime, because the manifest is only known once the home is built.
@@ -181,19 +202,8 @@ let
           nix --extra-experimental-features 'nix-command flakes' \
             --option accept-flake-config false --option flake-registry "" \
             flake archive "$src" >/dev/null
-          #    Restricted evaluation refuses every URI, even a locked input already in the store, and
-          #    `allowed-uris` matches a prefix only up to a `/` or a whole scheme — never a repo
-          #    URL followed by `?ref=…`. So allow the SCHEMES the source's own lock uses, and no
-          #    other. That is not a widening in practice: flake evaluation is pure, so any fetch it
-          #    makes must be locked, and nothing outside the store becomes readable.
-          uris=$(jq -r '[.nodes[] | .locked? // empty
-              | if .type == "github" then "github:"
-                elif .type == "gitlab" then "gitlab:"
-                elif .type == "git" then "git+\(.url | split(":")[0]):"
-                elif .type == "path" then "path:"
-                elif .type == "tarball" then (.url | split(":")[0]) as $s | "\($s):", "tarball+\($s):"
-                elif .type == "file" then (.url | split(":")[0]) as $s | "\($s):", "file+\($s):"
-                else empty end] | unique | join(" ")' "$src/flake.lock")
+          #    Only the schemes the source's own lock uses (see `lockSchemesScript`).
+          uris=$(${lockSchemesScript})
           pkg=$(env NIX_CONFIG="$posture
           allowed-uris = $uris" ${builder} "$src" "$user" "$mode")
           built=$(jq -r .mode "$pkg/contract-manifest.json" 2>/dev/null || echo "")
@@ -276,5 +286,10 @@ let
     };
 in
 {
-  inherit mkSourceTools followConfig;
+  inherit
+    mkSourceTools
+    followConfig
+    lockSchemesScript
+    defaultBuilder
+    ;
 }
