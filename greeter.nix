@@ -180,12 +180,18 @@ let
   # What the UI needs to know about this seat, frozen to store JSON: the accounts its own config
   # declares (each with the desktop its bound mode asks for, empty when none), the session launcher,
   # and the helper's socket. A declared account logs in with its password and nothing else; the
-  # seat already follows its home.
+  # seat already follows its home. The desktop is the account's `requestedDesktop`, the one reader
+  # that may ask whether a bind wrote `modeParams` at all: reading `modeParams` itself would throw
+  # on an account no bind wrote (modules.nix).
   seatFile = pkgs.writeText "contract-greeter-seat.json" (
     builtins.toJSON {
-      declared = lib.mapAttrs (u: _: config.contract.users.${u}.modeParams.desktop or "") (
-        lib.filterAttrs (_: u: u.isNormalUser) config.users.users
-      );
+      declared = lib.mapAttrs (
+        u: _:
+        let
+          requested = config.contract.users.${u}.requestedDesktop or null;
+        in
+        if requested == null then "" else requested
+      ) (lib.filterAttrs (_: u: u.isNormalUser) config.users.users);
       session = lib.getExe sessionScript;
       inherit bindSocket;
     }

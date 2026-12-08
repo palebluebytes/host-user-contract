@@ -53,36 +53,61 @@
       # with its own binding — is a terminal account rather than an error.
       options.contract.users = lib.mkOption {
         type = lib.types.attrsOf (
-          lib.types.submodule {
-            options = {
-              identity = heldIdentityOptions;
-              granted = grantedOptions;
-              mode = lib.mkOption {
-                type = lib.types.enum modeNames;
-                default = floorMode;
-                description = "The session shape this account was bound in. Written by a bind; it decides which mode groups the account needs.";
+          lib.types.submodule (
+            { config, options, ... }:
+            {
+              options = {
+                identity = heldIdentityOptions;
+                granted = grantedOptions;
+                mode = lib.mkOption {
+                  type = lib.types.enum modeNames;
+                  default = floorMode;
+                  description = "The session shape this account was bound in. Written by a bind; it decides which mode groups the account needs.";
+                };
+                # The PARAMETERS the user declared for that mode, off its binding index
+                # (`modeParams.<mode>`), so a seat-wide fact that depends on them — the requested
+                # desktops — derives from the accounts alone, exactly as the display surface derives
+                # from `contract.modes`.
+                #
+                # HELD, in the identity's posture (kit.nix's `heldIdentityOptions`): `readOnly` with
+                # no `default`, so the bind's definition is the only one there can be. `readOnly`
+                # counts definitions BEFORE priority filtering, so a host's `mkForce` beside a bind is
+                # an eval error, not a quiet win — which `types.unique` alone would not give, because
+                # the module system drops the bind's lower-priority definition before the type ever
+                # merges (ADR-0005 names the same trap). Undefined means no bind wrote it. The values
+                # were typed by the mode registry where the user declared them; this field only
+                # carries them.
+                #
+                # What it does NOT stop is a host defining it on an account the host assembled by
+                # hand: there it is the only definition, and nothing in the module system tells a
+                # bind's definition from a host's (`_file` is author-controlled — ADR-0005). That
+                # host is binding by hand, as the trust anchor may (ADR-0019); the field is internal
+                # and no documented surface of a host's (ADR-0030).
+                modeParams = lib.mkOption {
+                  type = lib.types.attrsOf lib.types.raw;
+                  readOnly = true;
+                  internal = true;
+                  description = "The mode parameters the user declared for the mode this account was bound in. Written once, by a bind; undefined on an account no bind wrote.";
+                };
+                # The desktop this account asks of the seat: the `desktop` parameter, if a bind wrote
+                # parameters for a mode that carries one, else null. Derived — the one reader of
+                # `modeParams` that has to know whether it was written at all, which only the
+                # account's own `options` can say — and read-only for the reason
+                # `contract.display.requestedDesktops` is.
+                requestedDesktop = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  readOnly = true;
+                  internal = true;
+                  default =
+                    if options.modeParams.isDefined && config.modeParams ? desktop then
+                      config.modeParams.desktop
+                    else
+                      null;
+                  description = "The desktop this account asks of the seat, from its bound mode's `desktop` parameter; null if no bind wrote one.";
+                };
               };
-              # The PARAMETERS the user declared for that mode, off its binding index
-              # (`modeParams.<mode>`), so a seat-wide fact that depends on them — the requested
-              # desktops — derives from the accounts alone, exactly as the display surface derives
-              # from `contract.modes`.
-              #
-              # The BIND's to write and nobody else's: internal, and `unique` — exactly one
-              # definition — so a host defining it beside a bind is an eval error rather than a way
-              # to speak for a user (ADR-0030). Not `readOnly`: that counts the option default as a
-              # definition, so the bind could never write it at all. null means no bind wrote it —
-              # an account assembled by hand asks for nothing. The values were typed by the mode
-              # registry where the user declared them; this field only carries them.
-              modeParams = lib.mkOption {
-                type = lib.types.unique {
-                  message = "`modeParams` is written by the contract's bind alone; a host cannot speak for a user's mode parameters.";
-                } (lib.types.nullOr (lib.types.attrsOf lib.types.raw));
-                default = null;
-                internal = true;
-                description = "The mode parameters the user declared for the mode this account was bound in, or null if no bind wrote it. Written by a bind, never by a host.";
-              };
-            };
-          }
+            }
+          )
         );
         default = { };
         description = "Per-user identity, grants, bound mode and its parameters, written by a bind.";

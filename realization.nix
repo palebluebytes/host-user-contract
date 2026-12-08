@@ -29,12 +29,12 @@ let
   # Does any session shape this host runs need a shared display surface? Read off the mode
   # registry's own flag rather than by naming `gui` (ADR-0009).
   needsDisplay = lib.any (m: modeRegistry.${m}.display or false) runs;
-  # What each account a bind wrote parameters for asks of the seat by way of a desktop: the
-  # `desktop` parameter, keyed by user. Generic over MODES — it names no `gui` — but keyed on the
-  # parameter NAME `desktop`; the bind has already filled in every parameter its mode carries, so
-  # presence here is the registry's answer, not a fallback.
-  requestedDesktops = lib.mapAttrs (_: u: u.modeParams.desktop) (
-    lib.filterAttrs (_: u: u.modeParams != null && u.modeParams ? desktop) users
+  # What each account asks of the seat by way of a desktop, keyed by user: the account's own
+  # `requestedDesktop`, null unless a bind wrote parameters for a mode that carries one (modules.nix).
+  # Generic over MODES — it names no `gui`; the bind has already filled in every parameter its mode
+  # carries, so presence here is the registry's answer, not a fallback.
+  requestedDesktops = lib.mapAttrs (_: u: u.requestedDesktop) (
+    lib.filterAttrs (_: u: u.requestedDesktop != null) users
   );
 in
 {
