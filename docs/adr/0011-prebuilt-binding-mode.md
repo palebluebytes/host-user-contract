@@ -53,7 +53,9 @@ The first two designs each got one of these wrong.
   activated by hand stands until they publish again.
 - **Fails closed and keeps the last home.** An unreachable source, an unverifiable signature, or a
   tree that no longer publishes the bound mode leaves the current home in place. A machine that has
-  never followed has the account with an empty home until it can.
+  never followed has the account with an empty home until it can. An unreachable source is also a
+  failed follow, said as one, after retries that outlast a boot whose names resolve late: a follow
+  fetches with no cache to answer from, so it never reports a stale tree as current.
 - **Never touches the account.** A newer tree's identity or modes reach the account only through
   the pin. Following can change what a home contains, never who gets in or what they may do.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a

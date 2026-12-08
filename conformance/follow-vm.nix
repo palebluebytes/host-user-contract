@@ -2,11 +2,13 @@
 # as the source's newest signed tree. Proves, on a booted seat:
 #
 #   - the account materializes from the pinned identity, before any home exists;
-#   - a source that is not there yet is not an error: the boot-time follow keeps the (empty) home;
+#   - a source that is not there yet keeps the (empty) home, and the boot-time follow FAILS, saying so;
 #   - a published (signed) tree is fetched, verified and activated as the user, with provenance;
 #   - following again with nothing new signed activates nothing (edge-triggered on the signed set);
 #   - a change pushed without signing is never built: the last home stands;
-#   - signing that change publishes it, and the user may follow on demand, unprivileged.
+#   - signing that change publishes it, and the user may follow on demand, unprivileged;
+#   - a source that has vanished since is a failed follow, never "already following" off the cached
+#     clone Nix keeps of a git remote — and the home stands.
 #
 # A build-time-binding seat (greeter off, CONTEXT.md), so ./seat-vm.nix's `greeter = false` boot base
 # and its signer are all it needs; ./follow-seat.nix supplies the pin, the publish and the builder.
@@ -76,9 +78,10 @@ mkSeatVM {
     machine.succeed("getent passwd testuser")
     machine.succeed("getent passwd testuser | cut -d: -f5 | grep -qx 'Test User'")
 
-    # The boot-time follow found no source and kept the home it had: none.
-    machine.wait_until_succeeds("systemctl show -p ActiveState --value contract-follow-testuser.service | grep -qx inactive")
-    machine.succeed("systemctl show -p Result --value contract-follow-testuser.service | grep -qx success")
+    # The boot-time follow found no source: it kept the home it had (none) and failed, saying so,
+    # after its retries.
+    machine.wait_until_succeeds("systemctl show -p ActiveState --value contract-follow-testuser.service | grep -qx failed")
+    machine.succeed("journalctl -u contract-follow-testuser.service -b --no-pager | grep -q 'cannot reach .* after 6 attempts'")
     machine.fail("test -e /home/testuser/.contract-activated")
 
     # PUBLISH, then follow: fetched, verified, activated as the user, provenance recorded.
@@ -102,5 +105,16 @@ mkSeatVM {
     ${followSeat.signServed}
     machine.succeed("runuser -u testuser -- contract-follow")
     assert machine.succeed(activations).strip() == "2"
+    provenance = machine.succeed("cat /var/lib/contract-follow/testuser/provenance")
+
+    # The remote VANISHES, as a forge that cannot be reached. Nix holds a cached clone of it and
+    # would answer from that with exit 0; the follow must not: it fails, and the home stands.
+    ${followSeat.vanish}
+    machine.fail("systemctl start contract-follow-testuser.service")
+    machine.succeed("systemctl show -p Result --value contract-follow-testuser.service | grep -qx exit-code")
+    machine.succeed("journalctl -u contract-follow-testuser.service -b --no-pager | tail -n 20 | grep -q 'cannot reach'")
+    machine.fail("journalctl -u contract-follow-testuser.service -b --no-pager | tail -n 20 | grep -q 'already following'")
+    assert machine.succeed(activations).strip() == "2"
+    assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
   '';
 }

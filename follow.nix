@@ -115,6 +115,10 @@ let
       system = pkgs.stdenv.hostPlatform.system;
       tools = mkSourceTools pkgs;
       unit = "contract-follow-${username}";
+      # How long a follow keeps trying an unreachable source: long enough to outlast a boot whose
+      # network is "online" before its names resolve, short enough that an offline machine says so.
+      fetchAttempts = 6;
+      fetchRetryDelay = 5;
       signersFile = pkgs.writeText "contract-signers-${username}" (
         lib.concatMapStringsSep "\n" (k: "${username} ${k}") signers + "\n"
       );
@@ -156,17 +160,32 @@ let
           signed_set() { ${signedSetScript} }
           say() { echo "contract-follow[$user]: $*" >&2; }
 
-          # 1. FETCH the source as data. Unreachable is not an error: the account keeps the home it
-          #    has, and the next boot, login or `contract-follow` tries again. The URL is the bind's
-          #    own, so no registry is consulted: an indirection would let a registry entry decide
-          #    what this account's home is, and fetching the global one needs a network a direct
-          #    source may not.
-          if ! meta=$(nix --extra-experimental-features 'nix-command flakes' \
+          # 1. FETCH the source as data, from the source itself. Unreachable keeps the home the
+          #    account has, and the next boot, login or `contract-follow` tries again — but it is a
+          #    FAILURE, said as one: a follow that could not look must never report "already
+          #    following". Two things make that true:
+          #    - a fresh fetcher cache per run. Nix answers an unreachable git remote it has cached
+          #      with the cached ref, a warning and exit 0, so a cached follow would quietly re-verify
+          #      an old tree and call it current. With nothing cached there is nothing to fall back
+          #      to; the cost is one full fetch of the source per follow.
+          #    - retries. At boot `network-online.target` can be reached before names resolve, and
+          #      the first fetch would fail on that alone.
+          #    The URL is the bind's own, so no registry is consulted: an indirection would let a
+          #    registry entry decide what this account's home is, and fetching the global one needs
+          #    a network a direct source may not.
+          cache=$(mktemp -d)
+          trap 'rm -rf "$cache"' EXIT
+          attempt=1
+          until meta=$(XDG_CACHE_HOME=$cache nix --extra-experimental-features 'nix-command flakes' \
               --option accept-flake-config false --option flake-registry "" \
-              flake prefetch --json --refresh "$url"); then
-            say "cannot reach $url — keeping the current home"
-            exit 0
-          fi
+              flake prefetch --json --refresh "$url"); do
+            if [ "$attempt" -ge ${toString fetchAttempts} ]; then
+              say "cannot reach $url after $attempt attempts — keeping the current home"
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep ${toString fetchRetryDelay}
+          done
           # `prefetch`, not `metadata`: with lazy trees the path `metadata` reports is never copied
           # into the store, and everything below reads the tree as files.
           src=$(jq -r .storePath <<<"$meta")

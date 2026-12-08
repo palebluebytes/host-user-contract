@@ -11,8 +11,12 @@
 #   signServed  testScript lines that sign what is served now — publishing a tree already pushed.
 #   touch     testScript lines that change the member's directory WITHOUT signing it: a push that
 #             publishes nothing.
+#   vanish    testScript lines that take the remote away, as a forge that cannot be reached.
 #
-# The source is served as a plain `path:` flake, so the fetch needs no network and no forge.
+# The source is served as a BARE git repository over `git+file://`, so the fetch needs no network and
+# no forge, yet takes the path a forge source takes: Nix keeps a cached clone of it, and would answer
+# a vanished remote from that cache if the follow let it. A `path:` source has no cache to fall back
+# to, so it could not show that the follow refuses to.
 {
   pkgs,
   bindContractUser,
@@ -26,10 +30,15 @@ let
   username = "testuser";
   # The pin: identity and published index, nothing else (./fixtures/sources/follow-seat).
   pinned = ./fixtures/sources/follow-seat;
+  # The publisher's working tree, and the remote it pushes to (what a follow fetches).
   served = "/srv/users";
+  remote = "/srv/users.git";
+  git = "${pkgs.git}/bin/git -C ${served} -c user.name=publisher -c user.email=publisher@example.invalid";
+  # Commit everything and push it: what reaches the remote is what a follow can see.
+  push = "${git} add -A && ${git} commit -q --allow-empty -m push && ${git} push -q origin HEAD:main";
   sign = (mkSourceTools pkgs).sign;
   signServed = ''
-    machine.succeed("cd ${served} && ${sign}/bin/contract-sign ${username} /root/publish-key")
+    machine.succeed("cd ${served} && ${sign}/bin/contract-sign ${username} /root/publish-key && ${push}")
   '';
 in
 {
@@ -39,7 +48,7 @@ in
     imports = [
       (bindContractUser {
         source = pinned;
-        url = "path:${served}";
+        url = "git+file://${remote}";
         inherit username;
       })
     ];
@@ -54,7 +63,9 @@ in
   # Serve the source and sign the member: a publish.
   publish = ''
     machine.succeed(
-        "rm -rf ${served} && mkdir -p ${served}",
+        "rm -rf ${served} ${remote} && mkdir -p ${served}",
+        "${pkgs.git}/bin/git init -q --bare -b main ${remote}",
+        "${pkgs.git}/bin/git init -q -b main ${served} && ${git} remote add origin ${remote}",
         "cp -r --no-preserve=mode ${pinned}/. ${served}/",
         "printf '{ outputs = _: { }; }\\n' > ${served}/flake.nix",
         "printf '{\"nodes\":{\"root\":{}},\"root\":\"root\",\"version\":7}\\n' > ${served}/flake.lock",
@@ -67,6 +78,10 @@ in
   inherit signServed;
 
   touch = ''
-    machine.succeed("echo unsigned > ${served}/users/${username}/unsigned-change")
+    machine.succeed("echo unsigned > ${served}/users/${username}/unsigned-change && ${push}")
+  '';
+
+  vanish = ''
+    machine.succeed("mv ${remote} ${remote}.gone")
   '';
 }
