@@ -112,23 +112,10 @@ let
       }
     '';
   inherit (pkgs) lib;
-  # Both inputs locked by their NAR hashes, computed when the lock is: the home's manifest carries
-  # the contract version, so its hash moves with every release and cannot be written down here.
-  lock =
-    pkgs.runCommand "flake.lock"
-      {
-        nativeBuildInputs = [
-          pkgs.nix
-          pkgs.jq
-        ];
-      }
-      ''
-        export HOME=$TMPDIR
-        node() { jq -n --arg p "$1" --arg h "$(nix-hash --type sha256 --sri "$1")" \
-          '{flake: false, locked: {type: "path", path: $p, narHash: $h}, original: {type: "path", path: $p}}'; }
-        jq -n --argjson dep "$(node ${input})" --argjson home "$(node ${home})" \
-          '{nodes: {dep: $dep, home: $home, root: {inputs: {dep: "dep", home: "home"}}}, root: "root", version: 7}' > $out
-      '';
+  lock = import ./path-lock.nix { inherit pkgs; } {
+    dep = input;
+    inherit home;
+  };
 
   followSeat = import ./follow-seat.nix {
     inherit
