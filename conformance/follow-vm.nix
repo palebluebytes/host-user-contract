@@ -272,9 +272,11 @@ mkSeatVM {
 
     # A signed tree whose index is on ANOTHER compatibility line: it lists the bound mode, but its
     # fields are in a shape this host does not read — the same gate the host puts on its pinned
-    # index at eval time. A failed follow naming both versions, and the home stands.
+    # index at eval time. A failed follow naming both versions, and the home stands. Signed
+    # `--unchecked`, as a producer on that other line would sign it: this contract's `contract-sign`
+    # refuses to list the homes of an index it does not speak, so it cannot check them.
     machine.succeed("cp ${foreignIndex} ${served}/users/testuser/published.json")
-    ${followSeat.signServed}
+    machine.succeed("cd ${served} && ${(mkSourceTools pkgs).sign}/bin/contract-sign --unchecked testuser /root/publish-key && ${push}")
     follow_fails("999.0.0")
     machine.succeed(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -F '999.0.0' | grep -qF '${contractVersion}'")
     assert machine.succeed(activations).strip() == "3"
