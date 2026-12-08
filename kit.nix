@@ -107,7 +107,10 @@ let
   claimReport = import ./claim-report.nix { inherit lib diag; };
 
   # The PUBLISHED INDEX and the signed set (./published.nix), and FOLLOWING (./follow.nix).
-  published = import ./published.nix { inherit lib manifest; };
+  published = import ./published.nix {
+    inherit lib manifest;
+    inherit (identityJson) identityFile;
+  };
   follow = import ./follow.nix {
     inherit lib published;
     inherit (manifest) manifestFileName;
@@ -152,7 +155,7 @@ let
       tier1EvalConfig
       renderNixConfig
       ;
-    inherit (identityJson) identityFile identityFields;
+    inherit (identityJson) identityFields;
     # The member layout, the signed set's verifier, the lock's schemes and the default builder —
     # shared with following, so a walk-up login and a followed home agree on all four (ADR-0011).
     inherit published follow;

@@ -46,7 +46,6 @@
   runsWith,
   tier1EvalConfig,
   renderNixConfig,
-  identityFile,
   identityFields,
   published,
   follow,
@@ -86,8 +85,8 @@ let
   # The shipped programs, one per file (the canonical mechanism + the replaceable UI). Each is
   # a writeShellApplication closed over only what it needs; bind orchestrates the rest.
   authScript = import ./greeter/auth.nix {
-    inherit pkgs identityFile identityFields;
-    inherit (published) memberDirOf;
+    inherit pkgs identityFields;
+    inherit (published) identityOf;
     inherit ((follow.mkSourceTools pkgs)) verify;
   };
 
@@ -96,8 +95,8 @@ let
   # follow verifies against), and the greeter's own `trustedSigners`, which may publish for ANY
   # name — the walk-up case, where the seat cannot know its users in advance.
   signerLines =
-    lib.concatLists (lib.mapAttrsToList (u: map (k: "${u} ${k}")) config.contract.trustedSigners)
-    ++ map (k: "* ${k}") cfg.trustedSigners;
+    lib.concatLists (lib.mapAttrsToList follow.signerLinesFor config.contract.trustedSigners)
+    ++ follow.signerLinesFor "*" cfg.trustedSigners;
   signersFile =
     if signerLines == [ ] then
       "/var/empty/contract-greeter-signers"
@@ -150,14 +149,13 @@ let
     inherit
       pkgs
       lib
-      identityFile
       tier1NixConfig
       authScript
       provisionScript
       signersFile
       ;
     inherit homeTools;
-    inherit (published) memberDirOf publishedIndexOf;
+    inherit (published) identityOf publishedIndexOf;
     inherit (cfg) tier;
     modeSelectScript = modeSelectEval;
     # The seat's own system, so the mode selection reads this user's published index under the

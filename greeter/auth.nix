@@ -8,10 +8,10 @@
 # publish signs (ADR-0011), so one source serves a seat's pin and a walk-up login alike.
 {
   pkgs,
-  identityFile,
   identityFields,
-  # `users/<u>`, single-sourced from ./published.nix — applied to the shell's "$username".
-  memberDirOf,
+  # `users/<u>/identity.json`, single-sourced from ./published.nix — applied to the shell's
+  # "$username".
+  identityOf,
   # The shared `contract-verify` (./follow.nix): the one place a signature over a member's signed
   # set is checked, so a follow and a greeter cannot disagree about what was signed.
   verify,
@@ -28,9 +28,9 @@ pkgs.writeShellApplication {
     username=$2
     tier=$3
     signers=$4
-    identity="$src/${memberDirOf "$username"}/${identityFile}"
+    identity="$src/${identityOf "$username"}"
 
-    [ -f "$identity" ] || { echo "auth: no ${memberDirOf "<username>"}/${identityFile} in repo source" >&2; exit 1; }
+    [ -f "$identity" ] || { echo "auth: no ${identityOf "<username>"} in repo source" >&2; exit 1; }
 
     # The username the caller logs in as must be the one the repo claims (no impersonation). The
     # field names come from `identityFields` (projected from identity.nix, issue #31) — not a

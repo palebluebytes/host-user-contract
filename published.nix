@@ -16,7 +16,12 @@
 #
 # The index holds no store path. A home is never named by it: a follower builds the home from the
 # signed tree it verified, so publishing builds nothing and the index cannot disagree with a home.
-{ lib, manifest }:
+{
+  lib,
+  manifest,
+  # The identity file's name, from its owner (./identity-json.nix).
+  identityFile,
+}:
 let
   inherit (manifest) contractVersion versionsCompatible;
 
@@ -31,11 +36,12 @@ in
 {
   publishedFileName = fileName;
   inherit memberDirOf;
-  # Where `user`'s index and signature sit in a source, relative to its root — the two paths every
-  # reader of a published source needs, so none of them assembles one from the parts.
+  # Where `user`'s files sit in a source, relative to its root — the paths every reader of a
+  # published source needs, so none of them assembles one from the parts.
   publishedIndexOf = user: "${memberDirOf user}/${fileName}";
   signatureOf = user: "${memberDirOf user}/${sigFileName}";
   serialOf = user: "${memberDirOf user}/${serialFileName}";
+  identityOf = user: "${memberDirOf user}/${identityFile}";
 
   # THE SIGNED SET, as the shell fragment that lists it: every file in the source but the members'
   # signatures and serials, one line each, sorted by path — a regular file by its sha256 and whether

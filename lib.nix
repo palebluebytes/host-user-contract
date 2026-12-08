@@ -1464,7 +1464,7 @@ let
       indexFile = atSource source (published.publishedIndexOf username);
     in
     {
-      identity = loadIdentity (memberDir + "/identity.json");
+      identity = loadIdentity (identityFileIn memberDir);
       index =
         if builtins.pathExists indexFile then
           published.readPublished indexFile

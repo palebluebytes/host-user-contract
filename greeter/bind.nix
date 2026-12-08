@@ -15,10 +15,9 @@
 {
   pkgs,
   lib,
-  identityFile,
-  # Where a member's index sits in a source, single-sourced from ./published.nix.
+  # Where a member's index and identity sit in a source, single-sourced from ./published.nix.
   publishedIndexOf,
-  memberDirOf,
+  identityOf,
   # fetch / build / activate, shared with following (./follow.nix `mkHomeTools`).
   homeTools,
   tier,
@@ -122,7 +121,7 @@ pkgs.writeShellApplication {
     # The MODE goes with it: a graphical session's input groups ride the mode, so the account plan
     # needs to know which session shape this login was bound in.
     # stdout is the answer channel, so the activation's own chatter goes with the diagnostics.
-    contract-greeter-provision "$username" "$src/${memberDirOf "$username"}/${identityFile}" "$activation" "$tier" "$mode" >&2
+    contract-greeter-provision "$username" "$src/${identityOf "$username"}" "$activation" "$tier" "$mode" >&2
 
     # 8. hand back the desktop selected at 4c; greetd opens the session, the launcher renders it.
     echo "ok $desktop"

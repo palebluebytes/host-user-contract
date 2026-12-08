@@ -335,6 +335,10 @@ let
       };
     };
 
+  # Lines of an ssh allowed-signers file: `principal key`, one per key. The one spelling, shared by
+  # a follow's file and a greeter seat's, so the two verify against the same format.
+  signerLinesFor = principal: map (k: "${principal} ${k}");
+
   # The NixOS config following needs for ONE bound account.
   followConfig =
     {
@@ -355,7 +359,7 @@ let
       # network is "online" before its names resolve, short enough that an offline machine says so.
       fetchAttempts = 6;
       signersFile = pkgs.writeText "contract-signers-${username}" (
-        lib.concatMapStringsSep "\n" (k: "${username} ${k}") signers + "\n"
+        lib.concatStringsSep "\n" (signerLinesFor username signers) + "\n"
       );
       # The host's half of program scope (ADR-0016), as data the follow reads after each build: the
       # host's OWN package for every program it allows. Intersected with the home's manifest at
@@ -528,5 +532,6 @@ in
     mkSourceTools
     mkHomeTools
     followConfig
+    signerLinesFor
     ;
 }
