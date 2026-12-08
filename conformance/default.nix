@@ -76,6 +76,7 @@ let
     contractVersion
     versionsCompatible
     outOfUniverseProbes
+    posture
     ;
 
   toolkit = import ./toolkit.nix {
@@ -187,6 +188,17 @@ let
         loadIdentity
         mkIdentityPostureCheck
         ;
+    })
+    # The Tier-1 eval posture enforcing itself: the lock-scheme allow-list and the tier dispatch,
+    # run through the posture's own shell (../posture.nix).
+    (import ./posture.nix {
+      inherit
+        lib
+        pkgs
+        posture
+        mkProofPrelude
+        ;
+      inherit (kit.internal) mkHomeTools;
     })
     (import ./greeter.nix {
       inherit
