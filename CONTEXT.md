@@ -180,7 +180,9 @@ provisioned by the user's own home module.
   is designed-for and deferred, and refused by name rather than silently downgraded.
 - **Tier-1 eval posture** — the canonical `NIX_CONFIG` a follow and a greeter hand the home builder:
   `accept-flake-config = false` (the un-widenable linchpin — a repo cannot self-certify its own
-  eval), `restrict-eval`, no IFD, sandboxed build. A host may add restrictions, never remove them.
+  eval), `restrict-eval`, no IFD, sandboxed build, plus `allowed-uris` for the schemes the source's
+  own lock uses. The build step is handed a **tier** and looks the posture up itself; tier2 has none
+  and is refused there. A host may add restrictions, never remove them.
 
 ## The greeter and binding
 

@@ -70,6 +70,13 @@ source's own `flake.lock` uses. Restricted evaluation otherwise refuses even a l
 in the store, and a prefix match cannot name a repo URL that carries a query. Evaluation stays pure,
 so this admits only locked fetches; it widens nothing a flake's own config could reach.
 
+The posture **owns its enforcement** (`posture.nix`). The step that builds a home is handed a
+**tier**, not a posture string, and looks the posture up itself: the rendered settings, the
+lock-scheme `allowed-uris`, and the refusal of a source whose lock reads the host's own filesystem.
+A tier with no posture — tier2, deferred — is refused there, in one place, so no caller can build a
+tier2 home under tier1's floor. The producer's IFD check before signing evaluates under the same
+rendered posture rather than restating `allow-import-from-derivation = false` by hand.
+
 ## Consequences
 
 - **Two seats running the same signed repo evaluate it under the same rules.** Before, the posture
