@@ -296,7 +296,7 @@ mkSeatVM {
     machine.succeed(f"grep -qx 'mode=${selectedMode}' {state}/provenance")
     assert machine.succeed(f"readlink {state}/home").strip() == package, package
     roots = machine.succeed("nix-store --gc --print-roots")
-    assert f"{state}/home -> {package}\n" in roots, roots
+    assert f'"{state}/home" -> {package}\n' in roots, roots
     # …and under the seat's program scope: the seat's own hello, declared and allowed; no curl,
     # declared but not allowed.
     hello = machine.succeed("readlink -f /home/${username}/.nix-profile/bin/hello").strip()
