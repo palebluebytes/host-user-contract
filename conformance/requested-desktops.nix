@@ -66,6 +66,13 @@ let
       username = "eli";
       published = [ "cli" ];
     };
+    # An index baked before `modeParams` existed: it publishes gui but carries no parameters.
+    fay = mkIndex {
+      identity = portable.identity // {
+        username = "fay";
+      };
+      published = bothModes;
+    };
   };
 
   # A seat binding users through the build-time path, plus whatever else the host says.
@@ -102,6 +109,8 @@ let
     };
     modes = [ ];
   };
+  # A user whose index predates `modeParams`, bound in gui: the bind fills the registry default.
+  legacyIndex = seat { users.fay = { }; };
   # An account the host assembled by hand, bound by no index, in gui, beside one a bind wrote:
   # nothing asked for the hand-made one.
   handMade = seat {
@@ -127,6 +136,21 @@ let
       (seat {
         users.ada = { };
         extra = [ { contract.users.ada.modeParams.desktop = "sway"; } ];
+      }).requestedDesktops;
+  # The same write at a HIGHER priority. `types.unique` would let this through — the module system
+  # drops the bind's definition before the type merges — so it is the case the held posture is for.
+  hostForcesAccount =
+    fails
+      (seat {
+        users.ada = { };
+        extra = [ { contract.users.ada.modeParams = lib.mkForce { desktop = "sway"; }; } ];
+      }).requestedDesktops;
+  # …and through the per-account desktop the option is read from, forced.
+  hostForcesAccountDesktop =
+    fails
+      (seat {
+        users.ada = { };
+        extra = [ { contract.users.ada.requestedDesktop = lib.mkForce "sway"; } ];
       }).requestedDesktops;
 in
 {
@@ -158,6 +182,15 @@ in
       ok = guiUsersHeadless.requestedDesktops == { };
     }
     {
+      # Nothing to read the user's choice from, so the bind reads it as the registry default —
+      # the seat's — rather than as a user who runs no desktop.
+      name = "requested desktops: an index baked before modeParams existed asks for the seat default";
+      ok =
+        legacyIndex.requestedDesktops == {
+          fay = "";
+        };
+    }
+    {
       name = "requested desktops: an account assembled by hand, with no binding index, contributes nothing";
       ok =
         handMade.requestedDesktops == {
@@ -171,6 +204,10 @@ in
     {
       name = "requested desktops: a host cannot write through the per-account parameters the bind owns";
       ok = unwrittenEvaluates && hostWritesAccount;
+    }
+    {
+      name = "requested desktops: a host cannot override the bind's parameters with mkForce";
+      ok = unwrittenEvaluates && hostForcesAccount && hostForcesAccountDesktop;
     }
   ];
 }
