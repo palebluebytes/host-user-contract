@@ -148,21 +148,35 @@ let
         '';
       };
       # contract-verify <src> <user> <allowed-signers-file>: does the source `src` carry, for `user`,
-      # a signature over their serial and the signed set by a key the HOST pinned for that
-      # principal? Exit status is the answer. On success it prints `<serial> <digest> <key>`: the
+      # a signature over their serial and the signed set by a key the HOST trusts for that name?
+      # Exit status is the answer. On success it prints `<serial> <digest> <key> <governed>`: the
       # serial the signature covered, the sha256 of exactly what was signed — so a caller acts on
-      # the bytes that were verified rather than listing the tree a second time — and the
-      # fingerprint of the key that signed it, which a greeter seat pins a walk-up to (ADR-0031).
+      # the bytes that were verified rather than listing the tree a second time — the fingerprint
+      # of the key that signed it, and what governed which keys could.
+      #
+      # WHICH keys may sign this name (ADR-0019, ADR-0031): a name the file pins keys for — lines
+      # whose principal is `user`, as a follow's file always is — is governed by those keys alone
+      # (`principal`), and a key trusted for any name does not reach it. Any other name may be
+      # published by a key trusted for any name, a `*` line (`any`) — a greeter seat's walk-up
+      # case, where the route pins the name to the first such key it sees.
       verify = pkgs.writeShellApplication {
         name = "contract-verify";
-        inherit runtimeInputs;
+        runtimeInputs = runtimeInputs ++ [ pkgs.gawk ];
         text = ''
           # Absolute before the `cd`, so a caller may hand relative paths.
           src=$(readlink -f "$1")
           user=$2
-          signers=$(readlink -f "$3")
           signed_set() { ${signedSetScript} }
           payload() { ${payloadScript} }
+          signers=$(mktemp)
+          trap 'rm -f "$signers"' EXIT
+          awk -v u="$user" '$1 == u' "$3" > "$signers"
+          governed=principal
+          if [ ! -s "$signers" ]; then
+            governed=any
+            awk '$1 == "*"' "$3" > "$signers"
+          fi
+          [ -s "$signers" ] || exit 1
           cd "$src"
           [ -f "${signatureOf "$user"}" ] && [ -f "${serialOf "$user"}" ] || exit 1
           serial=$(cat "${serialOf "$user"}")
@@ -172,7 +186,7 @@ let
           # key <fingerprint>`.
           good=$(ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
             -s "${signatureOf "$user"}" <<<"$signed")
-          printf '%s %s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)" "''${good##* }"
+          printf '%s %s %s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)" "''${good##* }" "$governed"
         '';
       };
     };
@@ -330,24 +344,36 @@ let
   # a login prompt"). Bound to what is THIS HOST's — its builder and its program-scope policy — and
   # handed, per arrival, only what ADR-0011 says differs between the paths:
   #
-  #   contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts>
+  #   contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts> [<gate>]
   #
   #   source          the URL to fetch, as data. A caller already holding the tree — a greeter,
-  #                   which authenticates on it before anything is built — hands `path:<store path>`.
-  #   user            the account the home is for. It exists already: the route never touches it.
+  #                   which selected the mode from it — hands `path:<store path>`.
+  #   user            the account the home is for. Without a gate it exists already, and the route
+  #                   never touches it.
   #   mode            the mode SOMEBODY ELSE decided — the host's pin, or a greeter's selection. The
   #                   route checks the tree still publishes it; it never chooses one.
-  #   signers         the allowed-signers file of the keys that may sign for `user`.
-  #   tier            the trust tier, whose posture the build step looks up (./posture.nix).
+  #   signers         the allowed-signers file of the keys that may sign for `user`: lines pinned for
+  #                   the principal, which govern it alone, or `*` lines for any name, which the
+  #                   route pins the name to on first use (`contract-verify`, ADR-0031).
+  #   tier            the trust tier, whose posture the build step looks up (./posture.nix) — the
+  #                   one place a tier is checked.
   #   fetch-attempts  six for a follow, outlasting a boot whose names resolve late; one where a
   #                   person is waiting at a prompt.
+  #   gate            a program that ADMITS a person whose account the route does not own yet — a
+  #                   greeter's. The route asks `<gate> admit <src> <user>` (handing it the route's
+  #                   own stdin, which nothing else reads) once the tree is verified and the plan
+  #                   would not refuse it, before anything is built; and `<gate> provision <src>
+  #                   <user> <mode>` once the home is built, before it is activated. A follow has
+  #                   none: the host's pin realized its account.
   #
   # The route: fetch → verify → decide, by the plan (./follow-plan.nix: never an older serial than
-  # the account runs, edge-triggered, the mode still published) → build under the tier's posture →
-  # GC root → activate as the user → program scope → provenance. Every way it declines keeps the
-  # home the account has and exits 1, saying why; exit 0 means the account runs the newest signed
-  # tree, newly activated or already. What it remembers per account — the serial, the edge key, the
-  # GC root, the profile, the provenance — lives under /var/lib/contract-follow/<user>.
+  # the name was given, never another key than it was pinned to, edge-triggered, the mode still
+  # published) → [admit] → build under the tier's posture → GC root → [provision] → activate as the
+  # user → program scope → provenance. Every way it declines keeps the home the account has and
+  # exits 1, saying why; exit 0 means the account runs the newest signed tree, newly activated or
+  # already. What it remembers per NAME — the serial, the pinned key, the edge key, the GC root,
+  # the profile, the provenance — lives under /var/lib/contract-follow/<user>, root's, and outlives
+  # the account: for a greeter's walk-up it is the seat's walk-up record (ADR-0031).
   mkHomeArrival =
     pkgs:
     {
@@ -395,8 +421,8 @@ let
         home.activate
       ];
       text = ''
-        [ "$#" -eq 6 ] || {
-          echo "usage: contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts>" >&2
+        [ "$#" -eq 6 ] || [ "$#" -eq 7 ] || {
+          echo "usage: contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts> [<gate>]" >&2
           exit 2
         }
         url=$1
@@ -405,7 +431,10 @@ let
         signers=$4
         tier=$5
         attempts=$6
+        gate=''${7:-}
         system=${lib.escapeShellArg system}
+        # The caller's stdin is the gate's alone (a greeter's password): nothing else may read it.
+        exec 3<&0 </dev/null
         say() { echo "contract-home-arrival[$user]: $*" >&2; }
         # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
         case "$user" in
@@ -416,7 +445,17 @@ let
         esac
         state=/var/lib/contract-follow/$user
         mkdir -p "$state"
-        keep() { say "$* — keeping the current home"; exit 1; }
+        # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
+        # was checked, provisioned or built.
+        admitted=''${gate:+no}
+        keep() {
+          if [ "$admitted" = no ]; then
+            say "$* — refusing $user before admitting them"
+          else
+            say "$* — keeping the current home"
+          fi
+          exit 1
+        }
 
         # 1. FETCH the source as data, from the source itself, at most `attempts` times. The next
         #    try is the caller's.
@@ -424,42 +463,74 @@ let
         src=$(jq -r .path <<<"$meta")
         rev=$(jq -r .rev <<<"$meta")
 
-        # 2. VERIFY against the signers pinned for this principal. An unsigned or mis-signed tree is
-        #    never built: pushing is not publishing.
+        # 2. VERIFY against the keys that govern this name. An unsigned or mis-signed tree is never
+        #    built: pushing is not publishing.
         verified=$(contract-verify "$src" "$user" "$signers") ||
-          keep "$rev carries no signature by a pinned key for $user"
-        read -r serial signed _ <<<"$verified"
+          keep "$rev carries no signature by a key trusted for $user"
+        read -r serial signed signer governed <<<"$verified"
 
         # 3. DECIDE. Whether this arrival activates, is already current, or keeps the home — and
         #    why — is the plan's (./follow-plan.nix), a pure function of what was gathered here:
-        #    what was signed and its serial, the mode, this host's terms, what the account runs
-        #    now, and whether the tree still publishes the mode, asked of the index through its
-        #    owner (./published.nix) so the version gate a host puts on its pinned index holds for
-        #    a fetched one too.
+        #    what was signed, its serial and who signed it, the mode, this host's terms, what the
+        #    name was given before, and whether the tree still publishes the mode, asked of the
+        #    index through its owner (./published.nix) so the version gate a host puts on its
+        #    pinned index holds for a fetched one too. An account that does not exist — a walk-up
+        #    not provisioned yet, or deleted since — runs no home, whatever was activated for the
+        #    name before; the serial and key it was given stand.
+        activated=$(cat "$state/activated" 2>/dev/null || true)
+        id -u "$user" >/dev/null 2>&1 || activated=
         noHome=$(contract-index-publishes "$src/${publishedIndexOf "$user"}" "$system" "$mode" 2>&1) && noHome=
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
+          --arg signer "$signer" --arg governed "$governed" \
           --arg hostTerms ${hostTerms} \
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
-          --arg activated "$(cat "$state/activated" 2>/dev/null || true)" \
+          --arg activated "$activated" \
+          --arg recordedKey "$(cat "$state/key" 2>/dev/null || true)" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $signed, $serial, $hostTerms,
-             recorded: { serial: $recordedSerial, activated: (if $activated == "" then null else $activated end) },
+          '{ $user, $mode, $signed, $serial, $signer, $governed, $hostTerms,
+             recorded: {
+               serial: $recordedSerial,
+               activated: (if $activated == "" then null else $activated end),
+               key: (if $recordedKey == "" then null else $recordedKey end) },
              noHome: (if $noHome == "" then null else $noHome end) }' |
           contract-follow-plan decide) || keep "cannot decide on $rev"
         key=$(jq -r .key <<<"$plan")
-        case "$(jq -r .action <<<"$plan")" in
-          activate) ;;
-          following)
-            say "already following $rev ($mode)"
-            exit 0
-            ;;
-          *) keep "$rev $(jq -r .reason <<<"$plan")" ;;
-        esac
+        action=$(jq -r .action <<<"$plan")
+        [ "$action" != keep ] || keep "$rev $(jq -r .reason <<<"$plan")"
+        # The key the name is held to from now on (ADR-0031), remembered once the arrival succeeds.
+        pin() {
+          p=$(jq -r '.pin // empty' <<<"$plan")
+          if [ -n "$p" ]; then printf '%s\n' "$p" > "$state/key"; fi
+        }
+
+        # 3b. ADMIT, when there is a gate: the tree is published, by a key the name may be held to,
+        #     and no older than the name has had — only now is the person asked who they are, and
+        #     still before any of their Nix is built.
+        if [ -n "$gate" ]; then
+          "$gate" admit "$src" "$user" <&3 || { say "$rev: $user is not admitted"; exit 1; }
+          admitted=yes
+        fi
+        exec 3<&-
+
+        if [ "$action" = following ]; then
+          if [ -n "$gate" ]; then
+            "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
+          fi
+          pin
+          say "already following $rev ($mode)"
+          exit 0
+        fi
 
         # 4. BUILD under the tier's posture, and root the home against garbage collection.
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
         nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
+
+        # 4b. PROVISION, when there is a gate: the account the home is activated into, realized
+        #     only once there is a home to activate, so a failed build leaves it as it was.
+        if [ -n "$gate" ]; then
+          "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
+        fi
 
         # 5. ACTIVATE as the user.
         contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
@@ -477,9 +548,11 @@ let
           runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
         fi
 
-        # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
+        # 7. PROVENANCE — the replacement for what the host's lock used to say about a home — and
+        #    what the name is held to from now on.
         printf '%s' "$key" > "$state/activated"
         printf '%s\n' "$serial" > "$state/serial"
+        pin
         printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
         say "activated $rev ($mode): $pkg"
       '';

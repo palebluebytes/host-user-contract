@@ -34,16 +34,27 @@ let
     signed = "d1";
     serial = 20;
     hostTerms = "h1";
+    # The key that signed it, and what governs the name: a key the host pins for this principal,
+    # as a follow's always is.
+    signer = "SHA256:a";
+    governed = "principal";
     recorded = {
       serial = 0;
       activated = null;
+      key = null;
     };
     noHome = null;
   };
-  # What a follow records after it activates the plan's answer for `facts`.
+  # A greeter's walk-up: a name no host pin governs, published by a key the seat trusts for any name.
+  walkUp = fresh // {
+    user = "dana";
+    governed = "any";
+  };
+  # What the route records after it carries out the plan's answer for `facts`.
   after = facts: {
     inherit (facts) serial;
     activated = (decide facts).key;
+    key = (decide facts).pin;
   };
   # The same follow again, once `ran` has activated: only what a test names has changed since.
   again = ran: changes: ran // { recorded = after ran; } // changes;
@@ -126,6 +137,7 @@ in
           action = "keep";
           reason = "is publish 15, older than publish 20 that testuser runs";
           key = "d0 cli h1";
+          pin = null;
         };
     }
     {
@@ -153,6 +165,7 @@ in
           action = "keep";
           reason = "publishes no cli home for x86_64-linux";
           key = "d2 cli h1";
+          pin = null;
         };
     }
     {
@@ -161,6 +174,102 @@ in
       name = "follow plan: an unchanged signed set is already following before the index is asked";
       ok =
         (decide (again fresh { noHome = "publishes no cli home for x86_64-linux"; })).action == "following";
+    }
+    # ── A seat remembers its walk-ups (ADR-0031): the same plan, with the first-use key pin ─────────
+    {
+      # A host pin governs the name: the route records no key of its own for it.
+      name = "follow plan: a name a host pin governs records no key";
+      ok = (decide fresh).pin == null;
+    }
+    {
+      name = "follow plan: a walk-up's first login pins the key that signed it";
+      ok =
+        decide walkUp == {
+          action = "activate";
+          reason = null;
+          key = "d1 cli h1";
+          pin = "SHA256:a";
+        };
+    }
+    {
+      name = "follow plan: a returning walk-up signed by the pinned key keeps its pin";
+      ok =
+        decide (
+          again walkUp {
+            signed = "d2";
+            serial = 30;
+          }
+        ) == {
+          action = "activate";
+          reason = null;
+          key = "d2 cli h1";
+          pin = "SHA256:a";
+        };
+    }
+    {
+      # TAKEOVER: another key trusted for any name signs for a name already pinned — refused even
+      # for the very signed set the name runs, since a digest does not say who signed it.
+      name = "follow plan: another key for a pinned walk-up name is kept out, saying why";
+      ok =
+        map (changes: decide (again walkUp ({ signer = "SHA256:b"; } // changes))) [
+          { }
+          {
+            signed = "d2";
+            serial = 30;
+          }
+        ] == map
+          (signed: {
+            action = "keep";
+            reason = "is signed by a different key than dana was first published with here — ask this machine's operator";
+            key = "${signed} cli h1";
+            pin = "SHA256:a";
+          })
+          [
+            "d1"
+            "d2"
+          ];
+    }
+    {
+      # REPLAY comes first, whoever signed it.
+      name = "follow plan: an older walk-up publish is refused as a replay before the key is asked";
+      ok =
+        (decide (
+          again walkUp {
+            signer = "SHA256:b";
+            signed = "d0";
+            serial = 15;
+          }
+        )).reason == "is publish 15, older than publish 20 that dana runs";
+    }
+    {
+      # The host pins the name now: its pin governs, and the seat's record stays as it was.
+      name = "follow plan: a host pin governs a name the seat had pinned, and keeps the record";
+      ok =
+        decide (
+          again walkUp {
+            governed = "principal";
+            signer = "SHA256:b";
+            signed = "d2";
+            serial = 30;
+          }
+        ) == {
+          action = "activate";
+          reason = null;
+          key = "d2 cli h1";
+          pin = "SHA256:a";
+        };
+    }
+    {
+      # A name only a host pin governed until now pins the key trusted for any name that publishes
+      # it next.
+      name = "follow plan: a name a host pin no longer governs pins the next key that publishes it";
+      ok =
+        (decide (
+          again fresh {
+            governed = "any";
+            signer = "SHA256:b";
+          }
+        )).pin == "SHA256:b";
     }
     {
       # ADR-0016: the profile holds the HOST's own package for each program the home declares and

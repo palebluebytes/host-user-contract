@@ -10,22 +10,48 @@ let
   # following across the upgrade instead of activating every home once more.
   keyOf = facts: "${facts.signed} ${facts.mode} ${facts.hostTerms}";
 
-  # decide facts → { action; reason; key; }
+  # decide facts → { action; reason; key; pin; }
   #
   #   action   "activate", "following" (already following), or "keep" (a failed follow).
   #   reason   for "keep", why — phrased as a predicate of the fetched revision, so the script says
   #            "<rev> <reason> — keeping the current home". Null otherwise.
   #   key      the edge key the script records once it has activated.
+  #   pin      the key fingerprint the name is pinned to once this arrival succeeds, or null.
+  #
+  # Two facts say who signed: `signer`, the fingerprint of the key that did, and `governed`, what
+  # chose the keys allowed to — "principal", keys the host pins for this name (a follow's always
+  # are), or "any", keys a greeter seat trusts for any name. A name governed by "any" is pinned to
+  # the first key that publishes it here (ADR-0031): `recorded.key`, which outlives the account.
   decide =
     facts:
     let
       key = keyOf facts;
-      answer = action: reason: { inherit action reason key; };
+      # A name the host pins is governed by its pin, and the record stays as it was. Any other name
+      # keeps the key it was first published with, or takes this one.
+      pin =
+        if facts.recorded.key != null then
+          facts.recorded.key
+        else if facts.governed == "any" then
+          facts.signer
+        else
+          null;
+      answer = action: reason: {
+        inherit
+          action
+          reason
+          key
+          pin
+          ;
+      };
     in
     # REPLAY first: a signature never expires, so an older signed tree verifies as well as the
     # newest. A follow never goes back past the publish the account already runs.
     if facts.serial < facts.recorded.serial then
       answer "keep" "is publish ${toString facts.serial}, older than publish ${toString facts.recorded.serial} that ${facts.user} runs"
+    # TAKEOVER next, before the edge: a key trusted for any name may publish a name once per host,
+    # and a digest does not say who signed it, so the very set the name runs is refused too.
+    else if facts.governed == "any" && pin != facts.signer then
+      answer "keep" "is signed by a different key than ${facts.user} was first published with here — ask this machine's operator"
     # Edge-triggered on what was signed, the mode and this host's terms — not on the commit: a home
     # the user activated themselves stands until they publish again or the host changes its terms.
     else if facts.recorded.activated == key then
