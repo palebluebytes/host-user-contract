@@ -6,8 +6,8 @@ ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
 ## The flow
 
 1. **Prompt** — flake URL, username, password.
-2. **Fetch the source and its whole input closure** (`nix flake archive`) — no flake *output* is
-   evaluated, so no user Nix has run.
+2. **Fetch the source** as data, exactly as a follow fetches it — no registry, no cache to answer
+   from — and no flake *output* is evaluated, so no user Nix has run.
 3. **Authenticate eval-free** — `jq` the member's `users/<u>/identity.json`, verify the password
    with libc `crypt`, and for a trusted tier verify the member's signature over their signed set
    ([0019](0019-host-is-the-trust-anchor.md)) — the same check a follow makes
@@ -17,12 +17,14 @@ ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
    [0020](0020-runtime-evaluates-the-kernels.md)). A member with no index has not published, and is
    refused by name.
 5. **Build** the user's own published home for that mode, under the pinned eval posture — the first
-   line of the stranger's Nix ever to run, built as a follow builds it (`contract.homeBuilder`, by
-   default the source's own contractPackage).
-6. **Provision** — fully realize the account, then start the session.
+   line of the stranger's Nix ever to run, built by the follow's own build step
+   (`contract.homeBuilder`, by default the source's own contractPackage), which fetches the input
+   closure first.
+6. **Provision** — fully realize the account and activate the home as a follow does, then start the
+   session.
 
-The fetch step is what makes step 5 coherent: a restricted eval cannot reach the network, so every
-locked input must already be a store path. *Fetch as data, then build restricted* mirrors
+Fetching the input closure before the build is what makes step 5 coherent: a restricted eval cannot
+reach the network, so every locked input must already be a store path. *Fetch as data, then build restricted* mirrors
 *authenticate as data, then run code*.
 
 ## Tiers are a parameter, not a fork

@@ -71,9 +71,10 @@ then removed.
 
 The mode is precisely the thing a bind **cannot** change, and therefore precisely the thing worth
 asserting about: activating a graphical home on a machine with no display is a mismatch worth
-refusing by name. `bindContractPackage` asserts the host runs the mode the home was built for.
-Selection satisfies that by construction; the guard covers the internal path where the kernel is
-called directly.
+refusing by name. A follow and a greeter login build a home with one shared step, and that step
+refuses a package whose manifest freezes a mode other than the one the pin or the greeter selected.
+Selection satisfies that by construction; the guard covers a host's own `contract.homeBuilder`
+answering with the wrong home.
 
 **There is no backward-compatibility read.** A manifest is written and read through one module, so
 an incompatible version is a named refusal rather than a shape guessed at from whichever fields

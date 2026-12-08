@@ -445,7 +445,7 @@ hr.seam { border: 0; border-top: 1px dashed var(--rule); margin: 2.4rem 0; }
   </p>
 
   <figure class="rv">
-  <svg viewBox="0 0 1000 340" role="img" aria-label="Diagram: a users repo builds homes, publishes a binding index; a host repo reads the index and binds a user.">
+  <svg viewBox="0 0 1000 340" role="img" aria-label="Diagram: a users repo publishes and signs an index per user; a host repo pins it, reads the index and binds the account.">
     <defs>
       <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path d="M 0 0 L 10 5 L 0 10 z" fill="#7C7365"/>
@@ -495,21 +495,22 @@ hr.seam { border: 0; border-top: 1px dashed var(--rule); margin: 2.4rem 0; }
     <!-- published artifact -->
     <rect x="330" y="248" width="340" height="58" rx="3" fill="#16130F" stroke="#3A322A"/>
     <text x="500" y="270" class="svg-t" fill="#7C7365" text-anchor="middle">WHAT CROSSES THE SEAM &#8212; PLAIN DATA</text>
-    <text x="500" y="292" class="svg-l" fill="#EFE7D9" text-anchor="middle">contractUsers.&lt;system&gt;.&lt;user&gt; = { identity; modes; contractPackages }</text>
+    <text x="500" y="292" class="svg-l" fill="#EFE7D9" text-anchor="middle">users/&lt;user&gt;/ identity.json + published.json, signed</text>
     <path d="M 250 226 C 250 250, 300 276, 326 276" stroke="#52BFAB" stroke-width="1.2" fill="none" marker-end="url(#aru)" opacity=".8"/>
     <path d="M 750 226 C 750 250, 700 276, 674 276" stroke="#E8A33D" stroke-width="1.2" fill="none" marker-start="url(#arh)" opacity=".8"/>
   </svg>
-  <figcaption>The users repo emits a <em>binding index</em> — pure data. The host reads it. Neither side
-  imports the other's internals, and the host never evaluates the user's home to find out what the user
-  can do.</figcaption>
+  <figcaption>The users repo publishes a <em>published index</em> beside each identity — pure data — and
+  signs it. The host pins the repo and reads both to realize the account. Neither side imports the
+  other's internals, and the host never evaluates the user's Nix to find out what the user can do.</figcaption>
   </figure>
 
-  <h3 class="rv">Everything is built ahead of time</h3>
+  <h3 class="rv">A bind binds an account; the home is followed</h3>
   <p class="rv">
-    A home is a <strong>sealed derivation</strong>. It is built by the users repo, on the users repo's
-    own terms, before any host has been asked about it. This is the single most consequential fact in
-    the design: a host can only <em>pick</em> a home, never adjust one. Content cannot be injected into
-    something already built.
+    A home is the <strong>user's to publish</strong>. The host's pin decides the account — who gets in,
+    and what they may do — and nothing else. The home is the source's newest tree the user signed, built
+    by the host under a pinned posture and activated as the user. This is the single most consequential
+    fact in the design: a host can only <em>build</em> what the user signed, never adjust it, and a home
+    changes without the host's lock moving at all.
   </p>
   <p class="rv">
     Which is why the two words the rest of this document turns on are different words. A <em>mode</em>
@@ -675,7 +676,7 @@ hr.seam { border: 0; border-top: 1px dashed var(--rule); margin: 2.4rem 0; }
       <tr><td class="opt u">contract.&lt;mode&gt;.configuration</td><td class="ty">deferredModule</td><td><span class="pill def">{ }</span></td>
           <td>The home-manager module built <em>for this mode</em>. Deferred, so reading which modes a user runs in never forces the home. Empty is legitimate — a service account or a break-glass admin still gets an account and the contract's home baseline.</td></tr>
       <tr><td class="opt u">contract.gui.desktop</td><td class="ty">str</td><td><span class="pill def">&quot;&quot;</span></td>
-          <td>The <code>gui</code> mode's own parameter. A free-form, DE-agnostic name that <em>travels with the user</em> — published in the binding index as <code>modeParams.gui.desktop</code>, so the seat maps it to a real desktop without opening a home. An un-offered or empty name degrades to the seat's default. It never names a package.</td></tr>
+          <td>The <code>gui</code> mode's own parameter. A free-form, DE-agnostic name that <em>travels with the user</em> — published in the user's published index as <code>modeParams.gui.desktop</code>, so the seat maps it to a real desktop without opening a home. An un-offered or empty name degrades to the seat's default. It never names a package.</td></tr>
     </tbody>
   </table></div>
 
@@ -733,7 +734,7 @@ hr.seam { border: 0; border-top: 1px dashed var(--rule); margin: 2.4rem 0; }
     <tbody>
       <tr><td class="opt u">contract.identity.*</td><td class="ty">the identity schema above</td>
           <td><span class="pill ro">read-only</span> A home <em>holds</em> its identity — it neither loads it nor authors it, so <code>git.userName</code> and friends read one resolved value instead of every home re-parsing JSON. A second definition is an eval error, not a merge.</td></tr>
-      <tr><td class="ty" colspan="3">&hellip;and that is the whole of it. The contract composes <strong>no content</strong> into a home — the mode's own parameters (<code>gui.desktop</code>) are published in the binding index instead, where a seat reads them without opening anything.</td></tr>
+      <tr><td class="ty" colspan="3">&hellip;and that is the whole of it. The contract composes <strong>no content</strong> into a home — the mode's own parameters (<code>gui.desktop</code>) are published in the published index instead, where a seat reads them without opening anything.</td></tr>
     </tbody>
   </table></div>
 
@@ -816,13 +817,15 @@ hr.seam { border: 0; border-top: 1px dashed var(--rule); margin: 2.4rem 0; }
     <tbody>
       <tr><td class="opt h">bindContractUsers</td><td class="ty" colspan="2">&rarr; a NixOS module</td>
           <td><strong>A host's whole user list, in one call.</strong> It adds no rule of its own — each entry is a <code>bindContractUser</code>, and the merge is the module system's. What it removes is the repetition.</td></tr>
-      <tr><td class="opt h">&#8195;source</td><td class="ty">flake / attrset</td><td><span class="pill def">null</span></td>
-          <td>Whatever publishes <code>contractUsers.&lt;system&gt;.&lt;user&gt;</code>. <em>Not</em> called <code>usersFlake</code> because nothing requires a flake.</td></tr>
-      <tr><td class="opt h">&#8195;users</td><td class="ty">{ &lt;name&gt; = { &lt;feature&gt; = bool; source ? …; }; }</td><td><span class="pill def">{ }</span></td>
-          <td>One entry per person. The key does <strong>selection</strong>, not naming — the account's name comes from the user's own <code>identity.json</code>, and the producer refuses to publish a user whose key and identity disagree. An entry may be empty. <code>source</code> is a per-user override of the default.</td></tr>
+      <tr><td class="opt h">&#8195;source</td><td class="ty">path / non-flake input</td><td><span class="pill def">null</span></td>
+          <td>The users repo, <strong>pinned as a plain source tree</strong> (<code>flake = false</code>). The bind reads <code>users/&lt;user&gt;/identity.json</code> and <code>published.json</code> out of it as data, and evaluates none of its Nix.</td></tr>
+      <tr><td class="opt h">&#8195;url</td><td class="ty">str</td><td><span class="pill def">null</span></td>
+          <td>The same source, <em>unpinned</em>: where each bound home is followed from. A user with their own <code>source</code> needs their own <code>url</code> too.</td></tr>
+      <tr><td class="opt h">&#8195;users</td><td class="ty">{ &lt;name&gt; = { &lt;feature&gt; = bool; source ? …; url ? …; }; }</td><td><span class="pill def">{ }</span></td>
+          <td>One entry per person. The key does <strong>selection</strong>, not naming — the account's name comes from the user's own <code>identity.json</code>, and the producer refuses to publish a user whose key and identity disagree. An entry may be empty. <code>source</code> and <code>url</code> are a per-user override of the defaults.</td></tr>
       <tr><td class="opt h">&#8195;all</td><td class="ty">bool</td><td><span class="pill def">false</span></td>
           <td>Bind <em>every</em> user the default source publishes. Off by default and deliberately so: a users repo holds accounts that belong on some machines and not others, and binding them everywhere by omission is invisible until it matters.</td></tr>
-      <tr><td class="opt h">bindContractUser</td><td class="ty">{ source; username; affordances ? { } }</td><td>&mdash;</td>
+      <tr><td class="opt h">bindContractUser</td><td class="ty">{ source; url; username; affordances ? { } }</td><td>&mdash;</td>
           <td>The singular underneath. <code>affordances</code> is <code>{ &lt;feature&gt; = bool; }</code>, typed against the registry by hand rather than by the module system — an unknown feature name is a typo in the host's own repo, and must not silently become &ldquo;affords nothing&rdquo;.</td></tr>
     </tbody>
   </table></div>
@@ -838,7 +841,7 @@ hr.seam { border: 0; border-top: 1px dashed var(--rule); margin: 2.4rem 0; }
   <div class="tbl-wrap rv"><table>
     <thead><tr><th>Option</th><th>Type</th><th>Written by</th><th>What it means</th></tr></thead>
     <tbody>
-      <tr><td class="opt c">contract.users.&lt;u&gt;.identity</td><td class="ty">the identity schema</td><td>the bind</td><td><span class="pill ro">held</span> Carried straight out of the binding index.</td></tr>
+      <tr><td class="opt c">contract.users.&lt;u&gt;.identity</td><td class="ty">the identity schema</td><td>the bind</td><td><span class="pill ro">held</span> Carried straight out of the pinned <code>identity.json</code>.</td></tr>
       <tr><td class="opt c">contract.users.&lt;u&gt;.granted.&lt;f&gt;</td><td class="ty">bool, one per feature</td><td>the bind</td><td>The grant seen as an <em>option path</em>. <code>granted</code> is never an argument; <code>affordances</code> is never an option.</td></tr>
       <tr><td class="opt c">contract.users.&lt;u&gt;.mode</td><td class="ty">enum [ cli gui ]</td><td>the bind</td><td><span class="pill def">cli</span> The session shape this account was bound in — the account needs it, because a graphical session's input groups ride the <em>mode</em> rather than a grant.</td></tr>
     </tbody>
@@ -861,8 +864,9 @@ hr.seam { border: 0; border-top: 1px dashed var(--rule); margin: 2.4rem 0; }
 
   <p class="rv">
     A bind walks five steps. It infers <code>system</code> from the host's own <code>pkgs</code>; reads
-    the user's entry out of the binding index; reads which modes this machine runs; <strong>selects</strong>
-    the mode; and grants what it afforded. Note what is <em>not</em> in that list: anything about a
+    the user's identity and published index out of the pinned source; reads which modes this machine
+    runs; <strong>selects</strong> the mode; and grants what it afforded. Then it hands the account to a
+    follow, which builds the home the user last signed. Note what is <em>not</em> in that list: anything about a
     display. A graphical session's input groups follow the selected mode, so an ordinary desktop user's
     bind carries no affordances at all.
   </p>
@@ -1047,11 +1051,11 @@ rich       = candidates &#8722; { floor }
 
   <div class="flow rv">
     <div class="step cs"><div class="sn">1</div><div><b>Prompt<span class="who">replaceable UI</span></b><p>A flake URL, a username and a password. Nothing about this person is declared on this machine.</p></div></div>
-    <div class="step cs"><div class="sn">2</div><div><b>Archive the source<span class="who">no user Nix yet</span></b><p><code>nix flake archive</code> fetches the repo and its input closure. Still nothing evaluated.</p></div></div>
+    <div class="step cs"><div class="sn">2</div><div><b>Fetch the source<span class="who">no user Nix yet</span></b><p>The repo is fetched as data, exactly as a follow fetches it — no registry, no cache to answer from. Still nothing evaluated.</p></div></div>
     <div class="step cs"><div class="sn">3</div><div><b>Authenticate, eval-free<span class="who">the crux of the ordering</span></b><p><code>jq</code> reads <code>identity.json</code> directly: the password, and the Tier-1 signature over the repo. No Nix has run.</p></div></div>
     <div class="step hs"><div class="sn">4</div><div><b>Classify the tier<span class="who">host policy</span></b><p><code>tier1</code> — signed by a host-trusted key, home persisted, restricted eval. <code>tier2</code> is designed-for but deferred, and refused <em>by name</em> rather than silently downgraded.</p></div></div>
-    <div class="step cs"><div class="sn">5</div><div><b>Select the mode<span class="who">the same kernel as a bind</span></b><p>Read the user's published modes off the flake's binding index with one cheap <code>nix eval</code>, and intersect them with what this seat runs. The selected mode's own parameters — <code>gui.desktop</code> — are read the same way, off <code>modeParams</code> — frozen to a store file at build time, so a seat with no display cannot claim to offer a desktop.</p></div></div>
-    <div class="step hs"><div class="sn">6</div><div><b>Build the home<span class="who">host binding</span></b><p>The host's <code>homeBuilder</code> is invoked as <code>homeBuilder &lt;src&gt; &lt;username&gt; &lt;mode&gt;</code>, under the pinned restricted-eval posture. <strong>The mode is the greeter's answer, not the binding's</strong> — a seat never hardcodes one.</p></div></div>
+    <div class="step cs"><div class="sn">5</div><div><b>Select the mode<span class="who">the same kernel as a bind</span></b><p>Read the user's published modes off their signed <code>published.json</code> — data, the very file a declarative bind reads — and intersect them with what this seat runs, frozen to a store file at build time so a seat with no display cannot claim to offer a desktop. The selected mode's own parameters — <code>gui.desktop</code> — come off the same index.</p></div></div>
+    <div class="step hs"><div class="sn">6</div><div><b>Build the home<span class="who">host binding</span></b><p>With the follow's own build step: the host's <code>contract.homeBuilder</code> — by default the source's own contractPackage — invoked as <code>&lt;builder&gt; &lt;src&gt; &lt;username&gt; &lt;mode&gt;</code> under the pinned restricted-eval posture. <strong>The mode is the greeter's answer, not the binding's</strong> — a seat never hardcodes one.</p></div></div>
     <div class="step cs"><div class="sn">7</div><div><b>Provision<span class="who">the runtime realization</span></b><p>Fully realize the account from the identity plus the safe-set grant, and activate the home. This is the shell-side equivalent of <code>realization.nix</code>, rendering the <em>same</em> account plan — so a greeter user realizes identically to a build-time one, modulo a <code>greeter-users</code> seat marker.</p></div></div>
     <div class="step us"><div class="sn">8</div><div><b>Launch the session<span class="who">the user's own choice</span></b><p>Map the desktop read at step 5 to one of the seat's offered <code>desktops</code>, and exec that command — exactly as a display manager would. An un-offered or empty name degrades to <code>defaultDesktop</code>, never a failed login.</p></div></div>
   </div>
@@ -1066,8 +1070,8 @@ rich       = candidates &#8722; { floor }
           <td>The trust tier this seat binds a walk-up repo at. <code>tier2</code> (untrusted, ephemeral home, hardened eval) is designed-for and deferred — the provisioning helper refuses it by name today.</td></tr>
       <tr><td class="opt h">&#8195;.trustedSigners</td><td class="ty">listOf str</td><td><span class="pill def">[ ]</span></td>
           <td>SSH public keys whose signature over a user repo marks it semi-trusted. <strong>The sole Tier-1 authority</strong> — empty means no repo is Tier-1 on this seat, and a repo can never vouch for its own tier. Distinct from the user's <code>trustedKeys</code>, which are <em>login</em> keys.</td></tr>
-      <tr><td class="opt h">&#8195;.homeBuilder</td><td class="ty">null / str / path / package</td><td><span class="pill def">null</span></td>
-          <td>The host binding that builds the user's own home output — typically <code>nix build "&lt;src&gt;#homes.&lt;system&gt;.&lt;user&gt;.&lt;mode&gt;.activationPackage"</code> — and prints the path. Null by default because building a real home needs home-manager, which the contract does not depend on.</td></tr>
+      <tr><td class="opt h">contract.homeBuilder</td><td class="ty">null / str / path / package</td><td><span class="pill def">null</span></td>
+          <td>Not a greeter option: the builder a walk-up login and a followed home share, called as <code>&lt;builder&gt; &lt;src&gt; &lt;username&gt; &lt;mode&gt;</code>. Null uses the contract's default, which builds the source's own <code>contractUsers.&lt;system&gt;.&lt;user&gt;.contractPackages.&lt;mode&gt;</code>.</td></tr>
       <tr><td class="opt h">&#8195;.desktops.&lt;name&gt;.command</td><td class="ty">str</td><td>&mdash;</td>
           <td>The self-contained command that launches this desktop, keyed by the free-form name a user asks for. <strong>The seat owns the session type</strong>: if the desktop needs <code>XDG_SESSION_TYPE</code>, the command sets it. The contract does not know wayland from x11.</td></tr>
       <tr><td class="opt h">&#8195;.defaultDesktop</td><td class="ty">str</td><td><span class="pill def">&quot;&quot;</span></td>
@@ -1097,7 +1101,6 @@ rich       = candidates &#8722; { floor }
   imports = [ contract.nixosModules.greeter ];
   <span class="hn">contract.modes</span>          = [ <span class="s">"gui"</span> ];        <span class="c"># this seat has a display</span>
   <span class="hn">contract.greeter.enable</span> = <span class="k">true</span>;
-  <span class="hn">contract.greeter.homeBuilder</span>            = <span class="s">"&#8230;"</span>;   <span class="c"># your `nix build` one-liner</span>
   <span class="hn">contract.greeter.desktops.plasma.command</span> = <span class="s">"&#8230;"</span>;
 }
 <span class="c"># No user is named anywhere.</span></pre>
@@ -1172,7 +1175,7 @@ rich       = candidates &#8722; { floor }
 <!-- ══════════════ 10 ══════════════ -->
 <section id="s10">
   <div class="sec-head"><div class="sec-num">10</div>
-    <div><h2>What actually crosses the seam</h2><div class="sub">The binding index, the contractPackage, the manifest</div></div>
+    <div><h2>What actually crosses the seam</h2><div class="sub">The published index, the contractPackage, the manifest</div></div>
   </div>
 
   <p class="rv">
@@ -1182,13 +1185,14 @@ rich       = candidates &#8722; { floor }
 
   <div class="trio rv">
     <div class="panel c">
-      <div class="card-h c">binding index</div>
-      <p><code>contractUsers.&lt;system&gt;.&lt;user&gt;</code><br>
-      <code>= { identity; modes; modeParams;<br>&nbsp;&nbsp;&nbsp;&nbsp;contractPackages }</code></p>
+      <div class="card-h c">published index</div>
+      <p><code>users/&lt;user&gt;/published.json</code><br>
+      <code>= { version; systems.&lt;system&gt; = { modes;<br>&nbsp;&nbsp;&nbsp;&nbsp;modeParams; excludedModes; homes } }</code></p>
       <p style="margin-top:.7rem"><code>modes</code> is carried <em>as well as</em>
-      <code>contractPackages</code> precisely so the matrix-subtraction guard has something to compare
+      <code>homes</code> precisely so the matrix-subtraction guard has something to compare
       against. <code>modeParams</code> carries each mode's own knobs, so a seat learns a user's
-      desktop without building or opening a home.</p>
+      desktop without building or opening a home. It names no store path: a follower builds the home
+      from the tree it verified.</p>
     </div>
     <div class="panel c">
       <div class="card-h c">contractPackage</div>
@@ -1208,7 +1212,7 @@ rich       = candidates &#8722; { floor }
 
   <h3 class="rv">Versioning and compatibility</h3>
   <p class="rv">
-    <strong>Compatibility is by major version.</strong> A contractPackage a users repo published keeps
+    <strong>Compatibility is by major version.</strong> An index a users repo published keeps
     binding on a host that has moved on — until a major release, which is refused by name with a message
     explaining that the agreement itself changed. Pre-1.0 the minor plays the major's part, so
     <code>0.3.1</code> and <code>0.3.9</code> are compatible while <code>0.4.0</code> is not.

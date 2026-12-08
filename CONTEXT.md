@@ -147,7 +147,9 @@ two paths disagree about what a machine can run, the greeter is what the design 
 - **account plan** — the single pure `(identity, grants, mode) → account record`. TWO group sources
   meet in one union with one owner: what the MODE needs ∪ what the GRANT confers. There is no third
   — an account's groups are always decisions somebody else made. `realization.nix` renders it into `users.users` at build time; the greeter's
-  `provision` renders the same record at login, so the two adapters cannot drift.
+  `provision` renders the same record at login. The rule has one owner, so what an account gets
+  cannot differ between them; how each RENDERS it is two programs, and conformance holds each to
+  the record.
 - **display surface** — `contract.display.enabled`, derived from the `display` flag on the modes
   this MACHINE runs. It follows the box, not its users: a seat has one before anybody is bound,
   which is what a greeter needs.
@@ -176,16 +178,17 @@ provisioned by the user's own home module.
 - **tier** — the trust classification a seat binds a walk-up repo at. `tier1` (semi-trusted: signed
   by a host-trusted key, home persisted, restricted eval) is built; `tier2` (untrusted, ephemeral)
   is designed-for and deferred, and refused by name rather than silently downgraded.
-- **Tier-1 eval posture** — the canonical `NIX_CONFIG` a greeter hands the home builder:
+- **Tier-1 eval posture** — the canonical `NIX_CONFIG` a follow and a greeter hand the home builder:
   `accept-flake-config = false` (the un-widenable linchpin — a repo cannot self-certify its own
   eval), `restrict-eval`, no IFD, sandboxed build. A host may add restrictions, never remove them.
 
 ## The greeter and binding
 
-- **greeter** — the reference runtime login path: prompt → archive the flake → **authenticate
-  eval-free** on `users/<u>/identity.json` and the member's signature → select the mode from their
-  published index → build that home through `contract.homeBuilder` → provision the account →
-  launch the session. Opt-in per seat; replaceable,
+- **greeter** — the reference runtime login path, a **follow** at a login prompt: prompt → fetch
+  the source → **authenticate eval-free** on `users/<u>/identity.json` and the member's signature →
+  select the mode from their published index → build that home through `contract.homeBuilder` →
+  provision the account → launch the session. Fetch, build and activation are the follow's own
+  steps, run by the same programs. Opt-in per seat; replaceable,
   as long as a replacement honours the ordering and confers at most the safe set. What it *offers*
   is the machine's own `contract.modes`, frozen to a store file at build time — so a seat without a
   display no longer claims to run a graphical session, which a contract-level constant did.
@@ -194,6 +197,11 @@ provisioned by the user's own home module.
 - **homeBuilder** — `contract.homeBuilder`, invoked as `<builder> <src> <username> <mode>` by a
   follow and a greeter alike; null builds the source's own contractPackage. The **mode is the
   caller's answer**, not the binding's: a seat never hardcodes one.
+- **walk-up** — a person at a greeter seat whose account the seat does not declare: they type their
+  source's URL, and the seat learns who they are from it. _Avoid_: "guest", "stranger account".
+- **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
+  connection on a socket only the unprivileged login UI can reach. It fetches, authenticates,
+  selects, builds and provisions a walk-up; the UI asks greetd for the session.
 - **provision** — the runtime, shell-side equivalent of the realization: it fully realizes the
   account from `identity.json` plus the safe-set grant, so a greeter user realizes identically to a
   build-time one — modulo the `greeter-users` seat marker, which is seat infrastructure rather than
@@ -202,10 +210,15 @@ provisioned by the user's own home module.
   plain data, the producer's output. Rendered into each member's **published index**, which is what
   a host and a greeter actually read: select by *reading*, never by building every home to inspect
   a manifest.
-- **source** — the user's flake URL: the one address a user has, the same one a greeter is handed.
-  Per-user with a top-level default, so one host can bind across repos. A host may evaluate a
-  source's Nix only in an evaluation of its own under the pinned posture — **never inside the host's
-  system evaluation**.
+- **source** — the user's repo. A host holds it twice: **pinned**, as a plain source tree (`source`
+  in a bind), which the bind reads the account out of; and **unpinned**, at its flake URL (`url`),
+  which a follow fetches the home from. Both are per-user with a top-level default, so one host can
+  bind across repos — and a user who names their own `source` names their own `url` with it. A
+  host may evaluate a source's Nix only in an evaluation of its own under the pinned posture —
+  **never inside the host's system evaluation**.
+- **url** — a source's flake URL: the one address a user has, the same one a greeter is handed.
+  Never resolved through a flake registry: the URL is the source, not a name a registry entry could
+  redirect.
 - **published index** — the binding index rendered as a file **inside the user's directory** of the
   source (`users/<user>/published.json`), one entry per system, naming the homes the source
   publishes and holding no store path. It is what a bind reads, so a host binds without evaluating
@@ -220,13 +233,20 @@ provisioned by the user's own home module.
   name a host writes therefore does SELECTION, never naming.
 - **contractPackage** — what a producer publishes per home: the activation script plus a
   `contract-manifest.json` sidecar freezing `{ version, username, packages, mode }`.
+- **follow** — the act that brings a bound account's home up to date: fetch the source's newest
+  tree at its `url`, verify the user's signature against keys the host pins, build the home for the
+  bound mode under the pinned posture, activate it as the user. It runs at boot, at login and on
+  `contract-follow`. Any reason it declines — unreachable, unsigned, the mode no longer published, a
+  failed build — keeps the current home and is a failure, said as one. Also a verb: a host *follows*
+  a user's home.
 - **followed home** — a user's home as its source's newest signed tree describes it. The user
   accepts a new one by publishing; no host change is involved. Every home is a followed home: a
   bind binds an **account**, never a home. _Avoid_: "latest home", "live home", "pinned home".
 - **pin** — the revision of a source a host's lock names. It decides the **account** (identity,
   modes) and nothing else, so a host moves it only when an account changes.
-- **coupling guard** — a host may activate a home only if it actually runs the mode that home was
-  built for. Selection satisfies it by construction; the guard covers the internal kernel path.
+- **coupling guard** — a host may activate a home only if it is a home for the mode that was
+  selected. Selection satisfies it by construction; the shared build step refuses a package whose
+  manifest freezes another mode, which covers a host's own `homeBuilder` answering wrongly.
 - **matrix subtraction guard** — a mode this host runs and this user runs in, which this system's
   home matrix took away, is a disagreement with no home to bind. Without it, selection would quietly
   fall back to the floor and activate a terminal home on a graphical seat with no message at all.

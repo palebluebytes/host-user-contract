@@ -136,7 +136,9 @@ Which sessions this user runs in, the home to build for each, and that session's
 To ship a change, **publish**: render the index (`nix eval --json .#published.<u>` into
 `users/<u>/published.json`), sign the member with `contract-sign <u> <key>` (from
 `contract.lib.mkSourceTools`), commit and push. Pushing alone publishes nothing — a host never
-builds an unsigned tree. A published home must build with import-from-derivation off.
+builds an unsigned tree. A published home must build with import-from-derivation off, and
+`contract-sign` checks that before it signs: it evaluates every home the index publishes with IFD
+off, and refuses to sign one that needs it.
 
 Nothing else — in particular a user does **not** ask for features. The one refusal a user actually
 needs, *never give me a desktop*, is already here: don't enable the gui mode, and no host can select
@@ -253,7 +255,7 @@ the claim stays the caller's to write.
 | --- | --- | --- |
 | `bindContractUsers` | `{ source; url; users; all ? false }` | a NixOS module — **a host's whole user list**, accounts bound and homes followed |
 | `bindContractUser` | `{ source; url; username; affordances ? {} }` | the singular underneath |
-| `mkSourceTools` | `pkgs` | `{ sign; verify; }` — `contract-sign <u> <key>` and `contract-verify <src> <u> <signers>` |
+| `mkSourceTools` | `pkgs` | `{ sign; verify; }` — `contract-sign [--unchecked] <u> <key>` and `contract-verify <src> <u> <signers>` |
 | `mkMembers` | `{ usersDir }` | `{ <name> = { name; dir; identity; declaration; }; }` |
 | `mkHomeMatrix` | `{ systems }` | `{ <system> = [ <mode> ]; }` — the modes each system bakes |
 | `mkContractFleet` | `{ members; homeMatrix; pkgsFor; buildHome; defaultSystem ? null }` | `{ homes; homeConfigurations; packages; contractUsers; published; systems; pkgsBySystem; }` |

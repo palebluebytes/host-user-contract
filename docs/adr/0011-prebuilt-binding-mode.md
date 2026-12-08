@@ -29,7 +29,9 @@ The first two designs each got one of these wrong.
 **A bind binds an account, never a home.**
 
 - **The source is the user's flake URL** — the one address a user has, the same one a greeter is
-  handed. A host pins a revision of it as a plain source tree (`flake = false`), never as a flake.
+  handed. A host pins a revision of it as a plain source tree (`flake = false`), never as a flake,
+  and follows it at that URL — never through a flake registry, whose entry would then decide what
+  the account's home is. A user bound from a source of their own is followed from a URL of their own.
 - **The pin decides the account and nothing else.** A bind reads `users/<user>/identity.json` and
   `users/<user>/published.json` out of the pinned tree as data. The **published index** says, per
   system, which modes the user runs in, their parameters and exclusions, and which homes the source
@@ -42,7 +44,10 @@ The first two designs each got one of these wrong.
   `flake.lock`. A follow fetches the tree as the system, verifies the signature, builds the user's
   contractPackage for the bound mode with the host's `contract.homeBuilder` under the pinned
   posture ([0019](0019-host-is-the-trust-anchor.md)), and activates it as the user. It runs at boot,
-  at login, and on `contract-follow`, which a user may run for themselves without privilege.
+  at login, and on `contract-follow`, which a user may run for themselves without privilege — a
+  polkit rule lets each user start their own follow and no other. The account lingers, so the user
+  services a home starts outlive the session its activation ran in, including at boot with nobody
+  logged in.
 - **Publishing is the user's act of acceptance.** It renders the index, signs the user's directory
   and pushes. Pushing alone publishes nothing: an unsigned tree is never built.
 
@@ -51,11 +56,14 @@ The first two designs each got one of these wrong.
 - **Edge-triggered on what was signed.** A follow activates only when the digest of the signed set
   or the bound mode changes. A commit outside the signed set changes nothing, and a home the user
   activated by hand stands until they publish again.
-- **Fails closed and keeps the last home.** An unreachable source, an unverifiable signature, or a
-  tree that no longer publishes the bound mode leaves the current home in place. A machine that has
-  never followed has the account with an empty home until it can. An unreachable source is also a
-  failed follow, said as one, after retries that outlast a boot whose names resolve late: a follow
-  fetches with no cache to answer from, so it never reports a stale tree as current.
+- **Fails closed and keeps the last home.** An unreachable source, an unverifiable signature, a
+  tree that no longer publishes the bound mode, or a failed build leaves the current home in place.
+  A machine that has never followed has the account with an empty home until it can. Each is a
+  **failed follow**, said as one — the follow's unit fails — so a follow that reports success means
+  the account runs the newest signed tree. An unreachable source fails only after retries that
+  outlast a boot whose names resolve late, and a follow fetches with no cache to answer from, so it
+  never reports a stale tree as current. A commit outside the signed set is not a decline: the
+  follow is already following it.
 - **Never touches the account.** A newer tree's identity or modes reach the account only through
   the pin. Following can change what a home contains, never who gets in or what they may do.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
@@ -69,8 +77,9 @@ The first two designs each got one of these wrong.
 
 A follower builds from source. Whatever caches the host already trusts are used, as Nix always uses
 them; the contract requires none. One rule falls on the producer: **a published home must build
-with import-from-derivation off**, because that is the posture it is built under, and the producer
-checks this before signing.
+with import-from-derivation off**, because that is the posture it is built under. `contract-sign`
+checks it before it signs, by evaluating every home the index publishes with IFD off — evaluation
+only, so the check builds nothing.
 
 Restricted evaluation refuses even a locked input already in the store, and `allowed-uris` cannot
 match a repo URL followed by a query string. A follow therefore allows the **schemes** the source's
@@ -110,9 +119,11 @@ repo they control; that adds nothing to what write access already gave them.
 - **IFD is banned throughout, and that is load-bearing elsewhere.** It is what closes the
   auto-classification route in [0023](0023-no-classification-of-home-content.md).
 - **The greeter is the same flow at a login prompt.** It authenticates on the member's identity,
-  verifies the same signature with the same verifier, selects from the same published index and
-  builds with the same `contract.homeBuilder` under the same posture. What it adds is only what a
-  walk-up seat lacks: no pin, so the account is provisioned at runtime with the safe set.
+  verifies the same signature with the same verifier, selects from the same published index, and
+  fetches, builds and activates with the follow's own programs — the same `contract.homeBuilder`, the
+  same mode check, the same backup extension. What it adds is only what a walk-up seat lacks: no pin,
+  so the account is provisioned at runtime with the safe set. It differs in one setting: it tries an
+  unreachable source once, because a person is waiting at the prompt and can try again.
 
 ## Considered alternatives
 
