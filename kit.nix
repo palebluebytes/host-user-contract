@@ -108,7 +108,7 @@ let
 
   # The PUBLISHED INDEX and the signed set (./published.nix), and FOLLOWING (./follow.nix).
   published = import ./published.nix {
-    inherit lib manifest;
+    inherit lib manifest modeRegistry;
     inherit (identityJson) identityFile;
   };
   # A follow's decision, as a pure plan its script carries out (./follow-plan.nix).

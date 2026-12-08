@@ -35,6 +35,8 @@
   mkHomeTools,
   # The live contract version, for the home's manifest (read through `readManifest`).
   contractVersion,
+  # The published index's owner (./published.nix): a republished index is rendered through it.
+  published,
 }:
 let
   inherit
@@ -76,6 +78,19 @@ let
     "x86_64-linux"
     "aarch64-linux"
   ];
+  # The member's index as the producer would render it, with this system publishing `here` — so a
+  # republish changes what is published without spelling a field of the index.
+  indexPublishing =
+    here:
+    builtins.toJSON (
+      published.renderPublished (
+        lib.genAttrs publishedSystems (s: {
+          modes = [ "cli" ];
+          contractPackages = lib.genAttrs (if s == system then here else [ "cli" ]) (_: null);
+        })
+      )
+    );
+  noHomeHere = pkgs.writeText "published-no-home.json" (indexPublishing [ ]);
   # `ifd`: the same source, but the home needs import-from-derivation — what a publish must refuse.
   flakeWith =
     {
@@ -239,10 +254,7 @@ mkSeatVM {
     machine.wait_until_succeeds(activations + " | grep -qx 3")
 
     # A signed tree that no longer publishes the bound mode here: a failed follow, the home stands.
-    machine.succeed(
-        "cd ${served}/users/testuser && "
-        + "${pkgs.jq}/bin/jq '.systems[\"${system}\"].homes = []' published.json > p && mv p published.json"
-    )
+    machine.succeed("cp ${noHomeHere} ${served}/users/testuser/published.json")
     ${followSeat.signServed}
     follow_fails("publishes no cli home")
     assert machine.succeed(activations).strip() == "3"

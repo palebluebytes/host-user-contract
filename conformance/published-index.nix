@@ -27,13 +27,45 @@ let
     };
   };
   current = index contractVersion;
+  # The second question set: a gui user on two systems — one naming a desktop (and a parameter no
+  # mode declares), one carrying no parameters at all, as an index baked before they existed.
+  twoSystems = version: {
+    inherit version;
+    systems = {
+      "x86_64-linux" = {
+        modes = [
+          "cli"
+          "gui"
+        ];
+        modeParams.gui = {
+          desktop = "sway";
+          wallpaper = "mauve";
+        };
+        excludedModes = [ ];
+        homes = [
+          "cli"
+          "gui"
+        ];
+      };
+      "aarch64-linux" = {
+        modes = [ "cli" ];
+        excludedModes = [ ];
+        homes = [ "cli" ];
+      };
+    };
+  };
+  gui = twoSystems contractVersion;
+  refused = v: !(builtins.tryEval (builtins.deepSeq v v)).success;
   # Off every line this repo will plausibly reach, as ./contract-package.nix does for a manifest.
   foreign = index "999.0.0";
 
   ask = published.whyNoHome;
   foreignWhy = ask foreign "x86_64-linux" "cli";
 
-  reader = "${published.mkIndexReader pkgs}/bin/contract-index-publishes";
+  indexReader = published.mkIndexReader pkgs;
+  reader = "${indexReader}/bin/contract-index-publishes";
+  paramsReader = "${indexReader}/bin/contract-index-mode-params";
+  homesReader = "${indexReader}/bin/contract-index-homes";
   file = name: value: pkgs.writeText "${name}-published.json" (builtins.toJSON value);
   readerProof =
     pkgs.runCommand "contract-index-reader"
@@ -64,6 +96,37 @@ let
         fi
         grep -qF '"999.0.0"' err && grep -qF '"${contractVersion}"' err || { cat err >&2; exit 1; }
 
+        echo "# a mode's parameters: the index's own, as JSON"
+        [ "$(${paramsReader} ${file "gui" gui} x86_64-linux gui)" = '{"desktop":"sway"}' ] ||
+          { echo "FAIL: wrong gui parameters on x86_64-linux" >&2; exit 1; }
+
+        echo "# a parameter the index does not carry: the registry's default"
+        [ "$(${paramsReader} ${file "gui" gui} aarch64-linux gui)" = '{"desktop":""}' ] ||
+          { echo "FAIL: the registry default was not filled" >&2; exit 1; }
+
+        echo "# a mode with no parameters: an empty object"
+        [ "$(${paramsReader} ${file "gui" gui} x86_64-linux cli)" = '{}' ] ||
+          { echo "FAIL: cli carried parameters" >&2; exit 1; }
+
+        echo "# parameters off another compatibility line: refused, naming both versions"
+        if ${paramsReader} ${file "foreign-gui" (twoSystems "999.0.0")} x86_64-linux gui >out 2>err; then
+          echo "FAIL: parameters were read off an incompatible index" >&2; exit 1
+        fi
+        [ ! -s out ] || { echo "FAIL: a refused read printed parameters" >&2; exit 1; }
+        grep -qF '"999.0.0"' err && grep -qF '"${contractVersion}"' err || { cat err >&2; exit 1; }
+
+        echo "# every system/home pair, one per line"
+        printf '%s\n' "aarch64-linux cli" "x86_64-linux cli" "x86_64-linux gui" > want
+        ${homesReader} ${file "gui" gui} > got
+        diff want got || { echo "FAIL: wrong home list" >&2; exit 1; }
+
+        echo "# homes off another compatibility line: refused, naming both versions"
+        if ${homesReader} ${file "foreign-gui" (twoSystems "999.0.0")} >out 2>err; then
+          echo "FAIL: homes were listed off an incompatible index" >&2; exit 1
+        fi
+        [ ! -s out ] || { echo "FAIL: a refused read listed homes" >&2; exit 1; }
+        grep -qF '"999.0.0"' err && grep -qF '"${contractVersion}"' err || { cat err >&2; exit 1; }
+
         echo "published index reader OK"; touch $out
       '';
 in
@@ -89,6 +152,49 @@ in
         foreignWhy != null
         && lib.hasInfix ''"999.0.0"'' foreignWhy
         && lib.hasInfix ''"${contractVersion}"'' foreignWhy;
+    }
+    {
+      name = "published index: a mode's parameters are the ones the index carries for it";
+      ok = published.modeParamsIn gui "x86_64-linux" "gui" == { desktop = "sway"; };
+    }
+    {
+      # The registry's default, not a reader's own fallback: gui's `desktop` defaults to "".
+      name = "published index: a parameter the index does not carry takes the registry's default";
+      ok = published.modeParamsIn gui "aarch64-linux" "gui" == { desktop = ""; };
+    }
+    {
+      name = "published index: a mode declaring no parameters has none";
+      ok = published.modeParamsIn gui "x86_64-linux" "cli" == { };
+    }
+    {
+      name = "published index: an index on another compatibility line has no mode parameters to read";
+      ok = refused (published.modeParamsIn (twoSystems "999.0.0") "x86_64-linux" "gui");
+    }
+    {
+      name = "published index: it lists every system and home pair it publishes";
+      ok =
+        published.homesIn gui == [
+          {
+            system = "aarch64-linux";
+            mode = "cli";
+          }
+          {
+            system = "x86_64-linux";
+            mode = "cli";
+          }
+          {
+            system = "x86_64-linux";
+            mode = "gui";
+          }
+        ];
+    }
+    {
+      name = "published index: an index publishing no system lists no homes";
+      ok = published.homesIn { version = contractVersion; } == [ ];
+    }
+    {
+      name = "published index: an index on another compatibility line has no homes to list";
+      ok = refused (published.homesIn (twoSystems "999.0.0"));
     }
   ];
 

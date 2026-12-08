@@ -14,6 +14,8 @@
   renderNixConfig,
   # The producer's `contract-sign`, so the Tier-1 fixture is signed exactly as `publish` signs.
   mkSourceTools,
+  # The published index's owner (../published.nix), which renders the Tier-1 fixture's index.
+  published,
 }:
 let
   inherit (toolkit) eval;
@@ -62,6 +64,9 @@ let
   # The username the AUTH SCRIPT matches on is the one inside `identity.json`, not the directory
   # name — so this reads the identity, and ./members.nix is what keeps the two spellings honest.
   portableName = portable.identity.username;
+  # The Tier-1 fixture's index, rendered by its owner: on this contract's line and publishing no
+  # home, so `contract-sign`'s check has nothing to evaluate in the stand-in flake.
+  emptyIndex = pkgs.writeText "published.json" (builtins.toJSON (published.renderPublished { }));
   authFlowTest =
     pkgs.runCommand "contract-greeter-auth-flow"
       {
@@ -140,7 +145,7 @@ let
         ssh-keygen -q -t ed25519 -N "" -C attacker -f attacker
         mkdir -p signed/users/${portableName}
         cp src/users/${portableName}/identity.json signed/users/${portableName}/identity.json
-        echo '{}' > signed/users/${portableName}/published.json
+        cp ${emptyIndex} signed/users/${portableName}/published.json
         echo '{ outputs = _: { }; }' > signed/flake.nix
         echo '{}' > signed/flake.lock
         (cd signed && contract-sign ${portableName} ../trusted)

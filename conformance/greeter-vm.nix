@@ -25,8 +25,9 @@
   accountPlan,
   greeterAffordances,
   system,
-  # The live contract version, for the fixture indexes (read through `readPublished`).
-  contractVersion,
+  # The published index's owner (./published.nix): the fixture indexes are rendered through it,
+  # as a users repo renders its own, so none of their fields is spelled here.
+  published,
 }:
 let
   inherit (pkgs) lib;
@@ -84,14 +85,10 @@ let
   # but excluded it here is refused by name instead of being logged into the terminal home.
   indexJson =
     name: entries:
-    pkgs.writeText "published-${name}.json" (
-      builtins.toJSON {
-        version = contractVersion;
-        systems = entries;
-      }
-    );
+    pkgs.writeText "published-${name}.json" (builtins.toJSON (published.renderPublished entries));
+  # A producer's binding entry: only the NAMES of its contractPackages reach the index.
   onThisSystem =
-    { excluded, published }:
+    { excluded, built }:
     {
       ${system} = {
         modes = [
@@ -99,24 +96,23 @@ let
           "gui"
         ];
         excludedModes = excluded;
-        homes = published;
-        modeParams = { };
+        contractPackages = lib.genAttrs built (_: null);
       };
     };
   indexBuiltBoth = indexJson "both" (onThisSystem {
     excluded = [ ];
-    published = [
+    built = [
       "cli"
       "gui"
     ];
   });
   indexExcludedGui = indexJson "excluded" (onThisSystem {
     excluded = [ "gui" ];
-    published = [ "cli" ];
+    built = [ "cli" ];
   });
   indexMatrixTookGui = indexJson "subtracted" (onThisSystem {
     excluded = [ ];
-    published = [ "cli" ];
+    built = [ "cli" ];
   });
   # An index that publishes nothing for this seat's system: refused by name, not selected over.
   indexElsewhere = indexJson "elsewhere" { };

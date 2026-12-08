@@ -118,7 +118,7 @@ let
         name = "contract-sign";
         runtimeInputs = runtimeInputs ++ [
           pkgs.nix
-          pkgs.jq
+          (published.mkIndexReader pkgs)
         ];
         text = ''
           check=1
@@ -133,7 +133,9 @@ let
             exit 1
           }
           if [ "$check" = 1 ]; then
-            homes=$(jq -r '.systems // {} | to_entries[] | .key as $s | .value.homes[] | "\($s) \(.)"' "$index")
+            # The homes, listed by the index's owner, so this check reads the index the way a
+            # follower will.
+            homes=$(contract-index-homes "$index")
             while read -r system mode; do
               [ -n "$system" ] || continue
               attr="${homeAttr "$system" "$user" "$mode"}"

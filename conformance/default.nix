@@ -200,6 +200,7 @@ let
         tier1EvalConfig
         renderNixConfig
         mkSourceTools
+        published
         ;
     })
     # The SHAPE of a refusal, proven at the constructor — the one place it can be, since `tryEval`
