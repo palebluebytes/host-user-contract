@@ -387,6 +387,7 @@ let
           pkgs.findutils
           pkgs.util-linux
           tools.verify
+          (published.mkIndexReader pkgs)
           home.fetch
           home.build
           home.activate
@@ -433,10 +434,11 @@ let
             exit 0
           fi
 
-          # 3. The pin chose the mode; the followed tree must still publish a home for it.
-          jq -e --arg s "$system" --arg m "$mode" '.systems[$s].homes | index($m)' \
-              "$src/${publishedIndexOf username}" >/dev/null ||
-            keep "$rev publishes no $mode home for $system"
+          # 3. The pin chose the mode; the followed tree must still publish a home for it. Asked of
+          #    the index through its owner (./published.nix), so the version gate the host puts on
+          #    its pinned index at eval time holds here too: a tree on another line is not built.
+          why=$(contract-index-publishes "$src/${publishedIndexOf username}" "$system" "$mode" 2>&1) ||
+            keep "$rev $why"
 
           # 4. BUILD under the pinned posture (the greeter's step 5/6).
           pkg=$(contract-build-home "$src" "$user" "$mode" "$posture") || keep "the build of $rev failed"
