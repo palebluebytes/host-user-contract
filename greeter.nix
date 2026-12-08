@@ -166,7 +166,6 @@ let
       homeArrival
       signersFile
       ;
-    inherit ((follow.mkHomeTools pkgs { inherit (config.contract) homeBuilder; })) fetch;
     inherit (published) publishedIndexOf;
     inherit (cfg) tier;
     modeSelectScript = modeSelectEval;

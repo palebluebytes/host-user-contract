@@ -19,9 +19,8 @@
   lib,
   # Where a member's index sits in a source, single-sourced from ./published.nix.
   publishedIndexOf,
-  # `contract-fetch-source`, the route's own fetch step (../follow.nix `mkHomeTools`).
-  fetch,
-  # The home-arrival route, bound to this host's builder and program-scope policy.
+  # The home-arrival route, bound to this host's builder and program-scope policy. Its own fetch
+  # step rides along (`homeArrival.fetch`, ../follow.nix).
   homeArrival,
   # The route's gate for a walk-up: authentication, then provisioning (./gate.nix).
   gateScript,
@@ -44,7 +43,7 @@ pkgs.writeShellApplication {
     pkgs.jq
     pkgs.coreutils
     pkgs.util-linux
-    fetch
+    homeArrival.fetch
     homeArrival
     modeSelectScript
     indexReader
