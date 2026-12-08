@@ -12,9 +12,9 @@
       url = "path:../users";
       flake = false;
     };
-    # The SAME repo as a flake, for the greeter integration test alone: the greeter still builds a
-    # walk-up home from a flake's `homes` output, and that path is not yet aligned on following.
-    # No host binds anything from it.
+    # The SAME repo as a flake, for the greeter integration test alone: it hands the greeter's
+    # provisioning step a real home built ahead of time, which only the flake can build here. No
+    # host binds anything from it.
     usersFlake.url = "path:../users";
     usersFlake.inputs.nixpkgs.follows = "nixpkgs";
     usersFlake.inputs.contract.follows = "contract";

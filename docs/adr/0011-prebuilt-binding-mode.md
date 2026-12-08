@@ -107,10 +107,10 @@ repo they control; that adds nothing to what write access already gave them.
   code; it materializes only in the user's own home build, never in the host's system `pkgs`.
 - **IFD is banned throughout, and that is load-bearing elsewhere.** It is what closes the
   auto-classification route in [0023](0023-no-classification-of-home-content.md).
-- **Still open: the greeter.** It verifies a whole-tree signature at the source root and builds
-  without allowing the lock's schemes, so a users flake with inputs, or a repo with several members,
-  cannot log in through it yet. Aligning it on the per-user signed set and the shared verifier is
-  the next step.
+- **The greeter is the same flow at a login prompt.** It authenticates on the member's identity,
+  verifies the same signature with the same verifier, selects from the same published index and
+  builds with the same `contract.homeBuilder` under the same posture. What it adds is only what a
+  walk-up seat lacks: no pin, so the account is provisioned at runtime with the safe set.
 
 ## Considered alternatives
 

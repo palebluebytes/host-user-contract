@@ -183,23 +183,25 @@ provisioned by the user's own home module.
 ## The greeter and binding
 
 - **greeter** — the reference runtime login path: prompt → archive the flake → **authenticate
-  eval-free** on `identity.json` → select the mode → build that home through the host's
-  `homeBuilder` binding → provision the account → launch the session. Opt-in per seat; replaceable,
+  eval-free** on `users/<u>/identity.json` and the member's signature → select the mode from their
+  published index → build that home through `contract.homeBuilder` → provision the account →
+  launch the session. Opt-in per seat; replaceable,
   as long as a replacement honours the ordering and confers at most the safe set. What it *offers*
   is the machine's own `contract.modes`, frozen to a store file at build time — so a seat without a
   display no longer claims to run a graphical session, which a contract-level constant did.
 - **data before code** — authenticate on inert data before any of the user's Nix is evaluated. Eval
   is not a sandbox.
-- **homeBuilder** — the host binding invoked as `homeBuilder <src> <username> <mode>`. The **mode is
-  the greeter's answer**, not the binding's: a seat never hardcodes one.
+- **homeBuilder** — `contract.homeBuilder`, invoked as `<builder> <src> <username> <mode>` by a
+  follow and a greeter alike; null builds the source's own contractPackage. The **mode is the
+  caller's answer**, not the binding's: a seat never hardcodes one.
 - **provision** — the runtime, shell-side equivalent of the realization: it fully realizes the
   account from `identity.json` plus the safe-set grant, so a greeter user realizes identically to a
   build-time one — modulo the `greeter-users` seat marker, which is seat infrastructure rather than
   part of the portable account.
 - **binding index** — `contractUsers.<system>.<user> = { identity; modes; modeParams; contractPackages }`,
-  plain data. A host selects by *reading* it, never by building every home to inspect a manifest; a
-  greeter reads `modes` off it with one cheap `nix eval`, and the selected mode's `modeParams` with
-  another.
+  plain data, the producer's output. Rendered into each member's **published index**, which is what
+  a host and a greeter actually read: select by *reading*, never by building every home to inspect
+  a manifest.
 - **source** — the user's flake URL: the one address a user has, the same one a greeter is handed.
   Per-user with a top-level default, so one host can bind across repos. A host may evaluate a
   source's Nix only in an evaluation of its own under the pinned posture — **never inside the host's
@@ -258,11 +260,11 @@ provisioned by the user's own home module.
 - **row** vs **modes** — a **row** is what a fleet *declares* into `mkHomeMatrix`
   (`{ <mode> = bool; }`); **modes** is what it *returns* (`[ <mode> ]`). They sit either side of one
   function; a consumer never writes what the fold reads.
-- **home** — one built home, identified by its mode: `homes.<system>.<user>.<mode>`. What a greeter
-  builds against, and what a consumer's checks read.
+- **home** — one built home, identified by its mode: `homes.<system>.<user>.<mode>`. What a
+  consumer's checks read; a follow and a greeter build its contractPackage.
 - **CLI adapter** — `homeConfigurations.<user>-<mode>`, the flat shape home-manager's own CLI
   resolves, returned by the producer over the same homes. Nothing in the contract reads it: a host
-  binds through the binding index and a greeter builds `homes`. The flat naming is not a fleet's
+  binds through the published index and builds the contractPackage. The flat naming is not a fleet's
   choice — home-manager quotes the fragment before it reaches Nix, so no nested spelling resolves —
   and being *external and identical for every users repo* is precisely why it has one owner rather
   than a fold per repo.

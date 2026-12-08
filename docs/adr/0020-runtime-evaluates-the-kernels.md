@@ -63,8 +63,9 @@ bug — provisioning aborts before touching the account. No half-realized login.
 
 - **The rules are proven without a boot.** Their guarantees move to a pure eval domain driving the
   kernels directly; the VM's job narrows to proving the **renderer** surfaces the answer faithfully.
-- **One `nix eval` per login.** No network, since the closure is already warmed, and sub-second
-  against a path that already does an archive and a home build.
+- **One `nix eval` per login**, of contract code over the member's published index — no user Nix.
+  No network, since the closure is already warmed, and sub-second against a path that already does
+  an archive and a home build.
 - **The interface is the test surface.** Verifying either rule no longer means running two encodings
   and diffing them.
 - **The seat marker stays out of the rule.** `accountPlan` remains the seat-agnostic portable
