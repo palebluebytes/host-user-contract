@@ -13,10 +13,11 @@ ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
    credentials — no git config, access token, netrc or ssh key. Fetching as a separate unprivileged
    user was the alternative; it needs that user admitted to the Nix daemon, which a host restricting
    `allowed-users` would have to arrange by hand.
-3. **Authenticate eval-free** — `jq` the member's `users/<u>/identity.json`, verify the password
-   with libc `crypt`, and for a trusted tier verify the member's signature over the signed tree
-   ([0019](0019-host-is-the-trust-anchor.md)) — the same check a follow makes
-   ([0011](0011-prebuilt-binding-mode.md)).
+3. **Authenticate eval-free** — `jq` the member's `users/<u>/identity.json`; for a trusted tier
+   verify the member's signature over the signed tree ([0019](0019-host-is-the-trust-anchor.md)) —
+   the same check a follow makes ([0011](0011-prebuilt-binding-mode.md)) — and hold a returning
+   walk-up to the seat's walk-up record ([0031](0031-a-seat-remembers-its-walk-ups.md)); only then
+   verify the password with libc `crypt`.
 4. **Select the mode** from the member's published index — data, signed with the rest of the
    tree — by the contract's own kernel ([0013](0013-selection.md),
    [0020](0020-runtime-evaluates-the-kernels.md)). A member with no index has not published, and is
@@ -84,7 +85,9 @@ activation both complete before the session starts.**
 It provisions only accounts that are its own. An account that already exists is touched only if it
 carries the seat's `greeter-users` marker — a walk-up returning. Root, a service account, or an
 account the host declares is refused by name, so a repo claiming that name cannot hand it a new
-password, groups or keys.
+password, groups or keys. A returning walk-up's own account is protected the same way from a tree
+that is not theirs to publish — an older one, or one signed by another key
+([0031](0031-a-seat-remembers-its-walk-ups.md)).
 
 ## Consequences
 

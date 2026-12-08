@@ -151,6 +151,19 @@
           inherit (kit.internal.published) signedSetScript;
         };
 
+        # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed
+        # tree of a returning walk-up and a tree for their name by another wildcard key are both
+        # refused before the password is compared; the record outlives the account, and removing
+        # it is what frees the name.
+        greeter-walk-up-record = import ./conformance/walk-up-record-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          greeterModule = self.nixosModules.greeter;
+          inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion;
+        };
+
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
         # target. The seat enables the DE and binds its session entry to a desktop; a greeter login
         # brings it up live, exactly as a display manager would exec it. Heavy (a full DE closure).
