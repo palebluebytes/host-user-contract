@@ -59,6 +59,8 @@ let
   # (greeter-provision). A username ⇒ the LIVE-SESSION posture: declare the account (uid 1000) and
   # autologin them into the session launcher, which — running AS the user in greetd's seat session —
   # resolves + execs the bound desktop (greeter-session / -sequence / -desktop).
+  # A third posture, LIVE GREETER (`liveGreeter = true`): no wiring at all, so greetd runs the
+  # contract's own login UI on tty1 exactly as a seat does, and the test types at it (bind-loop).
   greetdWiring =
     autologin:
     if autologin == null then
@@ -118,6 +120,8 @@ in
       greeter ? true,
       graphical ? false,
       autologin ? null,
+      # Run greetd as a seat runs it, with the contract's login UI on tty1 (see `greetdWiring`).
+      liveGreeter ? false,
       seat ? { },
       # WHAT THIS MACHINE CAN RUN. Defaults to a seat with a display, because that is what this
       # harness builds — and because it is now the thing that decides whether a greeter offers a
@@ -146,8 +150,8 @@ in
           ++ lib.optionals greeter [
             greeterModule
             greeterPreamble
-            (greetdWiring autologin)
           ]
+          ++ lib.optional (greeter && !liveGreeter) (greetdWiring autologin)
           ++ [ seat ]
           ++ lib.optional graphical graphicalBase;
         };

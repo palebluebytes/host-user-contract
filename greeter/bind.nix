@@ -1,8 +1,15 @@
-# The orchestrator greetd runs: ties the eval-free ordering together (ADR-0018) — and the
-# replaceable UI half, so a host may swap regreet or its own front end as long as it preserves that
-# ordering (ADR-0017). The home BUILD (step 5/6) is the host's `contract.homeBuilder` — by default
-# the source's own contractPackage, exactly what a follow builds (ADR-0011). The session it
-# activates is always secret-free (ADR-0003).
+# The PRIVILEGED half of a walk-up login: ties the eval-free ordering together (ADR-0018) and stops
+# short of the session. It runs as root, one instance per connection on the greeter's bind socket
+# (greeter.nix), and reads what the login UI collected — flake URL, username, password, one per line
+# — from its stdin. The UI itself runs unprivileged and never touches the store or the account
+# database; greetd opens the session afterwards, through PAM, as for any login (ADR-0017). The home
+# BUILD (step 5/6) is the host's `contract.homeBuilder` — by default the source's own
+# contractPackage, exactly what a follow builds (ADR-0011). The session it prepares is always
+# secret-free (ADR-0003).
+#
+# Its last line on stdout is the answer: `ok <desktop>` once the account is realized and its home
+# activated (the desktop is the selected mode's parameter, possibly empty). Anything else — a
+# refusal, a failed build — ends without that line, and the UI shows what came before it.
 {
   pkgs,
   lib,
@@ -20,7 +27,6 @@
   tier1NixConfig,
   authScript,
   provisionScript,
-  sessionScript,
   # The mode-selection evaluator: the contract's OWN `selectModeOver`, executed at login. The seat's
   # run set and the floor are read from the contract inside it, so nothing about what this machine
   # can run is stated here — see ./mode-select-eval.nix.
@@ -36,7 +42,6 @@ pkgs.writeShellApplication {
     pkgs.coreutils
     authScript
     provisionScript
-    sessionScript
     modeSelectScript
   ];
   text = ''
@@ -54,17 +59,21 @@ pkgs.writeShellApplication {
       *) echo "greeter: no eval posture defined for tier '$tier' (tier2 deferred)" >&2; exit 1 ;;
     esac
 
-    # 1. prompt — the replaceable UI half.
-    printf 'flake URL: ' >&2; read -r flake
-    printf 'username: ' >&2; read -r username
-    printf 'password: ' >&2; stty -echo 2>/dev/null || true; read -r password; stty echo 2>/dev/null || true; printf '\n' >&2
+    # 1. what the UI collected, one per line.
+    read -r flake
+    read -r username
+    read -r password
 
     # 2. fetch the SOURCE + its whole INPUT CLOSURE — no flake OUTPUT is evaluated, so no user Nix
     # has run yet — and the closure is warmed so the step-5/6 restricted-eval build needs no
     # eval-time network (restrict-eval would otherwise block it). The repo's nixConfig is ignored
     # even here (accept-flake-config=false), so it cannot influence the fetch/lock, and no registry is
     # consulted: the URL typed is the source, never a name a registry could redirect.
-    src=$(nix --option accept-flake-config false --option flake-registry "" \
+    # A fresh fetcher cache, as a follow fetches: with a cached clone to fall back on, an unreachable
+    # source would log a returning user in on the tree they had last time and call it current.
+    cache=$(mktemp -d)
+    trap 'rm -rf "$cache"' EXIT
+    src=$(XDG_CACHE_HOME=$cache nix --option accept-flake-config false --option flake-registry "" \
       flake archive --json --refresh "$flake" | jq -r .path)
 
     # 3. authenticate EVAL-FREE (jq + crypt + Tier-1 signature) before any user Nix.
@@ -101,9 +110,10 @@ pkgs.writeShellApplication {
     # 7. FULLY realize the account (shell-side realization.nix) and activate the (secret-free) home.
     # The MODE goes with it: a graphical session's input groups ride the mode, so the account plan
     # needs to know which session shape this login was bound in.
-    contract-greeter-provision "$username" "$src/${memberDirOf "$username"}/${identityFile}" "$activation" "$tier" "$mode"
+    # stdout is the answer channel, so the activation's own chatter goes with the diagnostics.
+    contract-greeter-provision "$username" "$src/${memberDirOf "$username"}/${identityFile}" "$activation" "$tier" "$mode" >&2
 
-    # 8. launch the session (the desktop was selected at 4c; the host-bound backend renders it).
-    exec contract-greeter-session "$username" "/home/$username" "$desktop"
+    # 8. hand back the desktop selected at 4c; greetd opens the session, the launcher renders it.
+    echo "ok $desktop"
   '';
 }

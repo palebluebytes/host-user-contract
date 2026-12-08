@@ -135,10 +135,11 @@
           inherit system;
         };
 
-        # The FULL real bind loop (issue #2): drive the actual contract-greeter-bind orchestrator
-        # end-to-end — archive → eval-free Tier-1 auth → a reference homeBuilder's real runtime
-        # `nix build` → provision → session — the one truly-runtime step the other greeter tests
-        # stop short of. Offline; the fixture home is a minimal real derivation (the bind LOOP, not
+        # The FULL real login (issue #2): a seat with greetd running the contract's login UI, typed
+        # at — a walk-up through the root bind helper (archive → eval-free Tier-1 auth → a reference
+        # homeBuilder's real runtime `nix build` → provision) and a declared account, each landing in
+        # a logind session greetd opened through PAM — the one truly-runtime path the other greeter
+        # tests stop short of. Offline; the fixture home is a minimal real derivation (the bind LOOP, not
         # a home-manager closure, which the example user flake's package builds already prove).
         greeter-bind-loop = import ./conformance/bind-loop-vm.nix {
           pkgs = nixpkgs.legacyPackages.${system};

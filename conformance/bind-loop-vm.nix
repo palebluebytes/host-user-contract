@@ -1,10 +1,18 @@
-# Runtime VM: the FULL real bind loop — the one truly-runtime step every other
-# greeter test stops short of. greeter-provision-vm/integration-vm drive `provision`/`session` directly with a
-# pre-built home; this drives the actual `contract-greeter-bind` ORCHESTRATOR end-to-end, exactly as a
-# greetd login does: flake URL + username + password on stdin →
-#   archive (real fetch of a local flake) → eval-free Tier-1 signature auth → homeBuilder (a REAL
-#   runtime `nix build`) → provision (account realization) → session launch — activating a
-#   secret-free home (the contract handles no secrets beyond the login credential).
+# Runtime VM: the FULL real login — the one truly-runtime path every other greeter test stops short
+# of. greeter-provision-vm/integration-vm drive `provision`/`session` directly with a pre-built home;
+# this boots a seat with greetd running the contract's own login UI on tty1 and TYPES at it, as a
+# person would, through both of the UI's paths:
+#
+#   - a WALK-UP (alice): flake URL + username + password → the unprivileged UI hands them over the
+#     bind socket to the root helper → archive (real fetch of a local flake) → eval-free Tier-1
+#     signature auth → mode selection → homeBuilder (a REAL runtime `nix build`) → provision
+#     (account realization, home activated) → greetd opens the session through PAM.
+#   - a DECLARED account (carol, in the seat's own config): username + password → greetd's PAM →
+#     session. Nothing is fetched or built at the prompt.
+#
+# Each session is observed as what it must be: a logind session of class `user` on seat0, owned by
+# the user, with their user manager running — not a desktop run from inside greetd's own session.
+# And the UI holds no power: it runs as `greeter`, and the helper's socket admits nobody else.
 #
 # Two things it needs that the contract leaves to the host: a `homeBuilder` binding (here a
 # reference one) and a desktop binding. The fixture user flake's home is a MINIMAL real derivation — an
@@ -15,9 +23,9 @@
 # busybox (no ELF interpreter, so it execs in the bare build sandbox a raw derivation gives), pre-seeded
 # via system.extraDependencies along with the fetched repo and the signer.
 #
-# A GREETER seat driven by hand: it takes ./seat-vm.nix's helpers-driven posture (greetd off the
-# console, autologin = null) and binds the harness's ssh-signing trust anchor (`signer`/`signerPub`),
-# rather than re-authoring the boot base, greeter preamble, and ssh-keygen dance inline.
+# It takes ./seat-vm.nix's LIVE-GREETER posture (greetd as a seat runs it) and binds the harness's
+# ssh-signing trust anchor (`signer`/`signerPub`), rather than re-authoring the boot base, greeter
+# preamble, and ssh-keygen dance inline.
 {
   pkgs,
   system,
@@ -182,13 +190,18 @@ let
         install -m600 ${signer}/key "$TMPDIR/key"
         (cd "$out" && contract-sign ${username} "$TMPDIR/key")
       '';
+  # The desktop both sessions launch: it records who it runs as and in which logind session, then
+  # stays up, so the session can be inspected while it is live.
+  markerDesktop = ''echo "$(id -un) $XDG_SESSION_ID" > "$HOME/.bind-loop-session"; exec sleep infinity'';
+  declared = "carol";
+  declaredPassword = "declared-pw";
+  socat = "${pkgs.socat}/bin/socat";
 in
 mkSeatVM {
   name = "contract-greeter-bind-loop";
 
-  # Drive the orchestrator by hand, so keep greetd from grabbing the console at boot (the
-  # helpers-driven posture, as greeter-provision-vm / integration-vm do).
-  autologin = null;
+  # greetd runs the contract's login UI on tty1, and the test types at it.
+  liveGreeter = true;
 
   seat =
     { lib, ... }:
@@ -206,9 +219,14 @@ mkSeatVM {
       contract.greeter.tier = "tier1";
       contract.trustedSigners.${username} = [ signerPub ];
       contract.homeBuilder = "${homeBuilder}";
-      contract.greeter.desktops.marker.command =
-        "${pkgs.coreutils}/bin/touch /home/${username}/.bind-loop-session";
+      contract.greeter.desktops.marker.command = markerDesktop;
       contract.greeter.defaultDesktop = "marker";
+
+      # An account the seat's own config declares: it logs in with its password alone.
+      users.users.${declared} = {
+        isNormalUser = true;
+        password = declaredPassword;
+      };
 
       # Make the runtime `nix build` a cache hit by copying the needed paths into the VM store: homeDrv's
       # OUTPUT (what the fixture flake's identical derivation resolves to, + its runtimeShell/coreutils
@@ -223,34 +241,63 @@ mkSeatVM {
     };
 
   testScript = ''
+    def session_of(user):
+        """The live session a login opened: who its desktop runs as, and the logind session it is in."""
+        machine.wait_for_file(f"/home/{user}/.bind-loop-session", timeout=600)
+        who, sid = machine.succeed(f"cat /home/{user}/.bind-loop-session").split()
+        assert who == user, f"the desktop runs as {who}, not {user}"
+        show = lambda p: machine.succeed(f"loginctl show-session {sid} -p {p} --value").strip()
+        assert show("Name") == user, show("Name")
+        assert show("Class") == "user", show("Class")
+        assert show("Seat") == "seat0", show("Seat")
+        machine.wait_for_unit(f"user@{machine.succeed(f'id -u {user}').strip()}.service")
+        return sid
+
+    def greeter_waiting():
+        machine.wait_until_succeeds("pgrep -u greeter -f bin/contract-greeter")
+
     machine.start()
-    machine.wait_for_unit("multi-user.target")
+    machine.wait_for_unit("greetd.service")
+    machine.wait_for_unit("contract-greeter-bind.socket")
 
     # The external user does not exist at build time — NixOS users are declarative.
     machine.fail("getent passwd ${username}")
 
-    # Drive the REAL orchestrator exactly as a greetd login: flake URL + username + login password on
-    # stdin. It archives the flake, authenticates eval-free against the Tier-1 signature, SELECTS a
-    # mode by reading the member's published index, builds that home via the reference homeBuilder,
-    # provisions the account, and launches the session.
-    out = machine.succeed(
-        "printf '%s\\n%s\\n%s\\n' "
-        "'path:${userRepo}' '${username}' '${password}' "
-        "| contract-greeter-bind 2>&1"
-    )
-    print(out)
+    # The UI holds no power: it runs as greetd's `greeter`, and the helper's socket — the only way to
+    # the privileged half — admits that group and root alone.
+    greeter_waiting()
+    machine.fail("pgrep -u root -f bin/contract-greeter$")
+    machine.succeed("stat -c '%U:%G %a' /run/contract-greeter/bind.sock | grep -qx 'root:greeter 660'")
+    machine.fail("runuser -u ${declared} -- ${socat} -u /dev/null UNIX-CONNECT:/run/contract-greeter/bind.sock")
 
-    # SELECTION, observed: the fixture publishes ${lib.concatStringsSep " and " fixtureModes} and a
-    # greeter seat runs both, so the rich mode must win. The homeBuilder refuses any other answer,
-    # so reaching this line at all already proves it — this asserts the greeter SAID so too, which
-    # is what an operator reads when a login goes wrong.
-    assert "binding '${username}' in mode '${selectedMode}'" in out, out
+    # 1. A WALK-UP, typed at the greeter: flake URL, username, password.
+    machine.wait_until_tty_matches("1", "login: ")
+    machine.send_chars("${username}\n")
+    machine.wait_until_tty_matches("1", "flake URL: ")
+    machine.send_chars("path:${userRepo}\n")
+    machine.wait_until_tty_matches("1", "password: ")
+    machine.send_chars("${password}\n")
+    sid = session_of("${username}")
 
-    # The full loop landed: account realized, the BUILT home activated (its marker), the session
-    # launched (its marker) — a secret-free session.
+    # The helper realized the account and activated the BUILT home before greetd opened the session.
     machine.succeed("getent passwd ${username}")
     machine.succeed("test -f /home/${username}/.bind-loop-home")
-    machine.succeed("test -f /home/${username}/.bind-loop-session")
-    print(machine.succeed("ls -la /home/${username}"))
+    # SELECTION, observed: the fixture publishes ${lib.concatStringsSep " and " fixtureModes} and a
+    # greeter seat runs both, so the rich mode must win. The homeBuilder refuses any other answer,
+    # so reaching this line at all already proves it — this asserts the helper SAID so too, which
+    # is what an operator reads in the journal when a login goes wrong.
+    machine.succeed("journalctl -u 'contract-greeter-bind@*' --no-pager | grep -q \"binding '${username}' in mode '${selectedMode}'\"")
+
+    # Ending the session gives the seat back to the greeter.
+    machine.succeed(f"loginctl terminate-session {sid}")
+    greeter_waiting()
+
+    # 2. A DECLARED account: username and password, nothing fetched.
+    machine.sleep(2)
+    machine.send_chars("${declared}\n")
+    machine.sleep(2)
+    machine.send_chars("${declaredPassword}\n")
+    session_of("${declared}")
+    machine.fail("journalctl -u 'contract-greeter-bind@*' --no-pager | grep -q ${declared}")
   '';
 }

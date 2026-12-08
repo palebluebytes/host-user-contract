@@ -30,6 +30,28 @@ the host's to change.
 
 A host **cannot weaken** the canonical half: it is the contract, not the program.
 
+## The reference greeter is split by privilege
+
+The reference program runs in three parts, and the boundary between them is the point:
+
+- **The UI** runs as greetd's unprivileged `greeter` user. It collects what the person types and
+  holds no power: it never touches the store or the account database.
+- **The bind helper** runs as root, one instance per connection on a socket only the greeter user
+  can open. It does the steps that need power — fetch, eval-free authentication, mode selection,
+  build, provision — for a walk-up, and answers with the desktop to launch.
+- **The session** is greetd's own. The UI asks greetd to authenticate the user through PAM and start
+  the session, so it is a real logind session with its own seat, runtime directory and user manager,
+  and PAM's session modules (a keyring unlock among them) run as at any login.
+
+PAM at the last step is session establishment, not the authorisation: a walk-up was already decided
+on inert data before any Nix ran, and the account it realized carries the identity's password. An
+account the seat itself declares takes the short path — username and password straight to greetd —
+because its home is already followed and there is nothing to fetch.
+
+Running the whole flow as root inside greetd's greeter session was rejected: the UI faces whoever is
+at the keyboard, and a desktop launched from inside the greeter's session gets none of a login's
+session machinery.
+
 ## What stays host-side
 
 Bindings only, never mechanism: which seats enable it, the display and theme, the trust-tier policy,

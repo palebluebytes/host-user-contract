@@ -247,10 +247,10 @@ in
       ok = !greeterUnbound.services.greetd.enable;
     }
     {
-      name = "greeter: enabling it wires greetd to the contract bind command";
+      name = "greeter: enabling it wires greetd to the contract login UI";
       ok =
         greeterBound.services.greetd.enable
-        && lib.hasInfix "contract-greeter-bind" greeterBound.services.greetd.settings.default_session.command;
+        && lib.hasSuffix "/bin/contract-greeter" greeterBound.services.greetd.settings.default_session.command;
     }
     {
       # The runtime affordance is FIXED to the safe set — not an operator choice,

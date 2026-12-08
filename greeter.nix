@@ -14,18 +14,24 @@
 # module for its own program as long as it honours ADR-0017's three conformance conditions.
 #
 # The flow ("data before code" — authenticate on inert data before running any Nix) is one
-# program per step, each in ./greeter/ so this module stays a thin schema + wiring layer:
-#   1. prompt (flake URL, username, password)              — replaceable UI    } ./greeter/bind.nix
-#   2. fetch SOURCE + input closure (nix flake archive)   — no user Nix yet    } (the orchestrator)
+# program per step, each in ./greeter/ so this module stays a thin schema + wiring layer. It is split
+# by PRIVILEGE: the login UI runs as greetd's unprivileged `greeter` user and holds no power; the
+# steps that touch the store or the account database run as root in a helper reached over a socket
+# only that user can open; and the session is greetd's own, opened through PAM:
+#   1. prompt (username; for a walk-up, also flake URL; password) — replaceable UI, ./greeter/ui.nix
+#      A DECLARED account (one this seat's config defines) skips to 8: its home is already followed.
+#   2. fetch SOURCE + input closure (nix flake archive)   — no user Nix yet    } ./greeter/bind.nix
 #   3. authenticate EVAL-FREE (jq users/<u>/identity.json: password + Tier-1 signature over the
-#      member's signed set) — ./greeter/auth.nix
-#   4. classify the tier                                   — host policy (contract.greeter.tier)
-#   4b. SELECT THE MODE: read the member's published index (data) and intersect it with what this
-#       seat runs — the same selection a declarative bind makes, over the same file
+#      member's signed set) — ./greeter/auth.nix                               } (the root helper,
+#   4. classify the tier                                   — host policy        }  one instance per
+#   4b. SELECT THE MODE: read the member's published index (data) and intersect }  connection on
+#       it with what this seat runs — the same selection a declarative bind     }  the bind socket)
+#       makes, over the same file                                               }
 #   5/6. build the home under the PINNED restricted-eval posture — `contract.homeBuilder`, by
 #        default the source's own contractPackage, as a follow builds it
 #   7. provision: FULLY realize the account + activate the home — CRUX        — ./greeter/provision.nix
-#   8. launch the session — the user's chosen DESKTOP                        — ./greeter/session.nix
+#   8. greetd authenticates through PAM and opens the session; the launcher renders the user's
+#      DESKTOP in it                                                          — ./greeter/session.nix
 #
 # Runtime grant effects are a STANDING greeter-seat baseline, not a per-login rebuild (ADR-0018):
 # this module declares the safe set's group memberships + a `greeter-users` marker group, and
@@ -141,7 +147,6 @@ let
       tier1NixConfig
       authScript
       provisionScript
-      sessionScript
       signersFile
       ;
     inherit (published) memberDirOf publishedFileName;
@@ -158,6 +163,35 @@ let
     # must agree about which system's index they are reading.
     system = pkgs.stdenv.hostPlatform.system;
   };
+  # The root helper's socket: one bind instance per connection, reachable by the greeter user alone.
+  bindSocket = "/run/contract-greeter/bind.sock";
+  # One connection's helper, as the socket hands it over: everything the bind says goes back to the
+  # UI (which shows it) AND to the journal (where an operator reads it).
+  bindServe = pkgs.writeShellApplication {
+    name = "contract-greeter-bind-serve";
+    runtimeInputs = [
+      bindScript
+      pkgs.coreutils
+    ];
+    text = ''
+      contract-greeter-bind 2>&1 | tee >(cat >&2)
+    '';
+  };
+
+  # What the UI needs to know about this seat, frozen to store JSON: the accounts its own config
+  # declares (each with the desktop its bound mode asks for, empty when none), the session launcher,
+  # and the helper's socket. A declared account logs in with its password and nothing else; the
+  # seat already follows its home.
+  seatFile = pkgs.writeText "contract-greeter-seat.json" (
+    builtins.toJSON {
+      declared = lib.mapAttrs (u: _: config.contract.users.${u}.modeParams.desktop or "") (
+        lib.filterAttrs (_: u: u.isNormalUser) config.users.users
+      );
+      session = lib.getExe sessionScript;
+      inherit bindSocket;
+    }
+  );
+  uiScript = import ./greeter/ui.nix { inherit pkgs seatFile; };
 in
 {
   # The builder moved to `contract.homeBuilder`, shared with following: a walk-up login and a
@@ -279,12 +313,37 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # greetd runs the bind orchestrator as the seat's login program. The default_session command
-    # is mkDefault so a host can substitute regreet/its own UI (the replaceable half) while the
-    # binding scripts below stay canonical.
+    # greetd runs the login UI as its own unprivileged `greeter` user, and opens every session
+    # itself, through PAM. The default_session command is mkDefault so a host can substitute its own
+    # UI (the replaceable half), which must keep the split: ask the helper, then ask greetd.
     services.greetd = {
       enable = true;
-      settings.default_session.command = lib.mkDefault "${bindScript}/bin/contract-greeter-bind";
+      useTextGreeter = true;
+      settings.default_session.command = lib.mkDefault (lib.getExe uiScript);
+    };
+
+    # The privileged half of a walk-up login: root, one instance per connection, on a socket only
+    # the greeter user can reach. The password crosses it, so it is never wider than that.
+    systemd.sockets.contract-greeter-bind = {
+      description = "The contract greeter's bind helper";
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ bindSocket ];
+      socketConfig = {
+        Accept = true;
+        SocketUser = "root";
+        SocketGroup = config.users.users.${config.services.greetd.settings.default_session.user}.group;
+        SocketMode = "0660";
+        DirectoryMode = "0755";
+      };
+    };
+    systemd.services."contract-greeter-bind@" = {
+      description = "Bind a walk-up account for the contract greeter";
+      serviceConfig = {
+        ExecStart = lib.getExe bindServe;
+        StandardInput = "socket";
+        StandardOutput = "socket";
+        StandardError = "journal";
+      };
     };
 
     # The greeter-seat baseline: the groups this seat's session shapes need + a `greeter-users`
@@ -296,6 +355,7 @@ in
     # The bind/auth/provision/session scripts are on PATH so the helpers (and a host's own greeter
     # UI) can call them; provision is the privileged crux greetd invokes pre-session.
     environment.systemPackages = [
+      uiScript
       bindScript
       authScript
       provisionScript
