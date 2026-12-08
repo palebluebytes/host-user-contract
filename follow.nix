@@ -86,7 +86,7 @@ let
         name = "contract-sign";
         runtimeInputs = runtimeInputs ++ [
           pkgs.nix
-          pkgs.jq
+          (published.mkIndexReader pkgs)
         ];
         text = ''
           check=1
@@ -102,7 +102,9 @@ let
             exit 1
           }
           if [ "$check" = 1 ]; then
-            homes=$(jq -r '.systems // {} | to_entries[] | .key as $s | .value.homes[] | "\($s) \(.)"' "$index")
+            # The homes, listed by the index's owner, so this check reads the index the way a
+            # follower will.
+            homes=$(contract-index-homes "$index")
             if [ -n "$homes" ]; then
               conf=$(posture_config tier1 "$PWD") || {
                 echo "contract-sign: a follower would refuse this source before building it" >&2
@@ -139,9 +141,10 @@ let
       };
       # contract-verify <src> <user> <allowed-signers-file>: does the source `src` carry, for `user`,
       # a signature over their serial and the signed set by a key the HOST pinned for that
-      # principal? Exit status is the answer. On success it prints `<serial> <digest>`: the serial
-      # the signature covered, and the sha256 of exactly what was signed — so a caller acts on the
-      # bytes that were verified rather than listing the tree a second time.
+      # principal? Exit status is the answer. On success it prints `<serial> <digest> <key>`: the
+      # serial the signature covered, the sha256 of exactly what was signed — so a caller acts on
+      # the bytes that were verified rather than listing the tree a second time — and the
+      # fingerprint of the key that signed it, which a greeter seat pins a walk-up to (ADR-0031).
       verify = pkgs.writeShellApplication {
         name = "contract-verify";
         inherit runtimeInputs;
@@ -157,9 +160,11 @@ let
           serial=$(cat "${serialOf "$user"}")
           case "$serial" in "" | *[!0-9]*) exit 1 ;; esac
           signed=$(payload "$serial")
-          ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
-            -s "${signatureOf "$user"}" <<<"$signed" >/dev/null
-          printf '%s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)"
+          # ssh-keygen says which key it accepted: `Good "contract" signature for <user> with <type>
+          # key <fingerprint>`.
+          good=$(ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
+            -s "${signatureOf "$user"}" <<<"$signed")
+          printf '%s %s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)" "''${good##* }"
         '';
       };
     };
@@ -360,6 +365,7 @@ let
           pkgs.findutils
           pkgs.util-linux
           tools.verify
+          (published.mkIndexReader pkgs)
           home.fetch
           home.build
           home.activate
@@ -387,7 +393,7 @@ let
           #    mis-signed tree is never built: pushing is not publishing.
           verified=$(contract-verify "$src" "$user" ${signersFile}) ||
             keep "$rev carries no signature by a pinned key for $user"
-          read -r serial signed <<<"$verified"
+          read -r serial signed _ <<<"$verified"
 
           # REPLAY: a signature never expires, so an OLDER signed tree — one a source was rolled back
           # to, or a mirror kept — verifies as well as the newest. Its serial gives it away: a follow
@@ -405,10 +411,11 @@ let
             exit 0
           fi
 
-          # 3. The pin chose the mode; the followed tree must still publish a home for it.
-          jq -e --arg s "$system" --arg m "$mode" '.systems[$s].homes | index($m)' \
-              "$src/${publishedIndexOf username}" >/dev/null ||
-            keep "$rev publishes no $mode home for $system"
+          # 3. The pin chose the mode; the followed tree must still publish a home for it. Asked of
+          #    the index through its owner (./published.nix), so the version gate the host puts on
+          #    its pinned index at eval time holds here too: a tree on another line is not built.
+          why=$(contract-index-publishes "$src/${publishedIndexOf username}" "$system" "$mode" 2>&1) ||
+            keep "$rev $why"
 
           # 4. BUILD under the pinned posture (the greeter's step 5/6).
           pkg=$(contract-build-home "$src" "$user" "$mode" tier1) || keep "the build of $rev failed"

@@ -212,6 +212,7 @@ let
         tier1EvalConfig
         renderNixConfig
         mkSourceTools
+        published
         ;
     })
     # The SHAPE of a refusal, proven at the constructor — the one place it can be, since `tryEval`
@@ -274,6 +275,15 @@ let
         bindContractUsers
         published
         system
+        ;
+    })
+    # A followed tree's index, read at runtime through its owner and gated on its version.
+    (import ./published-index.nix {
+      inherit
+        lib
+        pkgs
+        published
+        contractVersion
         ;
     })
     (import ./requested-desktops.nix {

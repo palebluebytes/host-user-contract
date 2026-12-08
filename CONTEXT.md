@@ -201,6 +201,15 @@ provisioned by the user's own home module.
   caller's answer**, not the binding's: a seat never hardcodes one.
 - **walk-up** — a person at a greeter seat whose account the seat does not declare: they type their
   source's URL, and the seat learns who they are from it. _Avoid_: "guest", "stranger account".
+- **walk-up record** — what a seat remembers about a walk-up name
+  (`/var/lib/contract-greeter/walk-ups/<user>`): the newest **publish serial** it accepted for the
+  name and, when a wildcard key (`contract.greeter.trustedSigners`) published it, that key's
+  fingerprint, pinned on first use. A returning walk-up whose tree is older, or signed by another
+  key, is refused before its password is compared. Root-owned seat state that outlives the account:
+  only the seat's operator frees a name, by removing its record
+  ([0031](docs/adr/0031-a-seat-remembers-its-walk-ups.md)). Not the follow's own state, which
+  tracks a **bound** account's home, and not the host's **pin**; a name the host pins keys for
+  (`contract.trustedSigners.<user>`) is governed by those keys, and its record holds a serial only.
 - **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
   connection on a socket only the unprivileged login UI can reach. It fetches, authenticates,
   selects, builds and provisions a walk-up; the UI asks greetd for the session.
@@ -231,7 +240,8 @@ provisioned by the user's own home module.
   member's signed set, so each re-signs on every publish. A tree changed after signing is unsigned.
 - **publish serial** — the integer `users/<user>/contract.serial`, signed with the tree, that only
   grows from one publish to the next. A follow refuses a tree whose serial is older than the one the
-  account runs, so an old signed tree put back at the source does not verify its way back in.
+  account runs, so an old signed tree put back at the source does not verify its way back in; a
+  greeter seat refuses one older than its **walk-up record** for that name.
 - **publish** — the user's act of writing their published index and signing the tree with a new
   serial, then pushing. Pushing a commit is not publishing: only a signed tree is followed.
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
@@ -374,6 +384,12 @@ present.
   experience that travels with the user as a published mode parameter, and the only thing the
   contract carries. **Session type** (`wayland`/`x11`) is not a contract concern at all: the seat's
   launch command owns it.
+- **walk-up record** vs **pin** vs the follow's state — three things that each remember something
+  about a user, held by different parties: the **pin** is the host's lock naming a source revision
+  for a bound account; the follow's state is the serial and home a **bound** account runs; the
+  **walk-up record** is a seat's memory of a **walk-up** name — serial and first-use key. A host
+  pinning signers for a name (`contract.trustedSigners.<user>`) is a fourth: a trust binding, not a
+  record. Never call a walk-up record "a pin".
 - **user secret** is ambiguous on its own — say *public identity*, *hashedPassword*, or *feature
   secret* (and note the contract handles only the first two).
 - **program scope vs system effects** — do not conflate "the host decides feature grants" with "the

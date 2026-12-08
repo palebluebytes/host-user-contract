@@ -14,6 +14,8 @@
   renderNixConfig,
   # The producer's `contract-sign`, so the Tier-1 fixture is signed exactly as `publish` signs.
   mkSourceTools,
+  # The published index's owner (../published.nix), which renders the Tier-1 fixture's index.
+  published,
 }:
 let
   inherit (toolkit) eval;
@@ -48,6 +50,11 @@ let
     lib.findFirst (p: lib.hasInfix "contract-greeter-auth" (p.name or ""))
       (throw "conformance: contract-greeter-auth not found in the greeter's systemPackages")
       greeterBound.environment.systemPackages;
+  # The seat's walk-up record keeper (ADR-0031), which the bind runs once a login has provisioned.
+  walkUpScript =
+    lib.findFirst (p: lib.hasInfix "contract-greeter-walk-up" (p.name or ""))
+      (throw "conformance: contract-greeter-walk-up not found in the greeter's systemPackages")
+      greeterBound.environment.systemPackages;
   # The reference fleet's PORTABLE user — her real directory, her real username and the cleartext
   # behind her real `hashedPassword` — borrowed by role through the toolkit's reference seam
   # (../conformance/toolkit.nix), so this proof names no path and no person.
@@ -57,11 +64,15 @@ let
   # The username the AUTH SCRIPT matches on is the one inside `identity.json`, not the directory
   # name — so this reads the identity, and ./members.nix is what keeps the two spellings honest.
   portableName = portable.identity.username;
+  # The Tier-1 fixture's index, rendered by its owner: on this contract's line and publishing no
+  # home, so `contract-sign`'s check has nothing to evaluate in the stand-in flake.
+  emptyIndex = pkgs.writeText "published.json" (builtins.toJSON (published.renderPublished { }));
   authFlowTest =
     pkgs.runCommand "contract-greeter-auth-flow"
       {
         nativeBuildInputs = [
           authScript
+          walkUpScript
           pkgs.openssh
           (mkSourceTools pkgs).sign
         ];
@@ -73,20 +84,23 @@ let
         mkdir -p src/users/${portableName}
         cp ${portableSrc}/identity.json src/users/${portableName}/identity.json
         src=$PWD/src
+        # The seat's walk-up records (ADR-0031): empty, so every login below is a first login.
+        records=$PWD/records
+        mkdir records
 
         echo "# right password ⇒ accepts"
         printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth "$src" ${portableName} tier2 /dev/null
+          | contract-greeter-auth "$src" ${portableName} tier2 /dev/null "$records"
 
         echo "# wrong password ⇒ rejects"
         if printf '%s\n' 'wrong-password' \
-          | contract-greeter-auth "$src" ${portableName} tier2 /dev/null 2>/dev/null; then
+          | contract-greeter-auth "$src" ${portableName} tier2 /dev/null "$records" 2>/dev/null; then
           echo "FAIL: a wrong password was accepted" >&2; exit 1
         fi
 
         echo "# username mismatch ⇒ rejects (no impersonation)"
         if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth "$src" someone-else tier2 /dev/null 2>/dev/null; then
+          | contract-greeter-auth "$src" someone-else tier2 /dev/null "$records" 2>/dev/null; then
           echo "FAIL: a mismatched username was accepted" >&2; exit 1
         fi
 
@@ -115,11 +129,11 @@ let
         # cannot follow the reference fleet rotating its own. It is the same secret today and
         # says so in prose; tying it to the atom would break this fixture the day that changed.
         printf '%s\n' 'correct-horse-battery-staple' \
-          | contract-greeter-auth sha512-src sixto tier2 /dev/null
+          | contract-greeter-auth sha512-src sixto tier2 /dev/null "$records"
 
         echo "# sha512crypt: wrong password ⇒ rejects"
         if printf '%s\n' 'wrong-password' \
-          | contract-greeter-auth sha512-src sixto tier2 /dev/null 2>/dev/null; then
+          | contract-greeter-auth sha512-src sixto tier2 /dev/null "$records" 2>/dev/null; then
           echo "FAIL: a wrong password was accepted against the sha512crypt fixture" >&2; exit 1
         fi
 
@@ -131,7 +145,7 @@ let
         ssh-keygen -q -t ed25519 -N "" -C attacker -f attacker
         mkdir -p signed/users/${portableName}
         cp src/users/${portableName}/identity.json signed/users/${portableName}/identity.json
-        echo '{}' > signed/users/${portableName}/published.json
+        cp ${emptyIndex} signed/users/${portableName}/published.json
         echo '{ outputs = _: { }; }' > signed/flake.nix
         echo '{}' > signed/flake.lock
         (cd signed && contract-sign ${portableName} ../trusted)
@@ -142,35 +156,115 @@ let
 
         echo "# tier1: a host-trusted signature over the member's signed set ⇒ accepts"
         printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 trusted-signers
+          | contract-greeter-auth signed ${portableName} tier1 trusted-signers "$records"
 
         echo "# tier1: the key pinned for THIS principal ⇒ accepts"
         printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 principal-signers
+          | contract-greeter-auth signed ${portableName} tier1 principal-signers "$records"
 
         echo "# tier1: the same key pinned only for ANOTHER principal ⇒ rejects"
         if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 other-principal-signers 2>/dev/null; then
+          | contract-greeter-auth signed ${portableName} tier1 other-principal-signers "$records" 2>/dev/null; then
           echo "FAIL: a key pinned for somebody else published this member" >&2; exit 1
         fi
 
         echo "# tier1: a signature by an UNTRUSTED key ⇒ rejects"
         if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 attacker-signers 2>/dev/null; then
+          | contract-greeter-auth signed ${portableName} tier1 attacker-signers "$records" 2>/dev/null; then
           echo "FAIL: a signature by an untrusted key was accepted" >&2; exit 1
         fi
 
         echo "# tier1: no signature at all ⇒ rejects"
         if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth "$src" ${portableName} tier1 trusted-signers 2>/dev/null; then
+          | contract-greeter-auth "$src" ${portableName} tier1 trusted-signers "$records" 2>/dev/null; then
           echo "FAIL: an unsigned repo was accepted at tier1" >&2; exit 1
         fi
 
         echo "# tier1: a change to the member after signing ⇒ rejects (pushing is not publishing)"
         echo unsigned > signed/users/${portableName}/later
         if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 trusted-signers 2>/dev/null; then
+          | contract-greeter-auth signed ${portableName} tier1 trusted-signers "$records" 2>/dev/null; then
           echo "FAIL: a member changed after signing was accepted at tier1" >&2; exit 1
+        fi
+
+        # --- A seat remembers its walk-ups (ADR-0031) ---
+        # Two trees for the same member, OLD then NEW: the new one is the same member republished,
+        # so its serial is the larger. Both verify: a signature never expires.
+        ssh-keygen -q -t ed25519 -N "" -C pinned -f pinned
+        rm signed/users/${portableName}/later
+        cp -r signed old
+        cp -r signed new
+        (cd new && echo republished > users/${portableName}/note && contract-sign ${portableName} ../trusted)
+        # The same member, signed by ANOTHER wildcard key: a key the seat trusts for any name, but
+        # not the one that first published this name here.
+        cp -r signed other
+        (cd other && contract-sign ${portableName} ../attacker)
+        # Old then new by the key the host pins for this name.
+        cp -r signed bypin-old
+        (cd bypin-old && contract-sign ${portableName} ../pinned)
+        cp -r bypin-old bypin
+        (cd bypin && echo republished > users/${portableName}/note && contract-sign ${portableName} ../pinned)
+        oldSerial=$(cat old/users/${portableName}/contract.serial)
+        newSerial=$(cat new/users/${portableName}/contract.serial)
+        [ "$newSerial" -gt "$oldSerial" ] || { echo "FAIL: fixture: the new tree is not newer" >&2; exit 1; }
+        # Two wildcard keys on one seat; and a seat that ALSO pins this name to its own key.
+        { printf '* %s\n' "$(cat trusted.pub)"; printf '* %s\n' "$(cat attacker.pub)"; } > wildcards
+        { cat wildcards; printf '${portableName} %s\n' "$(cat pinned.pub)"; } > pinning
+        trustedKey=$(ssh-keygen -lf trusted.pub | cut -d' ' -f2)
+
+        # auth answers on stdout with what the seat must remember: the serial and the signing key.
+        login() { # <tree> <signers> <records> [password]
+          printf '%s\n' "''${4:-${referenceSecret}}" | contract-greeter-auth "$1" ${portableName} tier1 "$2" "$3" 2>err
+        }
+        refused() { # <reason> <tree> <signers> <records> [password]
+          reason=$1; shift
+          if login "$@" >/dev/null; then echo "FAIL: accepted, expected a refusal for: $reason" >&2; exit 1; fi
+          grep -q "$reason" err || { echo "FAIL: refused, but not for: $reason" >&2; cat err >&2; exit 1; }
+          if grep -q 'password mismatch' err; then echo "FAIL: the password was compared" >&2; exit 1; fi
+        }
+
+        echo "# walk-up record: a first login is accepted, and says what to record"
+        seat=$PWD/seat; mkdir seat
+        ans=$(login new wildcards "$seat")
+        [ "$ans" = "$newSerial $trustedKey" ] || { echo "FAIL: auth answered '$ans'" >&2; exit 1; }
+        # auth itself remembers nothing: a first login that later fails to provision leaves no record.
+        [ -z "$(ls -A seat)" ] || { echo "FAIL: auth wrote seat state" >&2; exit 1; }
+        contract-greeter-walk-up record "$seat" ${portableName} $ans
+
+        echo "# walk-up record: the same tree again is accepted"
+        login new wildcards "$seat" >/dev/null
+
+        echo "# walk-up record: an OLDER signed tree is refused before the password is compared"
+        refused "publish $oldSerial is older than publish $newSerial this seat has seen" old wildcards "$seat" wrong-password
+        refused "publish $oldSerial is older than publish $newSerial" old wildcards "$seat"
+
+        echo "# walk-up record: another wildcard key signing for this name is refused the same way"
+        refused "signed by a different key than this account was first published with" other wildcards "$seat" wrong-password
+
+        echo "# walk-up record: removing the record lets the next login pin afresh"
+        rm "$seat/${portableName}"
+        ans=$(login other wildcards "$seat")
+        contract-greeter-walk-up record "$seat" ${portableName} $ans
+        refused "signed by a different key" new wildcards "$seat"
+
+        echo "# a name the host pins: its pin governs, the seat records no key, the serial still holds"
+        pinnedSeat=$PWD/pinned-seat; mkdir pinned-seat
+        ans=$(login bypin pinning "$pinnedSeat")
+        [ "$ans" = "$(cat bypin/users/${portableName}/contract.serial) -" ] || { echo "FAIL: auth answered '$ans'" >&2; exit 1; }
+        contract-greeter-walk-up record "$pinnedSeat" ${portableName} $ans
+        # A wildcard key cannot publish a pinned name, record or none.
+        if login new pinning "$(mktemp -d)" >/dev/null; then
+          echo "FAIL: a wildcard key published a name the host pins" >&2; exit 1
+        fi
+        refused "is older than publish" bypin-old pinning "$pinnedSeat"
+        # The pin may move without the seat's operator: a newer tree by a newly pinned key is accepted.
+        { cat wildcards; printf '${portableName} %s\n' "$(cat trusted.pub)"; } > repinned
+        (cd new && contract-sign ${portableName} ../trusted)
+        login new repinned "$pinnedSeat" >/dev/null
+
+        echo "# a record names its walk-up: a name that is not one is refused before any path is built"
+        if contract-greeter-walk-up record "$seat" ../escape 1 - 2>/dev/null; then
+          echo "FAIL: a record was written for '../escape'" >&2; exit 1
         fi
 
         echo "eval-free auth flow OK" ; touch $out

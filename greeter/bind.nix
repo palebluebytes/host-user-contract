@@ -25,10 +25,16 @@
   signersFile,
   authScript,
   provisionScript,
+  # The seat's walk-up records (ADR-0031): where they live, and the tool that keeps them.
+  walkUpRecords,
+  walkUp,
   # The mode-selection evaluator: the contract's OWN `selectModeOver`, executed at login. The seat's
   # run set and the floor are read from the contract inside it, so nothing about what this machine
   # can run is stated here — see ./mode-select-eval.nix.
   modeSelectScript,
+  # The published index's runtime reader (./published.nix `mkIndexReader`): the mode's parameters
+  # come off the index through its owner, defaults and version gate included, never a jq path.
+  indexReader,
   # The seat's own system, so the user's published index is read under the right key.
   system,
 }:
@@ -37,21 +43,39 @@ pkgs.writeShellApplication {
   runtimeInputs = [
     pkgs.jq
     pkgs.coreutils
+    pkgs.util-linux
     homeTools.fetch
     homeTools.build
     authScript
     provisionScript
     modeSelectScript
+    indexReader
+    walkUp
   ];
   text = ''
     tier=${lib.escapeShellArg tier}
     signers=${signersFile}
+    records=${lib.escapeShellArg walkUpRecords}
     system=${lib.escapeShellArg system}
 
     # 1. what the UI collected, one per line.
     read -r flake
     read -r username
     read -r password
+
+    # The name a stranger typed names a walk-up record, a lock and an account: a plain name or none.
+    case "$username" in
+      "" | .* | -* | *[!A-Za-z0-9._-]*)
+        echo "greeter: '$username' is not a name this seat can give an account" >&2
+        exit 1
+        ;;
+    esac
+    # One login per walk-up name at a time, from the record check to the record write — two
+    # strangers racing for a new name with different keys must not both pass a check that only one
+    # of them should (ADR-0031).
+    install -d -m 700 "$records" /run/contract-greeter/locks
+    exec 9>"/run/contract-greeter/locks/$username"
+    flock 9
 
     # 2. fetch the SOURCE as data — no flake output is evaluated, so no user Nix has run yet — exactly
     # as a follow fetches it: no registry, the repo's nixConfig ignored, and a fresh fetcher cache, so
@@ -78,8 +102,11 @@ pkgs.writeShellApplication {
     netrc-file = /dev/null" \
       contract-fetch-source "$flake" 1 | jq -r .path)
 
-    # 3. authenticate EVAL-FREE (jq + crypt + Tier-1 signature) before any user Nix.
-    printf '%s\n' "$password" | contract-greeter-auth "$src" "$username" "$tier" "$signers"
+    # 3. authenticate EVAL-FREE (jq + crypt + Tier-1 signature) before any user Nix — held to the
+    # seat's walk-up record, so a returning walk-up's older tree, or one signed by a key other than
+    # the one that first published the name here, is refused before its password is compared. What
+    # comes back is what to record once the login has provisioned: `<serial> <key>`.
+    accepted=$(printf '%s\n' "$password" | contract-greeter-auth "$src" "$username" "$tier" "$signers" "$records")
 
     # 4b. SELECT THE MODE — the same selection a declarative bind makes, because it is literally the
     # same code: `contract-select-mode` evaluates the contract's own bind checks and `selectModeOver`
@@ -95,11 +122,13 @@ pkgs.writeShellApplication {
     mode=$(contract-select-mode "$username" "$index")
     echo "greeter: binding '$username' in mode '$mode'" >&2
 
-    # 4c. the selected mode's own PARAMETERS, off the same index. `desktop` is the one parameter a
-    # seat consumes today (ADR-0021); a mode declaring none yields nothing and the launcher falls
-    # back to the seat's default.
-    desktop=$(jq -r --arg s "$system" --arg m "$mode" \
-      '.systems[$s].modeParams[$m].desktop // ""' "$index")
+    # 4c. the selected mode's own PARAMETERS, off the same index and through its owner — the
+    # projection a declarative bind makes, so a parameter the index does not carry takes the mode
+    # registry's default here exactly as it does there. `desktop` is the one parameter a seat
+    # consumes today (ADR-0021); a mode that declares no such parameter yields none, and the
+    # launcher falls back to the seat's default.
+    params=$(contract-index-mode-params "$index" "$system" "$mode")
+    desktop=$(jq -r '.desktop // empty' <<<"$params")
 
     # 5/6. build the home exactly as a follow builds it — the host's `contract.homeBuilder` under
     # the restricted-eval posture, the input closure fetched first, the lock's own schemes allowed,
@@ -113,6 +142,12 @@ pkgs.writeShellApplication {
     # needs to know which session shape this login was bound in.
     # stdout is the answer channel, so the activation's own chatter goes with the diagnostics.
     contract-greeter-provision "$username" "$src/${identityOf "$username"}" "$activation" "$tier" "$mode" >&2
+
+    # 7b. REMEMBER the walk-up (ADR-0031): the serial it is now provisioned from, and — for a name
+    # no host pin governs — the key that first published it. Only now, so a login that failed
+    # anywhere above leaves the record as it was.
+    read -r serial key <<<"$accepted"
+    contract-greeter-walk-up record "$records" "$username" "$serial" "$key"
 
     # 8. hand back the desktop selected at 4c; greetd opens the session, the launcher renders it.
     echo "ok $desktop"

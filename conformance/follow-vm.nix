@@ -15,6 +15,8 @@
 #   - the user's own manager asks for a follow at login;
 #   - an OLDER signed tree put back at the source is refused by its serial, and the home stands;
 #   - a signed tree that stops publishing the bound mode is a failed follow, and the home stands;
+#   - a signed tree whose index is on another compatibility line is a failed follow naming both
+#     versions, and the home stands;
 #   - a source that has vanished since is a failed follow, never "already following" off the cached
 #     clone Nix keeps of a git remote — and the home stands.
 #
@@ -29,6 +31,8 @@
   mkHomeTools,
   # The live contract version, for the home's manifest (read through `readManifest`).
   contractVersion,
+  # The published index's owner (./published.nix): a republished index is rendered through it.
+  published,
 }:
 let
   inherit
@@ -70,6 +74,23 @@ let
     "x86_64-linux"
     "aarch64-linux"
   ];
+  # The member's index as the producer would render it, with this system publishing `here` — so a
+  # republish changes what is published without spelling a field of the index.
+  indexPublishing =
+    here:
+    builtins.toJSON (
+      published.renderPublished (
+        lib.genAttrs publishedSystems (s: {
+          modes = [ "cli" ];
+          contractPackages = lib.genAttrs (if s == system then here else [ "cli" ]) (_: null);
+        })
+      )
+    );
+  noHomeHere = pkgs.writeText "published-no-home.json" (indexPublishing [ ]);
+  # A DELIBERATELY foreign index: the rendered one, stamped with a version off every line.
+  foreignIndex = pkgs.writeText "published-foreign.json" (
+    builtins.toJSON (builtins.fromJSON (indexPublishing [ "cli" ]) // { version = "999.0.0"; })
+  );
   # `ifd`: the same source, but the home needs import-from-derivation — what a publish must refuse.
   flakeWith =
     {
@@ -244,12 +265,20 @@ mkSeatVM {
     assert machine.succeed(activations).strip() == "3"
 
     # A signed tree that no longer publishes the bound mode here: a failed follow, the home stands.
-    machine.succeed(
-        "cd ${served}/users/testuser && "
-        + "${pkgs.jq}/bin/jq '.systems[\"${system}\"].homes = []' published.json > p && mv p published.json"
-    )
+    machine.succeed("cp ${noHomeHere} ${served}/users/testuser/published.json")
     ${followSeat.signServed}
     follow_fails("publishes no cli home")
+    assert machine.succeed(activations).strip() == "3"
+
+    # A signed tree whose index is on ANOTHER compatibility line: it lists the bound mode, but its
+    # fields are in a shape this host does not read — the same gate the host puts on its pinned
+    # index at eval time. A failed follow naming both versions, and the home stands. Signed
+    # `--unchecked`, as a producer on that other line would sign it: this contract's `contract-sign`
+    # refuses to list the homes of an index it does not speak, so it cannot check them.
+    machine.succeed("cp ${foreignIndex} ${served}/users/testuser/published.json")
+    machine.succeed("cd ${served} && ${(mkSourceTools pkgs).sign}/bin/contract-sign --unchecked testuser /root/publish-key && ${push}")
+    follow_fails("999.0.0")
+    machine.succeed(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -F '999.0.0' | grep -qF '${contractVersion}'")
     assert machine.succeed(activations).strip() == "3"
     provenance = machine.succeed("cat /var/lib/contract-follow/testuser/provenance")
 

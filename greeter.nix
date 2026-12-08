@@ -21,8 +21,9 @@
 #   1. prompt (username; for a walk-up, also flake URL; password) — replaceable UI, ./greeter/ui.nix
 #      A DECLARED account (one this seat's config defines) skips to 8: its home is already followed.
 #   2. fetch the SOURCE as data, as a follow does        — no user Nix yet    } ./greeter/bind.nix
-#   3. authenticate EVAL-FREE (jq users/<u>/identity.json: password + Tier-1 signature over the
-#      member's signed set) — ./greeter/auth.nix                               } (the root helper,
+#   3. authenticate EVAL-FREE (jq users/<u>/identity.json: Tier-1 signature over the member's
+#      signed set, held to the seat's walk-up record (ADR-0031), then the      } (the root helper,
+#      password) — ./greeter/auth.nix, ./greeter/walk-up.nix                    }
 #   4. classify the tier                                   — host policy        }  one instance per
 #   4b. SELECT THE MODE: read the member's published index (data) and intersect }  connection on
 #       it with what this seat runs — the same selection a declarative bind     }  the bind socket)
@@ -77,10 +78,16 @@ let
 
   # The shipped programs, one per file (the canonical mechanism + the replaceable UI). Each is
   # a writeShellApplication closed over only what it needs; bind orchestrates the rest.
+  # A SEAT REMEMBERS ITS WALK-UPS (ADR-0031): per walk-up name, the newest serial this seat accepted
+  # and the key that first published it. Root-owned seat state, outside every home, so it outlives
+  # the account it describes: freeing a name is the operator's deliberate act.
+  walkUpRecords = "/var/lib/contract-greeter/walk-ups";
+  walkUpScript = import ./greeter/walk-up.nix { inherit pkgs; };
   authScript = import ./greeter/auth.nix {
     inherit pkgs identityFields;
     inherit (published) identityOf;
     inherit ((follow.mkSourceTools pkgs)) verify;
+    walkUp = walkUpScript;
   };
 
   # WHO MAY PUBLISH what this seat lets in (ADR-0019), as an allowed-signers file. Two sources, one
@@ -145,11 +152,14 @@ let
       authScript
       provisionScript
       signersFile
+      walkUpRecords
       ;
     inherit homeTools;
+    walkUp = walkUpScript;
     inherit (published) identityOf publishedIndexOf;
     inherit (cfg) tier;
     modeSelectScript = modeSelectEval;
+    indexReader = published.mkIndexReader pkgs;
     # The seat's own system, so the mode selection reads this user's published index under the
     # right key. Read off the host's `pkgs`, exactly as a declarative bind reads it — the two paths
     # must agree about which system's index they are reading.
@@ -240,7 +250,11 @@ in
         Tier-1 allowed signers for ANY principal: SSH public keys whose signature over a member's
         signed set (their `users/<u>/` directory plus the root `flake.nix` and `flake.lock`) marks
         that member published and semi-trusted, whatever their name — the walk-up case. Keys pinned
-        for one principal belong in `contract.trustedSigners.<user>`, which this seat also honours.
+        for one principal belong in `contract.trustedSigners.<user>`, which this seat also honours —
+        and which govern that name alone: a key listed here does not reach a name the host pins.
+        For any other name, the seat remembers which of these keys first published it and refuses
+        the others for it, until the seat's operator removes the name's walk-up record under
+        `/var/lib/contract-greeter/walk-ups/` (ADR-0031).
         This is the host's trust BINDING and the SOLE Tier-1 authority — with neither set, no repo
         is Tier-1 on this seat, and a repo cannot vouch for its own tier. Distinct from the user's
         `identity.json.trustedKeys`, which are SSH LOGIN keys.
@@ -341,6 +355,9 @@ in
         StandardInput = "socket";
         StandardOutput = "socket";
         StandardError = "journal";
+        # The walk-up records' home (ADR-0031), root's alone; systemd never removes it.
+        StateDirectory = "contract-greeter";
+        StateDirectoryMode = "0700";
       };
     };
 
@@ -356,6 +373,7 @@ in
       uiScript
       bindScript
       authScript
+      walkUpScript
       provisionScript
       sessionScript
       accountPlanEval

@@ -1553,12 +1553,9 @@ let
           })
           // {
             # The selected mode's PARAMETERS, projected onto the registry's own parameter set so a
-            # parameter the index does not carry takes the registry's default (ADR-0030).
-            modeParams =
-              let
-                defaults = lib.mapAttrs (_: o: o.default) (modeRegistry.${mode}.options or { });
-              in
-              defaults // lib.intersectAttrs defaults (entry.modeParams.${mode} or { });
+            # parameter the index does not carry takes the registry's default (ADR-0030). Read
+            # through the index's owner, which the greeter's login reads them through too.
+            modeParams = published.modeParamsIn index system mode;
           }
         );
       }
