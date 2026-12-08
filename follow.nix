@@ -136,9 +136,13 @@ let
           say() { echo "contract-follow[$user]: $*" >&2; }
 
           # 1. FETCH the source as data. Unreachable is not an error: the account keeps the home it
-          #    has, and the next boot, login or `contract-follow` tries again.
+          #    has, and the next boot, login or `contract-follow` tries again. The URL is the bind's
+          #    own, so no registry is consulted: an indirection would let a registry entry decide
+          #    what this account's home is, and fetching the global one needs a network a direct
+          #    source may not.
           if ! meta=$(nix --extra-experimental-features 'nix-command flakes' \
-              --option accept-flake-config false flake prefetch --json --refresh "$url"); then
+              --option accept-flake-config false --option flake-registry "" \
+              flake prefetch --json --refresh "$url"); then
             say "cannot reach $url — keeping the current home"
             exit 0
           fi
@@ -175,7 +179,8 @@ let
           # 4. BUILD under the pinned posture, with the input closure fetched first so the
           #    restricted evaluation needs no network (the greeter's step 2 → 5/6).
           nix --extra-experimental-features 'nix-command flakes' \
-            --option accept-flake-config false flake archive "$src" >/dev/null
+            --option accept-flake-config false --option flake-registry "" \
+            flake archive "$src" >/dev/null
           #    Restricted evaluation refuses every URI, even a locked input already in the store, and
           #    `allowed-uris` matches a prefix only up to a `/` or a whole scheme — never a repo
           #    URL followed by `?ref=…`. So allow the SCHEMES the source's own lock uses, and no
