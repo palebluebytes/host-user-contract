@@ -61,6 +61,7 @@ let
         "htop"
       ];
     };
+  hostPolicy = json "policy.json" { vim = "/nix/store/host-vim"; };
   plannerProof =
     pkgs.runCommand "contract-follow-planner"
       {
@@ -89,15 +90,11 @@ let
           { echo "$got" >&2; exit 1; }
 
         echo "# program scope over a built home's manifest: the host's packages for both"
-        got=$(${planner} scope ${
-          json "policy.json" { vim = "/nix/store/host-vim"; }
-        } ${manifestOn contractVersion})
+        got=$(${planner} scope ${hostPolicy} ${manifestOn contractVersion})
         [ "$got" = '["/nix/store/host-vim"]' ] || { echo "$got" >&2; exit 1; }
 
         echo "# a manifest on another compatibility line: refused, not read"
-        if ${planner} scope ${
-          json "policy.json" { vim = "/nix/store/host-vim"; }
-        } ${manifestOn "999.0.0"} 2>err; then
+        if ${planner} scope ${hostPolicy} ${manifestOn "999.0.0"} 2>err; then
           echo "FAIL: a manifest of an incompatible version was read" >&2; exit 1
         fi
         grep -qF '"999.0.0"' err || { cat err >&2; exit 1; }

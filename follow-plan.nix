@@ -75,7 +75,11 @@ let
           followPlan.decide (builtins.fromJSON (env "CONTRACT_FACTS"))
         else
           followPlan.programScope {
-            policy = lib.importJSON (env "CONTRACT_POLICY");
+            # The policy names the host's own packages, so the file REFERS to them, and Nix will not
+            # parse a string that carries store context. The paths are data to link, not to build.
+            policy = builtins.fromJSON (
+              builtins.unsafeDiscardStringContext (builtins.readFile (env "CONTRACT_POLICY"))
+            );
             manifest = readManifest (env "CONTRACT_MANIFEST");
           }
       '';
