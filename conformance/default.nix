@@ -264,6 +264,15 @@ let
         system
         ;
     })
+    # A followed tree's index, read at runtime through its owner and gated on its version.
+    (import ./published-index.nix {
+      inherit
+        lib
+        pkgs
+        published
+        contractVersion
+        ;
+    })
     (import ./requested-desktops.nix {
       inherit
         lib

@@ -15,6 +15,8 @@
 #   - the user's own manager asks for a follow at login;
 #   - an OLDER signed tree put back at the source is refused by its serial, and the home stands;
 #   - a signed tree that stops publishing the bound mode is a failed follow, and the home stands;
+#   - a signed tree whose index is on another compatibility line is a failed follow naming both
+#     versions, and the home stands;
 #   - a source that has vanished since is a failed follow, never "already following" off the cached
 #     clone Nix keeps of a git remote — and the home stands.
 #
@@ -250,6 +252,19 @@ mkSeatVM {
     )
     ${followSeat.signServed}
     follow_fails("publishes no cli home")
+    assert machine.succeed(activations).strip() == "3"
+
+    # A signed tree whose index is on ANOTHER compatibility line: it lists the bound mode, but its
+    # fields are in a shape this host does not read — the same gate the host puts on its pinned
+    # index at eval time. A failed follow naming both versions, and the home stands.
+    machine.succeed(
+        "cd ${served}/users/testuser && "
+        + "${pkgs.jq}/bin/jq '.version = \"999.0.0\" | .systems[\"${system}\"].homes = [\"cli\"]' "
+        + "published.json > p && mv p published.json"
+    )
+    ${followSeat.signServed}
+    follow_fails("999.0.0")
+    machine.succeed(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -F '999.0.0' | grep -qF '${contractVersion}'")
     assert machine.succeed(activations).strip() == "3"
     provenance = machine.succeed("cat /var/lib/contract-follow/testuser/provenance")
 
