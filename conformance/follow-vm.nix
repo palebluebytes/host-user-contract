@@ -13,12 +13,16 @@
 #     inside it, since the whole tree is signed: the follow FAILS, and the last home stands;
 #   - signing that change publishes it, and the user may follow on demand, unprivileged;
 #   - the user's own manager asks for a follow at login;
-#   - an OLDER signed tree put back at the source is refused by its serial, and the home stands;
-#   - a signed tree that stops publishing the bound mode is a failed follow, and the home stands;
-#   - a signed tree whose index is on another compatibility line is a failed follow naming both
-#     versions, and the home stands;
+#   - a signed tree that stops publishing the bound mode is a failed follow, and the home stands —
+#     the plan's "keep", carried out;
 #   - a source that has vanished since is a failed follow, never "already following" off the cached
 #     clone Nix keeps of a git remote — and the home stands.
+#
+# What a follow DECIDES — edge-triggering, never going back, which reason keeps a home, program
+# scope — is the follow plan's, proven with no machine (./follow-plan.nix); an index on another
+# compatibility line is the published-index reader's (./published-index.nix). This VM keeps what
+# needs a machine: fetching, signatures, systemd, polkit and linger, activation, and the script
+# carrying out the plan's answers.
 #
 # A build-time-binding seat (greeter off, CONTEXT.md), so ./seat-vm.nix's `greeter = false` boot base
 # and its signer are all it needs; ./follow-seat.nix supplies the pin, the publish and the push.
@@ -136,7 +140,7 @@ let
       ];
     };
   };
-  inherit (followSeat) served git push;
+  inherit (followSeat) served push;
   fetch = "${(mkHomeTools pkgs { homeBuilder = null; }).fetch}/bin/contract-fetch-source";
   sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign";
   remote = "/srv/users.git";
@@ -228,22 +232,11 @@ mkSeatVM {
     assert machine.succeed(activations).strip() == "2"
 
     # LOGIN: the user's own manager asks for a follow when it starts, and does not wait for it.
-    older = machine.succeed("${git} rev-parse HEAD").strip()
     machine.succeed("echo again > ${served}/users/testuser/unsigned-change")
     ${followSeat.signServed}
     uid = machine.succeed("id -u testuser").strip()
     machine.succeed(f"systemctl restart user@{uid}.service")
     machine.wait_until_succeeds(activations + " | grep -qx 3")
-
-    # REPLAY: the source rolled back to an OLDER signed tree. Its signature is as good as the day it
-    # was made, but its serial is older than the publish the account runs: a failed follow, and the
-    # home stands. Put forward again, the newest tree is the one already running.
-    machine.succeed(f"${git} push -q -f origin {older}:main")
-    follow_fails("older than publish")
-    assert machine.succeed(activations).strip() == "3"
-    machine.succeed("${git} push -q -f origin HEAD:main")
-    machine.succeed(f"systemctl start {unit}")
-    assert machine.succeed(activations).strip() == "3"
 
     # A signed tree that no longer publishes the bound mode here: a failed follow, the home stands.
     machine.succeed(
@@ -252,19 +245,6 @@ mkSeatVM {
     )
     ${followSeat.signServed}
     follow_fails("publishes no cli home")
-    assert machine.succeed(activations).strip() == "3"
-
-    # A signed tree whose index is on ANOTHER compatibility line: it lists the bound mode, but its
-    # fields are in a shape this host does not read — the same gate the host puts on its pinned
-    # index at eval time. A failed follow naming both versions, and the home stands.
-    machine.succeed(
-        "cd ${served}/users/testuser && "
-        + "${pkgs.jq}/bin/jq '.version = \"999.0.0\" | .systems[\"${system}\"].homes = [\"cli\"]' "
-        + "published.json > p && mv p published.json"
-    )
-    ${followSeat.signServed}
-    follow_fails("999.0.0")
-    machine.succeed(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -F '999.0.0' | grep -qF '${contractVersion}'")
     assert machine.succeed(activations).strip() == "3"
     provenance = machine.succeed("cat /var/lib/contract-follow/testuser/provenance")
 
