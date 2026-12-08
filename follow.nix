@@ -396,14 +396,6 @@ let
           )
         )
       );
-      # Everything ON THIS HOST that decides what is built from a verified tree: the build step
-      # (which carries the builder), the posture, the program-scope policy. Part of the edge key, so
-      # a host that changes any of them rebuilds the home under the new terms rather than keeping
-      # one built under the old. The posture is tier1's, the only tier that builds: the build step
-      # refuses any other before a key is ever recorded.
-      hostTerms = builtins.hashString "sha256" (
-        builtins.unsafeDiscardStringContext "${home.build} ${policy} ${posture.renderNixConfig posture.tier1EvalConfig}"
-      );
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
@@ -433,6 +425,7 @@ let
         attempts=$6
         gate=''${7:-}
         system=${lib.escapeShellArg system}
+        ${posture.shellFunctions}
         # The caller's stdin is the gate's alone (a greeter's password): nothing else may read it.
         exec 3<&0 </dev/null
         say() { echo "contract-home-arrival[$user]: $*" >&2; }
@@ -456,6 +449,14 @@ let
           fi
           exit 1
         }
+
+        # Everything ON THIS HOST that decides what is built from a verified tree: the build step
+        # (which carries the builder), the program-scope policy, and the posture of the tier this
+        # arrival is given (./posture.nix). Part of the edge key, so a host that changes any of them
+        # rebuilds the home under the new terms rather than keeping one built under the old. A tier
+        # with no posture builds nothing, so it is refused here, before anything is fetched.
+        settings=$(posture_settings "$tier") || keep "$tier is not a tier a home is built at"
+        hostTerms=$(printf '%s %s %s' ${home.build} ${policy} "$settings" | sha256sum | cut -d' ' -f1)
 
         # 1. FETCH the source as data, from the source itself, at most `attempts` times. The next
         #    try is the caller's.
@@ -483,7 +484,7 @@ let
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
           --arg signer "$signer" --arg governed "$governed" \
-          --arg hostTerms ${hostTerms} \
+          --arg hostTerms "$hostTerms" \
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
           --arg activated "$activated" \
           --arg recordedKey "$(cat "$state/key" 2>/dev/null || true)" \

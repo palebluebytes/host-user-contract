@@ -4,7 +4,8 @@
 #
 #   - the lock-scheme allow-list, table-driven: for each kind of input a source's own `flake.lock`
 #     may lock, exactly the `allowed-uris` entries its restricted evaluation needs — no more.
-#   - the tier dispatch: tier1 yields the rendered posture plus that allow-list; tier2 is refused
+#   - the tier dispatch: a tier's settings alone (`posture_settings`), and tier1 yields the
+#     rendered posture plus that allow-list; tier2 is refused
 #     by name, an unknown tier is refused, and a source locking inputs on the host's own
 #     filesystem is refused before any posture is handed out.
 #
@@ -162,6 +163,16 @@ let
           ${posture.shellFunctions}
           src=$(mktemp -d)
           install -m644 ${githubLock} "$src/flake.lock"
+
+          # The settings alone, which a caller hashes into its terms without a source in hand:
+          # tier1's are the rendered posture, verbatim; a tier with none is refused, by name.
+          settings=$(posture_settings tier1) || fail "tier1's settings were refused"
+          [ "$settings" = "$(cat ${renderedFile})" ] || fail "tier1's settings are not the rendered posture"
+          for t in tier2 tier9; do
+            if posture_settings "$t" > out 2> err; then fail "$t was handed settings"; fi
+            [ ! -s out ] || fail "$t printed settings before refusing"
+            grep -q "$t" err || fail "$t was refused without naming it: $(cat err)"
+          done
 
           # tier1: the rendered posture, verbatim, then the source's own schemes.
           conf=$(posture_config tier1 "$src") || fail "tier1 was refused"

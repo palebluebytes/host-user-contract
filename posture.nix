@@ -49,7 +49,7 @@ rec {
   # may not.
   nixArgs = "--extra-experimental-features 'nix-command flakes' --option accept-flake-config false --option use-registries false --option flake-registry ''";
 
-  # The posture's shell, for a script to splice in (it needs `jq` on PATH). Three functions:
+  # The posture's shell, for a script to splice in (it needs `jq` on PATH). Four functions:
   #
   #   lock_schemes <src>        the `allowed-uris` a restricted evaluation of `src` needs: the
   #                             SCHEMES its own lock uses, and no other. Restricted evaluation
@@ -65,12 +65,16 @@ rec {
   #                             source's author picks the path; a store path, a path inside the source
   #                             itself, or a remote is something they could have published anyway.
   #
+  #   posture_settings <tier>   the rendered posture of `tier` alone, with no source in hand — what a
+  #                             caller folds into its terms. Refuses a tier with no posture: tier2
+  #                             (untrusted, ephemeral) is DEFERRED, and is refused here rather than
+  #                             silently built under tier1's floor.
+  #
   #   posture_config <tier> <src>
   #                             the NIX_CONFIG body `src` is evaluated under at `tier`: the rendered
-  #                             posture plus `allowed-uris` for the lock's own schemes. Refuses a tier
-  #                             with no posture — tier2 (untrusted, ephemeral) is DEFERRED, and is
-  #                             refused here rather than silently built under tier1's floor — and a
-  #                             source whose lock reads this host's own filesystem.
+  #                             posture plus `allowed-uris` for the lock's own schemes. Refuses what
+  #                             `posture_settings` refuses, and a source whose lock reads this host's
+  #                             own filesystem.
   shellFunctions = ''
     lock_schemes() {
       [ -f "$1/flake.lock" ] || return 0
@@ -91,19 +95,22 @@ rec {
               or ((.type == "git" or .type == "tarball" or .type == "file") and (.url | startswith("file:"))))
           | .path // .url' "$1/flake.lock"
     }
-    posture_config() {
-      local tier=$1 src=$2 rendered onhost uris
-      case "$tier" in
-        tier1) rendered=${lib.escapeShellArg (renderNixConfig tier1EvalConfig)} ;;
+    posture_settings() {
+      case "$1" in
+        tier1) printf '%s\n' ${lib.escapeShellArg (renderNixConfig tier1EvalConfig)} ;;
         tier2)
           echo "no eval posture for tier2 — untrusted, ephemeral homes are deferred (ADR-0018)" >&2
           return 1
           ;;
         *)
-          echo "no eval posture for unknown tier '$tier'" >&2
+          echo "no eval posture for unknown tier '$1'" >&2
           return 1
           ;;
       esac
+    }
+    posture_config() {
+      local tier=$1 src=$2 rendered onhost uris
+      rendered=$(posture_settings "$tier") || return 1
       onhost=$(local_lock_inputs "$src") || return 1
       [ -z "$onhost" ] || {
         echo "the source locks inputs on this host's own filesystem, which it will not read for a home: $onhost" >&2
