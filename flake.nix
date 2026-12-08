@@ -111,7 +111,7 @@
           # The shared plan + what a greeter affords, so the VM proves build↔runtime parity by
           # rendering the build-time account for its fixture identity and asserting `provision`
           # reproduces it.
-          inherit (kit.internal) accountPlan;
+          inherit (kit.internal) accountPlan contractVersion;
           inherit (self) greeterAffordances;
           inherit system;
         };
@@ -135,16 +135,20 @@
           inherit system;
         };
 
-        # The FULL real bind loop (issue #2): drive the actual contract-greeter-bind orchestrator
-        # end-to-end — archive → eval-free Tier-1 auth → a reference homeBuilder's real runtime
-        # `nix build` → provision → session — the one truly-runtime step the other greeter tests
-        # stop short of. Offline; the fixture home is a minimal real derivation (the bind LOOP, not
+        # The FULL real login (issue #2): a seat with greetd running the contract's login UI, typed
+        # at — a walk-up through the root bind helper (archive → eval-free Tier-1 auth → a reference
+        # homeBuilder's real runtime `nix build` → provision) and a declared account, each landing in
+        # a logind session greetd opened through PAM — the one truly-runtime path the other greeter
+        # tests stop short of. Offline; the fixture home is a minimal real derivation (the bind LOOP, not
         # a home-manager closure, which the example user flake's package builds already prove).
         greeter-bind-loop = import ./conformance/bind-loop-vm.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           contractModule = self.nixosModules.default;
           greeterModule = self.nixosModules.greeter;
           inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion;
+          inherit (kit.internal.published) signedSetScript;
         };
 
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
@@ -207,24 +211,26 @@
           inherit system;
         };
 
-        # Runtime proof of the pre-built binding path (ADR-0011, issue #16): a system that
-        # uses bindContractPackage to bind the example user, boots, and verifies the account
-        # materializes and the activation script runs.
-        prebuilt-bind-vm = import ./conformance/prebuilt-bind-vm.nix {
+        # Runtime proof of FOLLOWING (ADR-0011): the account from the pin, the home from the
+        # source's newest signed tree — fetched, verified, activated, edge-triggered, and never
+        # built from an unsigned push.
+        follow-vm = import ./conformance/follow-vm.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           contractModule = self.nixosModules.default;
           inherit system;
-          inherit (kit.internal) bindContractPackage contractVersion;
+          inherit (self.lib) bindContractUser mkSourceTools;
+          inherit (kit.internal) mkHomeTools contractVersion;
         };
 
-        # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17): host
-        # denies nix-daemon, sets allowedPrograms = ["hello"]; contractPackage declares hello
-        # and curl; after activation hello works from PATH and curl does not.
+        # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17) on a followed
+        # home: host denies nix-daemon, sets allowedPrograms = ["hello"]; contractPackage declares
+        # hello and curl; after the follow hello works from PATH and curl does not.
         daemon-restricted-vm = import ./conformance/daemon-restricted-vm.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           contractModule = self.nixosModules.default;
           inherit system;
-          inherit (kit.internal) bindContractPackage contractVersion;
+          inherit (self.lib) bindContractUser mkSourceTools;
+          inherit (kit.internal) contractVersion;
         };
       });
 

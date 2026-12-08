@@ -1,48 +1,52 @@
-# The orchestrator greetd runs: ties the eval-free ordering together (ADR-0018) — and the
-# replaceable UI half, so a host may swap regreet or its own front end as long as it preserves that
-# ordering (ADR-0017). The home BUILD (step 5/6) is delegated to the host's `homeBuilder` binding,
-# since it needs home-manager (ADR-0002). The session it activates is always secret-free
-# (ADR-0003).
+# The PRIVILEGED half of a walk-up login: ties the eval-free ordering together (ADR-0018) and stops
+# short of the session. It runs as root, one instance per connection on the greeter's bind socket
+# (greeter.nix), and reads what the login UI collected — flake URL, username, password, one per line
+# — from its stdin. The UI itself runs unprivileged and never touches the store or the account
+# database; greetd opens the session afterwards, through PAM, as for any login (ADR-0017).
+#
+# It is a follow at a login prompt (ADR-0011): it fetches, builds and activates with the SAME tools a
+# follow runs (`homeTools`, ./follow.nix), so the two cannot differ in how a home arrives. What it
+# adds is what a walk-up seat lacks a pin for — authenticating, selecting the mode and provisioning
+# the account at runtime. The session it prepares is always secret-free (ADR-0003).
+#
+# Its last line on stdout is the answer: `ok <desktop>` once the account is realized and its home
+# activated (the desktop is the selected mode's parameter, possibly empty). Anything else — a
+# refusal, a failed build — ends without that line, and the UI shows what came before it.
 {
   pkgs,
   lib,
-  identityFile,
+  # Where a member's index and identity sit in a source, single-sourced from ./published.nix.
+  publishedIndexOf,
+  identityOf,
+  # fetch / build / activate, shared with following (./follow.nix `mkHomeTools`).
+  homeTools,
   tier,
-  trustedSigners,
-  homeBuilder,
+  # The allowed-signers FILE the auth step verifies against, rendered by greeter.nix.
+  signersFile,
   tier1NixConfig,
   authScript,
   provisionScript,
-  sessionScript,
   # The mode-selection evaluator: the contract's OWN `selectModeOver`, executed at login. The seat's
   # run set and the floor are read from the contract inside it, so nothing about what this machine
   # can run is stated here — see ./mode-select-eval.nix.
   modeSelectScript,
-  # The seat's own system, so the user's flake can be looked up under the right key.
+  # The seat's own system, so the user's published index is read under the right key.
   system,
 }:
 pkgs.writeShellApplication {
   name = "contract-greeter-bind";
   runtimeInputs = [
-    pkgs.nix
     pkgs.jq
     pkgs.coreutils
+    homeTools.fetch
+    homeTools.build
     authScript
     provisionScript
-    sessionScript
     modeSelectScript
   ];
   text = ''
     tier=${lib.escapeShellArg tier}
-    signers=${
-      if trustedSigners == [ ] then
-        "/var/empty/contract-greeter-signers"
-      else
-        pkgs.writeText "contract-greeter-allowed-signers" (
-          lib.concatMapStringsSep "\n" (k: "* ${k}") trustedSigners
-        )
-    }
-    homeBuilder=${lib.escapeShellArg (toString homeBuilder)}
+    signers=${signersFile}
     system=${lib.escapeShellArg system}
 
     # The restricted-eval posture the home is built under, DISPATCHED BY TIER (ADR-0019): a
@@ -55,96 +59,71 @@ pkgs.writeShellApplication {
       *) echo "greeter: no eval posture defined for tier '$tier' (tier2 deferred)" >&2; exit 1 ;;
     esac
 
-    [ -n "$homeBuilder" ] || {
-      echo "greeter: no homeBuilder bound — a seat host must set contract.greeter.homeBuilder" >&2
-      echo "         (building a real home needs home-manager, which the host supplies)" >&2
-      exit 1
-    }
+    # 1. what the UI collected, one per line.
+    read -r flake
+    read -r username
+    read -r password
 
-    # 1. prompt — the replaceable UI half.
-    printf 'flake URL: ' >&2; read -r flake
-    printf 'username: ' >&2; read -r username
-    printf 'password: ' >&2; stty -echo 2>/dev/null || true; read -r password; stty echo 2>/dev/null || true; printf '\n' >&2
-
-    # 2. fetch the SOURCE + its whole INPUT CLOSURE — no flake OUTPUT is evaluated, so no user Nix
-    # has run yet — and the closure is warmed so the step-5/6 restricted-eval build needs no
-    # eval-time network (restrict-eval would otherwise block it). The repo's nixConfig is ignored
-    # even here (accept-flake-config=false), so it cannot influence the fetch/lock.
-    src=$(nix --option accept-flake-config false flake archive --json --refresh "$flake" | jq -r .path)
+    # 2. fetch the SOURCE as data — no flake output is evaluated, so no user Nix has run yet — exactly
+    # as a follow fetches it: no registry, the repo's nixConfig ignored, and a fresh fetcher cache, so
+    # an unreachable source fails rather than logging a returning user in on the tree they had last
+    # time. One attempt, not a follow's six: a person is waiting at the prompt, and may try again.
+    #
+    # A STRANGER typed this URL, before any authentication, and this helper is root. So the fetch
+    # may reach only what anyone could: a REMOTE source, or a path already in the (world-readable)
+    # store — never a local file, which would copy whatever root can read into the store for all to
+    # see. And it carries none of the host's credentials: no git config or credential helper, no
+    # access token, no netrc, no ssh key (no ssh scheme at all), so a private repository the host
+    # can reach is not one a walk-up can fetch.
+    case "$flake" in
+      https://* | git+https://* | tarball+https://* | file+https://* | github:* | gitlab:* | sourcehut:* | path:/nix/store/*) ;;
+      *)
+        echo "greeter: '$flake' is not a source a walk-up login may fetch — give an https:// (or github:/gitlab:/sourcehut:) URL" >&2
+        exit 1
+        ;;
+    esac
+    fetchHome=$(mktemp -d)
+    trap 'rm -rf "$fetchHome"' EXIT
+    src=$(env HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      NIX_CONFIG="access-tokens =
+    netrc-file = /dev/null" \
+      contract-fetch-source "$flake" 1 | jq -r .path)
 
     # 3. authenticate EVAL-FREE (jq + crypt + Tier-1 signature) before any user Nix.
     printf '%s\n' "$password" | contract-greeter-auth "$src" "$username" "$tier" "$signers"
 
     # 4b. SELECT THE MODE — the same selection a declarative bind makes, because it is literally the
-    # same code: `contract-select-mode` evaluates the contract's own `selectModeOver` kernel, with
-    # the seat's run set and the floor read from the contract inside it. Nothing about selection is
-    # spelled in this script, which is the point — a shell transcription of the rule had already
-    # drifted from the Nix one on the two-incomparable-modes case.
-    #
-    # What the USER's flake is asked for is just a list of mode names, and it is asked under the
-    # SAME restricted-eval posture as the build below: this is the first moment any of the user's
-    # Nix runs, so it is not permitted to be freer than step 5/6.
-    #
-    # Two probes, most authoritative first:
-    #   1. the binding INDEX (`contractUsers.<sys>.<user>.modes`) — plain data, forces no home;
-    #   2. the published HOMES themselves — the very set the homeBuilder is about to reach into, so
-    #      a users repo that publishes homes without an index still selects correctly rather than
-    #      falling back and then failing the build at a login prompt.
-    # Neither readable ⇒ no published set, and the evaluator answers with the floor, which every
-    # host runs. A seat whose homeBuilder builds something else entirely lands here, which is why
-    # it is a warning rather than a refusal.
-    #
-    # The index probe hands over the entry's three mode lists RAW: what the user runs in, what it
-    # excluded on this system, and what was actually built here (`contractPackages`). This script
-    # computes nothing from them. The evaluator runs the bind's own checks over them, so a mode both
-    # sides want with no home here is refused by name, exactly as a declarative bind refuses it,
-    # instead of quietly falling back to the floor (ADR-0029). `or [ ]` keeps an index baked before
-    # exclusions existed reading as excluding nothing.
-    published=""
-    if published=$(env NIX_CONFIG="$evalConfig" nix eval --json \
-        "$src#contractUsers.$system.$username" \
-        --apply 'e: { modes = e.modes; excluded = e.excludedModes or [ ]; published = builtins.attrNames e.contractPackages; }' \
-        2>/dev/null); then
-      :
-    elif published=$(env NIX_CONFIG="$evalConfig" nix eval --json \
-        "$src#homes.$system.$username" --apply builtins.attrNames 2>/dev/null); then
-      :
-    else
-      echo "greeter: $flake publishes neither a binding index nor homes for '$username' on $system" >&2
-      echo "         — selecting the floor, which every host runs" >&2
-      published=""
-    fi
-
-    pubfile=""
-    if [ -n "$published" ]; then
-      pubfile=$(mktemp)
-      printf '%s' "$published" > "$pubfile"
-    fi
+    # same code: `contract-select-mode` evaluates the contract's own bind checks and `selectModeOver`
+    # over the member's PUBLISHED INDEX (ADR-0011), the very file a declarative bind reads. It is
+    # data, signed with the rest of the member's directory, so selecting a mode runs none of the
+    # user's Nix; a member with no index has not published, and is refused by name.
+    index="$src/${publishedIndexOf "$username"}"
+    [ -f "$index" ] || {
+      echo "greeter: $flake publishes no index for '$username' (${publishedIndexOf "<username>"}) — publish it first" >&2
+      exit 1
+    }
     # A refusal here is the contract's own named diagnostic, thrown by the kernel itself.
-    mode=$(contract-select-mode "$username" "$pubfile")
-    if [ -n "$pubfile" ]; then rm -f "$pubfile"; fi
+    mode=$(contract-select-mode "$username" "$index")
     echo "greeter: binding '$username' in mode '$mode'" >&2
 
-    # 4c. the selected mode's own PARAMETERS, read off the binding index — plain data, forcing no
-    # home, in the same restricted-eval posture as the mode read above. `desktop` is the one
-    # parameter a seat consumes today (ADR-0021), and it is spelled here for the same reason
-    # `contract.greeter.desktops` is: this step IS the desktop step. A repo publishing no index
-    # (the homes-only fallback above), or a mode declaring no parameters, simply yields nothing and
-    # the launcher falls back to the seat's default.
-    desktop=$(env NIX_CONFIG="$evalConfig" nix eval --raw \
-      "$src#contractUsers.$system.$username.modeParams.$mode.desktop" 2>/dev/null) || desktop=""
+    # 4c. the selected mode's own PARAMETERS, off the same index. `desktop` is the one parameter a
+    # seat consumes today (ADR-0021); a mode declaring none yields nothing and the launcher falls
+    # back to the seat's default.
+    desktop=$(jq -r --arg s "$system" --arg m "$mode" \
+      '.systems[$s].modeParams[$m].desktop // ""' "$index")
 
-    # 5/6. evaluate + build the home THROUGH the contract, under the contract-pinned restricted-eval
-    # posture — handed to the host's homeBuilder as NIX_CONFIG so a naive `nix build` binding
-    # inherits the floor; it augments the seat's nix.conf (experimental-features survive).
-    activation=$(env NIX_CONFIG="$evalConfig" "$homeBuilder" "$src" "$username" "$mode")
+    # 5/6. build the home exactly as a follow builds it — the host's `contract.homeBuilder` under
+    # the restricted-eval posture, the input closure fetched first, the lock's own schemes allowed,
+    # and a home frozen to another mode refused — except that the posture is dispatched by tier.
+    activation=$(contract-build-home "$src" "$username" "$mode" "$evalConfig")
 
     # 7. FULLY realize the account (shell-side realization.nix) and activate the (secret-free) home.
     # The MODE goes with it: a graphical session's input groups ride the mode, so the account plan
     # needs to know which session shape this login was bound in.
-    contract-greeter-provision "$username" "$src/${identityFile}" "$activation" "$tier" "$mode"
+    # stdout is the answer channel, so the activation's own chatter goes with the diagnostics.
+    contract-greeter-provision "$username" "$src/${identityOf "$username"}" "$activation" "$tier" "$mode" >&2
 
-    # 8. launch the session (the desktop was selected at 4c; the host-bound backend renders it).
-    exec contract-greeter-session "$username" "/home/$username" "$desktop"
+    # 8. hand back the desktop selected at 4c; greetd opens the session, the launcher renders it.
+    echo "ok $desktop"
   '';
 }

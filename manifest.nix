@@ -106,7 +106,7 @@ in
     assert lib.assertMsg (raw ? version && compatible raw.version currentVersion)
       "contract: ${fileName} declares version ${
         builtins.toJSON (raw.version or null)
-      }, which is not compatible with this contract's version ${builtins.toJSON currentVersion} (compatibility is by major version: ${builtins.toJSON (lineOf currentVersion)}.x). A major release happened between the producer that built this package and the host reading it, so the activation, the account plan and the mode groups may all have moved. Rebuild the package against this host's contract, or pin the host to a release on the package's line — `users.inputs.contract.follows = \"contract\"` keeps them in step by construction.";
+      }, which is not compatible with this contract's version ${builtins.toJSON currentVersion} (compatibility is by major version: ${builtins.toJSON (lineOf currentVersion)}.x). A major release happened between the producer that built this package and the host reading it, so the activation, the account plan and the mode groups may all have moved. Update the users repo's contract to this host's line and publish again, or pin the host to a release on the package's line.";
     {
       inherit (raw)
         version

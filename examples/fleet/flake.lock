@@ -19,7 +19,7 @@
     "home-manager": {
       "inputs": {
         "nixpkgs": [
-          "users",
+          "usersFlake",
           "nixpkgs"
         ]
       },
@@ -57,10 +57,23 @@
       "inputs": {
         "contract": "contract",
         "nixpkgs": "nixpkgs",
-        "users": "users"
+        "users": "users",
+        "usersFlake": "usersFlake"
       }
     },
     "users": {
+      "flake": false,
+      "locked": {
+        "path": "../users",
+        "type": "path"
+      },
+      "original": {
+        "path": "../users",
+        "type": "path"
+      },
+      "parent": []
+    },
+    "usersFlake": {
       "inputs": {
         "contract": [
           "contract"

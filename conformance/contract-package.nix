@@ -1,14 +1,10 @@
-# Conformance domain: `mkContractPackage`, its home-manager producer adapter
-# `mkContractPackageForHome`, and `bindContractPackage`.
+# Conformance domain: `mkContractPackage` and its home-manager producer adapter
+# `mkContractPackageForHome`.
 #
 # mkContractPackage is proven by an execution proof (the derivation builds and has the right
 # content); the adapter by an eval-level equivalence proof (a synthetic home forwards to the SAME
-# content-addressed store path). bindContractPackage is proven at eval level, reading a STATIC
-# fixture rather than evaluating a home — so it proves the manifest→account kernel only; that a
-# real home builds through the contract is proven where home-manager lives (`examples/users`,
-# whose `checks = packages` build every real home). The fixture is a plain repo path (no
-# derivation, no IFD) — a realized store path, exactly as a production contractPackage is a
-# pinned/realized flake input.
+# content-addressed store path). That a real home builds through the contract is proven where
+# home-manager lives (`examples/users`, whose `checks = packages` build every real home).
 #
 # The manifest schema owner is proven here too: a write→read ROUND-TRIP, a refusal of a manifest
 # written at a version this contract does not read, and an equivalence check that each repo
@@ -17,10 +13,8 @@
 {
   lib,
   pkgs,
-  toolkit,
   mkContractPackage,
   mkContractPackageForHome,
-  bindContractPackage,
   writeManifest,
   readManifest,
   manifestFileName,
@@ -28,13 +22,6 @@
   versionsCompatible,
 }:
 let
-  inherit (toolkit) eval;
-  # The reference fleet's PORTABLE user, borrowed by role through the toolkit's reference seam
-  # (../conformance/toolkit.nix): a real shipped identity, so the account the kernel materializes
-  # below is one a consumer actually binds. `portableName` is the attribute every account-side
-  # claim keys on, since the kernel keys the account by `identity.username`.
-  referenceIdentity = toolkit.referenceUsers.portable.identity;
-  portableName = referenceIdentity.username;
 
   # --- mkContractPackage execution proof ---
   # A minimal activationPackage stub: just an `activate` script at the root.
@@ -117,65 +104,11 @@ let
         touch $out
       '';
 
-  # --- bindContractPackage eval proof ---
-  # A plain repo-path fixture (no derivation build, no IFD) so the eval assertions stay pure.
+  # The committed manifest fixtures, proven generated below. Nothing binds them any more — a bind
+  # binds an account and FOLLOWS the home (ADR-0011), so the frozen mode is checked by the follow
+  # against the mode the pin selected, after the build — but they stay the schema's worked example.
   cliFixture = ./fixtures/reference-contract-package;
   guiFixture = ./fixtures/reference-contract-package-gui;
-
-  # `runs` is required on every bind, so these two hand the kernel a host running both modes. What
-  # differs between them is the GRANT — which is the point of the pair, and exactly the
-  # independence the design asserts: what a host RUNS and what it CONFERS are two questions.
-  hostRunsBoth = [
-    "cli"
-    "gui"
-  ];
-  boundGranted = eval [
-    (bindContractPackage {
-      contractPackage = cliFixture;
-      identity = referenceIdentity;
-      runs = hostRunsBoth;
-      grants = {
-        sudo = true;
-      };
-    })
-  ];
-  boundNone = eval [
-    (bindContractPackage {
-      contractPackage = cliFixture;
-      identity = referenceIdentity;
-      runs = hostRunsBoth;
-      grants = { };
-    })
-  ];
-
-  # --- the MODE coupling guard ---
-  # The gui fixture's manifest FREEZES `mode = "gui"` — the field the guard checks.
-  # `bindContractPackage` asserts the frozen mode is one the host RUNS:
-  #   - ACCEPT when the host runs gui;
-  #   - REJECT (hard eval error, caught by tryEval) when it does not — a home built for a graphical
-  #     session must never be activated on a machine that cannot run one.
-  # This is the INTERNAL path, which is the whole point of the guard: `bindContractUser`'s
-  # selection satisfies it by construction, so the only way to reach it is to call the kernel
-  # directly.
-  bindFixtureOn =
-    package: runs:
-    builtins.tryEval (
-      (eval [
-        (bindContractPackage {
-          contractPackage = package;
-          identity = referenceIdentity;
-          inherit runs;
-          grants = {
-            gui = true;
-          };
-        })
-      ]).users.users.${portableName}.isNormalUser
-    );
-  guardAccept = bindFixtureOn guiFixture hostRunsBoth;
-  guardReject = bindFixtureOn guiFixture [ "cli" ];
-  # The control: the SAME host that rejects the gui fixture accepts the cli one, so the refusal is
-  # about the frozen mode rather than about the host or the fixture path.
-  guardControl = bindFixtureOn cliFixture [ "cli" ];
 
   # --- manifest schema owner: round-trip, version refusal, fixture generation ---
   # The fields each repo fixture is GENERATED from. Single-sourced here so the equivalence check
@@ -258,67 +191,6 @@ in
       # forwarding, not that the mode is inert.
       name = "mkContractPackageForHome: a mode changes the artifact (forwarding is real)";
       ok = contractPackageFromHomeMode.outPath != contractPackageFromHome.outPath;
-    }
-
-    # bindContractPackage: the account, and the whole of it
-    {
-      name = "bindContractPackage: the account materializes from identity";
-      ok =
-        boundGranted.users.users.${portableName}.isNormalUser
-        && boundGranted.users.users.${portableName}.description == referenceIdentity.name;
-    }
-    {
-      # The kernel writes the GRANT onto the account, verbatim and complete. There is nothing to
-      # bridge and nothing to derive: a feature has no parameters, so what the host afforded is the
-      # whole of what the account holds.
-      name = "bindContractPackage: the grant reaches the account, and only what was afforded";
-      ok =
-        let
-          g = boundGranted.contract.users.${portableName}.granted;
-        in
-        g.sudo
-        && !g.containers
-        && lib.all (v: !v) (lib.attrValues boundNone.contract.users.${portableName}.granted);
-    }
-    {
-      # …and the MODE the manifest froze reaches it too, because the account needs it: a session
-      # shape's groups ride the mode. Note what this kernel does NOT decide — the display surface,
-      # which follows the machine's `contract.modes` and is nobody's grant. Neither of these two
-      # binds turns one on, and both are perfectly ordinary.
-      name = "bindContractPackage: the frozen mode reaches the account; no bind turns on a display";
-      ok =
-        boundGranted.contract.users.${portableName}.mode == "cli"
-        && !boundGranted.contract.display.enabled
-        && !boundNone.contract.display.enabled;
-    }
-    {
-      name = "bindContractPackage: activation service is registered in systemd";
-      ok = boundGranted.systemd.services ? "contract-activate-${portableName}";
-    }
-    {
-      name = "bindContractPackage: no profile replacement when allowedPrograms is empty (default)";
-      ok =
-        let
-          svcConfig = boundGranted.systemd.services."contract-activate-${portableName}".serviceConfig or { };
-        in
-        !(svcConfig ? ExecStartPost);
-    }
-
-    # the mode coupling guard: accept when the host runs the frozen mode, reject when it does not
-    {
-      name = "coupling guard: manifest mode=gui, host runs [cli, gui] ⇒ accept (binds)";
-      ok = guardAccept.success && guardAccept.value;
-    }
-    {
-      name = "coupling guard: manifest mode=gui, host runs [cli] ⇒ reject (hard eval error)";
-      ok = !guardReject.success;
-    }
-    {
-      # The control, on the very host whose `runs = [ cli ]` rejected the gui fixture: same host,
-      # same grants, only the frozen mode differs. Without it, "the guard rejects" could hold for a
-      # reason that has nothing to do with the mode.
-      name = "coupling guard: the SAME [cli] host accepts a manifest frozen at cli (the control)";
-      ok = guardControl.success && guardControl.value;
     }
 
     # manifest schema owner

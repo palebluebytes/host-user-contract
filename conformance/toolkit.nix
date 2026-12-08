@@ -13,6 +13,10 @@
   mkMembers,
   floorMode,
   system,
+  # The bind over DATA and the index's own renderer (kit.internal), so a fabricated member is
+  # bound exactly as `bindContractUser` binds one it read from a source.
+  bindAccount,
+  published,
 }:
 rec {
   # A minimal bootable system built from ONLY the contract umbrella + bare nixpkgs.
@@ -61,13 +65,38 @@ rec {
   grant = name: features: { contract.users.${name}.granted = features; };
 
   # ── The BINDING INDEX side ───────────────────────────────────────────────────────────────────
-  # The repo-path fixture (a plain path, not a derivation) that stands in for a published
-  # contractPackage. `bindContractPackage` reads its manifest at eval time — no build, no IFD. It
-  # is frozen at `mode = "cli"`, which is why every index that publishes `gui` reaches for the gui
-  # fixture instead: the coupling guard would otherwise refuse the pair, correctly.
+  # The repo-path fixtures (plain paths, not derivations) that stand in for a published
+  # contractPackage. Only their KEY reaches an index now — a bind publishes no store path — but
+  # they keep `mkIndex`'s `contractPackages` shaped exactly as `mkContractUser` emits it.
   cliFixture = ./fixtures/reference-contract-package;
   guiFixture = ./fixtures/reference-contract-package-gui;
   fixtureFor = mode: if mode == "gui" then guiFixture else cliFixture;
+
+  # A stand-in for a key a host pins for a principal. Only ever written into the follow's signers
+  # file, so it need not be a key anyone holds.
+  testSigner = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIConformanceOnlyNotAKeyAnybodyHolds00 conformance";
+
+  # BIND A FABRICATED MEMBER: `bindAccount` over an index rendered by `published.renderPublished`
+  # exactly as `publish` renders a real one, plus the signer pin a followed home requires. This is
+  # `bindContractUser` with the read taken out — the read is proven on its own, against committed
+  # source trees (./fixtures/sources).
+  bindMember =
+    {
+      index,
+      username ? index.identity.username,
+      affordances ? { },
+    }:
+    {
+      imports = [
+        (bindAccount {
+          inherit (index) identity;
+          index = published.renderPublished { ${system} = index; };
+          url = "path:/conformance/unreachable";
+          inherit username affordances;
+        })
+      ];
+      contract.trustedSigners.${username} = [ testSigner ];
+    };
 
   # A binding index exactly as `mkContractUser` emits it — pure data, so a bind reads it with NO
   # derivation build. `contractPackages` is keyed by MODE, so its KEY SET is what this user

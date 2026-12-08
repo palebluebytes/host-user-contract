@@ -8,7 +8,7 @@
   lib,
   pkgs,
   nixosConfigurations,
-  # The users repo, read as a HOST reads it: through the published binding index. It is here for
+  # The pinned users tree, read as a HOST reads it: through each member's published index. It is here for
   # the one claim below that is about what a seat can learn about a user WITHOUT building or
   # opening anything (ADR-0011, ADR-0021).
   users,
@@ -24,14 +24,14 @@ let
   cfgs = lib.mapAttrs (_: c: c.config) nixosConfigurations;
   acct = host: user: cfgs.${host}.users.users.${user};
   failing = c: builtins.filter (a: !a.assertion) c.assertions;
-  # WHICH home a host bound, observed the only way a host config shows it: the contractPackage its
-  # activation service runs. Two hosts landing on two paths for one user is two different homes —
-  # which is the whole of "the mode is selected per host" from the outside.
-  boundHome =
-    host: user: cfgs.${host}.systemd.services."contract-activate-${user}".serviceConfig.ExecStart;
-  # One user's entry in the users repo's binding index — the whole of what a host reads about them
-  # before it binds. Plain data: no home is built and no manifest is opened to reach it.
-  indexFor = user: users.contractUsers.${system}.${user};
+  # WHICH home a host follows: the mode it bound the account in. A host config names no home at all
+  # — the home is the source's newest signed tree, built for this mode (ADR-0011) — so two hosts
+  # binding one user in two modes is two different homes, which is the whole of "the mode is
+  # selected per host" from the outside.
+  boundHome = host: user: cfgs.${host}.contract.users.${user}.mode;
+  # One user's published index on this system — the whole of what a host reads about them before
+  # it binds. Plain data: no home is built and no manifest is opened to reach it.
+  indexFor = user: (lib.importJSON "${users}/users/${user}/published.json").systems.${system};
 
   assertions = [
     {

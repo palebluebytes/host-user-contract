@@ -40,7 +40,7 @@ readily available. IFD is banned ([0011](0011-prebuilt-binding-mode.md)).
 Discarding the string context is a trap rather than an escape hatch: it answers `false` for any
 unbuilt package, making the result a function of **local store state**. The same flake would
 classify a person terminal-only on a cold machine and graphical on a warm one — non-deterministic
-across hosts and across time, which is precisely what the pre-built binding mode exists to prevent.
+across hosts and across time, which is precisely what binding from published data exists to prevent.
 
 ### 3. The namespace heuristic is a curated catalog, and it does not even work
 

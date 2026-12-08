@@ -94,7 +94,7 @@ let
     }
   ) identityOptions;
   # The manifest module: the single owner of the `contract-manifest.json` schema — the seam
-  # `mkContractPackage` writes through and `bindContractPackage` reads through.
+  # `mkContractPackage` writes through and a follow reads the built home's mode through.
   manifest = import ./manifest.nix { inherit lib; };
 
   # The check kit: the proofs a CONSUMER runs over its own repo (ADR-0025).
@@ -106,6 +106,17 @@ let
   # folding them in would make that file's own header false (issues #87, #91).
   claimReport = import ./claim-report.nix { inherit lib diag; };
 
+  # The PUBLISHED INDEX and the signed set (./published.nix), and FOLLOWING (./follow.nix).
+  published = import ./published.nix {
+    inherit lib manifest;
+    inherit (identityJson) identityFile;
+  };
+  follow = import ./follow.nix {
+    inherit lib published;
+    inherit (manifest) manifestFileName;
+    inherit (contractLib) renderNixConfig tier1EvalConfig;
+  };
+
   # --- the two substantial pieces, split out for focus ---
   contractLib = import ./lib.nix {
     inherit
@@ -116,8 +127,10 @@ let
       grantLib
       userOptions
       diag
+      published
+      follow
       ;
-    inherit (identityJson) resolveIdentity;
+    inherit (identityJson) resolveIdentity loadIdentity;
   };
   modules = import ./modules.nix {
     inherit
@@ -142,7 +155,10 @@ let
       tier1EvalConfig
       renderNixConfig
       ;
-    inherit (identityJson) identityFile identityFields;
+    inherit (identityJson) identityFields;
+    # The member layout, the signed set's verifier, the lock's schemes and the default builder —
+    # shared with following, so a walk-up login and a followed home agree on all four (ADR-0011).
+    inherit published follow;
   };
 in
 {
@@ -172,8 +188,8 @@ in
   inherit (identityJson) identityFile identitySchema;
 
   # ── Public FUNCTIONS ─────────────────────────────────────────────────────────────────────────
-  # The package-level kernels (mkContractPackage/mkContractPackageForHome/bindContractPackage) stay
-  # INTERNAL — see `internal` below.
+  # The package-level kernels (mkContractPackage/mkContractPackageForHome) and the bind's data half
+  # (bindAccount/readMember) stay INTERNAL — see `internal` below.
   lib = {
     inherit (contractLib) renderNixConfig;
 
@@ -282,6 +298,11 @@ in
     # package-free rule as the four above, different question (`claim-report.nix` carries both
     # signatures, and why they are one file).
     inherit (claimReport) mkClaimReport mkProofPrelude;
+
+    # mkSourceTools `pkgs` → `{ sign; verify; }`: the producer's `contract-sign <user> <key>`, which
+    # signs a member's published directory, and the `contract-verify` a follower runs. One file
+    # owns both, so they cannot hash different sets (ADR-0011).
+    inherit (follow) mkSourceTools;
   };
 
   # ── INTERNAL ─────────────────────────────────────────────────────────────────────────────────
@@ -292,6 +313,10 @@ in
   # this attrset is load-bearing at runtime and must not be renamed to something that says "for the
   # tests".
   internal = {
+    # The steps a follow and a greeter login share — fetch, build, activate (./follow.nix). Internal
+    # because a host reaches them only through a bind or the greeter; exposed so the follow VM can
+    # drive the fetch step on its own and prove it consults no registry.
+    inherit (follow) mkHomeTools;
     # The DIAGNOSTIC MODULE itself. Every refusal in this repo is `diag.say`'s output, and the shape
     # rules are provable only at that constructor (the argument is in ./diagnostics.nix), so the
     # suite unit-tests it directly. NOT a consumer surface — how the contract phrases its own
@@ -325,11 +350,16 @@ in
       bindModeUnguarded
       ;
     inherit (checkKit) memberChecksUnguarded;
+    # The bind, split at its one read (ADR-0011): `readMember` reads a pinned source as data, and
+    # `bindAccount` is everything after it. The suite drives the second with fabricated members and
+    # proves the first against a committed source tree; `published` is the index's own renderer
+    # and reader, so a fabricated member is rendered exactly as `publish` renders a real one.
+    inherit (contractLib) bindAccount readMember;
+    inherit published;
     # The package-level kernels the public surface bakes and binds THROUGH.
     inherit (contractLib)
       mkContractPackage
       mkContractPackageForHome
-      bindContractPackage
       ;
     # The USER DECLARATION schema module, so the suite can evaluate a synthetic declaration against
     # the real options rather than a copy of them.

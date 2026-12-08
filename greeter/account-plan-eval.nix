@@ -23,9 +23,8 @@
 # evaluator's record equals `accountPlan`'s.
 {
   pkgs,
-  # The contract source, pinned to the store so the runtime re-import needs no flake fetch (the
-  # login already warmed the closure via `nix flake archive`). Shared with the mode-selection
-  # evaluator through `./contract-source.nix`, which owns the filter.
+  # The contract source, pinned to the store so the runtime re-import needs no flake fetch. Shared
+  # with the mode-selection evaluator through `./contract-source.nix`, which owns the filter.
   src ? import ./contract-source.nix { inherit pkgs; },
   # A nixpkgs `lib` source for the runtime eval. `pkgs.path` is the nixpkgs the seat already builds
   # with, so the record is computed under the same lib the build-time realization uses.

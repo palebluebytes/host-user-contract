@@ -14,7 +14,7 @@
 #
 # Two binding-mode postures (CONTEXT.md) share the boot base: the RUNTIME-binding seats — the GREETER
 # seats (greeter-provision / -session / -sequence / -desktop / -bind-loop and the fleet integration
-# VM) — add the greeter preamble; the BUILD-TIME-binding seats (prebuilt-bind / daemon-restricted /
+# VM) — add the greeter preamble; the BUILD-TIME-binding seats (follow / daemon-restricted /
 # nix-daemon / gui-surface) keep the greeter off and bind their realization at build time. `greeter ?
 # true` selects between them, so `greeterModule` is required only by the greeter callers (asserted in
 # mkSeatVM).
@@ -59,6 +59,8 @@ let
   # (greeter-provision). A username ⇒ the LIVE-SESSION posture: declare the account (uid 1000) and
   # autologin them into the session launcher, which — running AS the user in greetd's seat session —
   # resolves + execs the bound desktop (greeter-session / -sequence / -desktop).
+  # A third posture, LIVE GREETER (`liveGreeter = true`): no wiring at all, so greetd runs the
+  # contract's own login UI on tty1 exactly as a seat does, and the test types at it (bind-loop).
   greetdWiring =
     autologin:
     if autologin == null then
@@ -84,7 +86,7 @@ let
       );
 
   # A shared synthetic identity — the inert public data (name/email/username/sshKey) a plain-bind seat
-  # materializes an account from. Owned here so the prebuilt-bind / daemon-restricted VMs bind the
+  # materializes an account from. Owned here so the build-time-binding VMs bind the
   # same atom rather than re-authoring identical `testIdentity` blocks.
   testIdentity = {
     name = "Test User";
@@ -118,6 +120,8 @@ in
       greeter ? true,
       graphical ? false,
       autologin ? null,
+      # Run greetd as a seat runs it, with the contract's login UI on tty1 (see `greetdWiring`).
+      liveGreeter ? false,
       seat ? { },
       # WHAT THIS MACHINE CAN RUN. Defaults to a seat with a display, because that is what this
       # harness builds — and because it is now the thing that decides whether a greeter offers a
@@ -146,8 +150,8 @@ in
           ++ lib.optionals greeter [
             greeterModule
             greeterPreamble
-            (greetdWiring autologin)
           ]
+          ++ lib.optional (greeter && !liveGreeter) (greetdWiring autologin)
           ++ [ seat ]
           ++ lib.optional graphical graphicalBase;
         };

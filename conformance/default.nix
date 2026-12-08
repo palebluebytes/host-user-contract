@@ -46,9 +46,9 @@ let
     mkContractUsers
     mkContractFleet
     mkContractHome
-    bindContractUser
     bindContractUsers
     renderNixConfig
+    mkSourceTools
     mkClaimReport
     mkProofPrelude
     ;
@@ -67,7 +67,8 @@ let
     homeMatrixOver
     mkContractPackage
     mkContractPackageForHome
-    bindContractPackage
+    bindAccount
+    published
     accountPlan
     writeManifest
     readManifest
@@ -88,6 +89,8 @@ let
       mkMembers
       floorMode
       system
+      bindAccount
+      published
       ;
   };
 
@@ -196,6 +199,7 @@ let
         safeSet
         tier1EvalConfig
         renderNixConfig
+        mkSourceTools
         ;
     })
     # The SHAPE of a refusal, proven at the constructor — the one place it can be, since `tryEval`
@@ -221,10 +225,8 @@ let
       inherit
         lib
         pkgs
-        toolkit
         mkContractPackage
         mkContractPackageForHome
-        bindContractPackage
         writeManifest
         readManifest
         manifestFileName
@@ -257,8 +259,8 @@ let
         toolkit
         mkContractUser
         mkContractUsers
-        bindContractUser
         bindContractUsers
+        published
         system
         ;
     })
@@ -266,8 +268,6 @@ let
       inherit
         lib
         toolkit
-        bindContractUsers
-        system
         ;
     })
     # The shipped TESTING surface: the seat harness the VM checks in ./flake.nix are built on, and

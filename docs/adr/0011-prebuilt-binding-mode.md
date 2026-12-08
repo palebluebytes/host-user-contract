@@ -1,66 +1,160 @@
-# The pre-built binding mode: the producer builds homes, the host activates them
+# A bind binds an account; the home is followed from the user's signed source
 
-**Status:** Accepted (2026-08-20). The seam between the two repos of
+**Status:** Accepted (2026-08-20, revised 2026-12-08). The seam between the two repos of
 [0001](0001-host-user-contract.md).
 
-The original binding evaluated the user's home module **inline**, inside the host's own NixOS build.
-Two properties of that prompted the change:
+Two parties meet at a bound account, and each owns part of it. The **host** decides who may get in
+and what they may do: the identity it realizes, the keys it accepts, the mode a seat runs, the
+powers it affords. The **user** decides what their home contains. The seam carries each decision
+from its owner to where it takes effect, and nothing else.
 
-1. **Eval-time attack surface.** The user's home ran under the host's eval context during
-   `nixos-rebuild`. Nix evaluation is not a sandbox — a module body can trigger IFD, arbitrary
-   fetches, or non-termination. For an operator who has not read every commit of every user's home,
-   that is a latent risk on the *build-time* path, where it is least expected.
-2. **Host-controlled package versions.** Following the host's nixpkgs let the host force security
-   patches but removed the user's control of their own versions. The insight that settled it:
-   **packages are only advisory when the user has daemon access** — a user with the daemon socket
-   can `nix shell nixpkgs#anything` regardless of what their home declares. Since host control was
-   never enforceable, the user owning their versions is the coherent position rather than a
-   trade-off.
+The first two designs each got one of these wrong.
 
-The runtime greeter path already operated on a pre-built output. This makes the build-time path
-match.
+- **Inline evaluation** ran the user's home module inside the host's NixOS build. Nix evaluation is
+  not a sandbox — a module body can trigger IFD, arbitrary fetches or non-termination — so the host
+  ran code it did not own on its build-time path, where it was least expected. And it gave the host
+  control of package versions the user should own: **packages are only advisory when the user has
+  daemon access**, since a user with the daemon socket can `nix shell nixpkgs#anything` whatever
+  their home declares. Host control of content was never enforceable, so the user owning their
+  versions is the coherent position rather than a trade-off.
+- **The pre-built bind** that replaced it pinned a built `contractPackage` through the host's lock
+  and activated it after the switch. It meant to stop the host evaluating user Nix, but with a users
+  *flake* as the source, reading `contractUsers.<system>.<user>` evaluated every home inside the
+  host's system evaluation, and reading the manifest out of the built package was
+  import-from-derivation. And it handed the host the one decision it does not own: **every change to
+  a home waited on a host lock bump**, and every bump rebuilt every system the user was bound on.
 
 ## Decision
 
-**A users repo publishes built artifacts; a host pins, reads and activates them.**
+**A bind binds an account, never a home.**
 
-- The producer publishes a **contractPackage** per user per mode: a derivation whose `$out` holds
-  the home's `activate` script and a `contract-manifest.json`.
-- The host reads the manifest at eval time with a plain `importJSON`. The package is a pinned flake
-  input, already in the store, so this is **not IFD**.
-- After the host's switch, a privileged activation step runs `$contractPackage/activate`.
+- **The source is the user's flake URL** — the one address a user has, the same one a greeter is
+  handed. A host pins a revision of it as a plain source tree (`flake = false`), never as a flake,
+  and follows it at that URL — never through a flake registry, whose entry would then decide what
+  the account's home is. A user bound from a source of their own is followed from a URL of their own.
+- **The pin decides the account and nothing else.** A bind reads `users/<user>/identity.json` and
+  `users/<user>/published.json` out of the pinned tree as data. The **published index** says, per
+  system, which modes the user runs in, their parameters and exclusions, and which homes the source
+  publishes; it holds no store path. The bind selects the mode ([0013](0013-selection.md)), grants
+  what the host afforded and realizes the account. The host's system evaluation runs none of the
+  user's Nix and imports no derivation. A missing index is a named error: a host commits to an
+  account in advance only for a user who has published.
+- **The home is followed.** It is the source's newest tree signed, by a key the host pins for that
+  user (`contract.trustedSigners.<user>`), over the **whole tree** and the user's publish serial
+  ([0019](0019-host-is-the-trust-anchor.md)). A follow fetches the tree as the system, verifies the signature, builds the user's
+  contractPackage for the bound mode with the host's `contract.homeBuilder` under the pinned
+  posture ([0019](0019-host-is-the-trust-anchor.md)), and activates it as the user. It runs at boot,
+  at login, and on `contract-follow`, which a user may run for themselves without privilege — a
+  polkit rule lets each user start their own follow and no other. The account lingers, so the user
+  services a home starts outlive the session its activation ran in, including at boot with nobody
+  logged in.
+- **Publishing is the user's act of acceptance.** It renders the index, signs the tree with a new
+  serial and pushes. Pushing alone publishes nothing: an unsigned tree is never built. Any commit
+  changes every member's signed set, so a repo with several members signs each of them on every
+  publish.
 
-**The host never evaluates a line of the user's Nix.** Content-addressing means the host's lock pin
-covers the activation and the manifest atomically — they cannot drift — and accepting a new home
-version is an explicit lock update.
+### What a follow promises
+
+- **Edge-triggered on what was signed.** A follow activates only when what was signed, the bound
+  mode, or the host's own terms — its builder, posture and program-scope policy — change. A home
+  the user activated by hand stands until they publish again.
+- **Never goes back.** A signed tree whose serial is older than the publish the account runs is
+  refused: a source rolled back, or a mirror that kept an old tree, cannot return a home the user
+  has since replaced.
+- **Fails closed and keeps the last home.** An unreachable source, an unverifiable signature, a
+  tree that no longer publishes the bound mode, or a failed build leaves the current home in place.
+  A machine that has never followed has the account with an empty home until it can. So does a
+  home whose package carries no manifest this contract can read, or one for another user or mode:
+  without it the mode check and program scope would have nothing to check. Each is a
+  **failed follow**, said as one — the follow's unit fails — so a follow that reports success means
+  the account runs the newest signed tree. An unreachable source fails only after retries that
+  outlast a boot whose names resolve late, and a follow fetches with no cache to answer from, so it
+  never reports a stale tree as current.
+- **Never touches the account.** A newer tree's identity or modes reach the account only through
+  the pin. Following can change what a home contains, never who gets in or what they may do.
+- **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
+  settings app rewrote does not make every later follow fail.
+- **Records what it did.** The activated revision, mode and package are written beside the follow's
+  state: the provenance the host's lock used to carry.
+- **Applies program scope after every activation** ([0016](0016-program-scope.md)). The system
+  fetches and builds, so a daemon-restricted user still receives their home.
+
+### Builds need no cache
+
+A follower builds from source. Whatever caches the host already trusts are used, as Nix always uses
+them; the contract requires none. One rule falls on the producer: **a published home must build
+with import-from-derivation off**, because that is the posture it is built under. `contract-sign`
+checks it before it signs, by evaluating every home the index publishes with IFD off — evaluation
+only, so the check builds nothing.
+
+Restricted evaluation refuses even a locked input already in the store, and `allowed-uris` cannot
+match a repo URL followed by a query string. A follow therefore allows the **schemes** the source's
+own lock uses. Flake evaluation stays pure, so every fetch must still be locked. A lock input on the
+host's own filesystem — an absolute path outside the store, or a `file:` URL — is refused before
+anything is fetched: the fetch runs as root, and the source's author chose the path.
+
+### Who may publish
+
+A host pins keys per principal and a signature covers one user's directory, so in a repo with
+several members each publishes for themselves. One person may hold the key for every member of a
+repo they control; that adds nothing to what write access already gave them.
 
 ## Trade-offs accepted
 
-- **A host can no longer force security patches on a user's packages.** A nixpkgs CVE is patched by
-  the user updating their own pin. Mitigated operationally by the user's CI automating flake
-  updates; documented as a required discipline, not a structural guarantee.
-- **`home-manager rollback` is replaced by pinning.** The user's git history is the generation log;
-  rollback is re-pinning to an earlier build. Strictly better in one respect — the host operator can
-  do it unilaterally as long as the cache retains the build — and worse in another: there are no
-  per-host generation links.
-- **The one-nixpkgs invariant is relaxed.** A pre-built user owns their pin. The base closure is
-  still shared when the user's nixpkgs follows the host's; only overlaid packages rebuild.
+- **The host no longer reviews home content.** Whoever holds a publishing key can put code in that
+  account on every host, at its next follow. The account stays confined and its access stays pinned,
+  but where the account holds passwordless `sudo`, the key is as sensitive as that root. Keep it
+  dedicated, off any host that runs agents, and ideally hardware-backed.
+- **A host's lock no longer reproduces the machine as the user sees it.** Rebuilding from the lock
+  gives the same accounts and the newest signed home. Rollback is the user's: publish an older tree.
+- **Following needs the source reachable.** A private source needs a host credential to fetch — a
+  read-only deploy key, say — and how a host gets read access is the host's business.
+- **A host cannot force a security patch onto a user's packages.** A nixpkgs CVE is fixed by the
+  user updating their own lock and publishing; automating that is the producer's discipline, not a
+  structural guarantee.
+- **The one-nixpkgs invariant is relaxed.** A user owns their pin. The base closure is still shared
+  when the user's nixpkgs matches the host's; only what differs builds.
 
 ## Consequences
 
-- **The two binding paths converge.** A greeter and a build-time bind now share one model — consume
-  a pre-built store path, activate it — where before they were inline-eval and shell-side provision.
+- **The two binding paths converge.** A greeter and a build-time bind share one model for the home —
+  fetch as data, verify, build under the posture, activate. "The declarative bind is the build-time
+  version of the same handshake" is literal: the build-time part is the account and its powers.
+- **A home change is one command and no host change.** The pin moves only when an account does.
 - **The producer's overlays stay sandboxed.** An overlay is `nixpkgs → nixpkgs`, i.e. arbitrary
   code; it materializes only in the user's own home build, never in the host's system `pkgs`.
 - **IFD is banned throughout, and that is load-bearing elsewhere.** It is what closes the
   auto-classification route in [0023](0023-no-classification-of-home-content.md).
+- **The greeter is the same flow at a login prompt.** It authenticates on the member's identity,
+  verifies the same signature with the same verifier, selects from the same published index, and
+  fetches, builds and activates with the follow's own programs — the same `contract.homeBuilder`, the
+  same mode check, the same backup extension. What it adds is only what a walk-up seat lacks: no pin,
+  so the account is provisioned at runtime with the safe set. It differs in one setting: it tries an
+  unreachable source once, because a person is waiting at the prompt and can try again.
 
 ## Considered alternatives
 
 - **Keep inline eval for hosts that want hard package enforcement** — retained for a while, then
-  deleted with zero callers. Its stated value was that the host evaluates the home live, so a denied
-  program cannot be present; but package restriction was never host-enforceable with daemon access
-  ([0016](0016-program-scope.md)), which is precisely *why* pre-built is the coherent choice. System
-  effects — groups, privilege — are controlled equally well by the pre-built path.
-- **Let the host build the user's home from source at switch time** — rejected: it reintroduces
-  user-Nix evaluation on the host, which is the thing being removed.
+  deleted with zero callers. Package restriction was never host-enforceable with daemon access
+  ([0016](0016-program-scope.md)), which is precisely *why* the user owning content is coherent.
+- **Pin a pre-built home through the host's lock** — the 2026-08 decision, reversed here. It kept
+  the host accepting content it does not own, every change rebuilt every system the user was bound
+  on, and reading it evaluated user Nix inside the system evaluation. Automating the bump fixes
+  only the toil.
+- **A pinned home as an opt-out, or as a first-boot floor** — rejected: two meanings for the pin,
+  for a case (a machine that has never reached its source) that is rare and heals itself.
+- **Don't pin at all; provision accounts at runtime** — rejected. Privilege is build-time-only;
+  identity decides who logs in to accounts that may hold `sudo`, so following it would hand the
+  publishing key every host's access; and a host whose own account comes from a source it serves
+  would lock itself out whenever that source is down.
+- **A periodic timer** — rejected: it swaps homes mid-session for no reason the handshake has.
+  Boot, login and on demand are the three moments.
+- **Substitute published store paths from a cache** — rejected: it makes a cache part of the
+  contract, and the source is enough.
+- **A separate branch, repo or URL for the index** — rejected: the flake URL stays the user's one
+  address, and the index travels with what it describes.
+- **Git commit signatures** — rejected: a second trust mechanism beside the tree signature a greeter
+  already verifies against host-pinned signers.
+- **Build the home from source inside the host's system evaluation** — rejected: that is inline
+  evaluation again. A follow builds in an evaluation of its own, after verifying the tree, under the
+  pinned posture.

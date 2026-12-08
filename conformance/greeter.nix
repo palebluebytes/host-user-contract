@@ -12,6 +12,8 @@
   safeSet,
   tier1EvalConfig,
   renderNixConfig,
+  # The producer's `contract-sign`, so the Tier-1 fixture is signed exactly as `publish` signs.
+  mkSourceTools,
 }:
 let
   inherit (toolkit) eval;
@@ -26,7 +28,7 @@ let
       {
         contract.modes = modes;
         contract.greeter.enable = true;
-        contract.greeter.homeBuilder = "/run/current-system/sw/bin/true";
+        contract.homeBuilder = "/run/current-system/sw/bin/true";
       }
     ];
   # A seat WITH a display, and one without. The pair is the point: what a greeter offers a stranger
@@ -61,11 +63,16 @@ let
         nativeBuildInputs = [
           authScript
           pkgs.openssh
+          (mkSourceTools pkgs).sign
         ];
       }
       ''
         export HOME=$PWD
-        src=${portableSrc}
+        # A SOURCE holds members under `users/<u>/` (ADR-0011): the portable user's real identity,
+        # laid out as a users repo lays it out.
+        mkdir -p src/users/${portableName}
+        cp ${portableSrc}/identity.json src/users/${portableName}/identity.json
+        src=$PWD/src
 
         echo "# right password ⇒ accepts"
         printf '%s\n' '${referenceSecret}' \
@@ -94,8 +101,8 @@ let
         #     posture, and the branch a roaming user from a private repo will arrive with.
         # A format-handling regression on either therefore cannot pass conformance unnoticed. The
         # cleartext is the same canonical secret; only the stored format differs.
-        mkdir sha512-src
-        cat > sha512-src/identity.json <<'IDENTITY'
+        mkdir -p sha512-src/users/sixto
+        cat > sha512-src/users/sixto/identity.json <<'IDENTITY'
         {
           "name": "Sha512 Fixture",
           "username": "sixto",
@@ -116,24 +123,36 @@ let
           echo "FAIL: a wrong password was accepted against the sha512crypt fixture" >&2; exit 1
         fi
 
-        # --- Tier 1: the repo must be SIGNED by a host-trusted key ---
-        # Build a signed source: the example identity.json + an SSH signature over the tree
-        # manifest (exactly what the auth script recomputes and verifies), plus the allowed-signers
-        # file a host would derive from contract.greeter.trustedSigners.
+        # --- Tier 1: the member must be PUBLISHED by a host-trusted key ---
+        # A published source: the member's directory with its index, the root flake.nix and
+        # flake.lock, and the member's signature over that signed set — made by the producer's own
+        # `contract-sign`, and checked by the shared `contract-verify` inside the auth script.
         ssh-keygen -q -t ed25519 -N "" -C trusted -f trusted
         ssh-keygen -q -t ed25519 -N "" -C attacker -f attacker
-        mkdir signed
-        cp "$src/identity.json" signed/identity.json
-        manifest=$(cd signed && find . -type f ! -name contract.sig -print0 | sort -z | xargs -0 sha256sum)
-        printf '%s' "$manifest" > manifest.txt
-        ssh-keygen -Y sign -f trusted -n contract manifest.txt
-        cp manifest.txt.sig signed/contract.sig
+        mkdir -p signed/users/${portableName}
+        cp src/users/${portableName}/identity.json signed/users/${portableName}/identity.json
+        echo '{}' > signed/users/${portableName}/published.json
+        echo '{ outputs = _: { }; }' > signed/flake.nix
+        echo '{}' > signed/flake.lock
+        (cd signed && contract-sign ${portableName} ../trusted)
         printf '* %s\n' "$(cat trusted.pub)" > trusted-signers
         printf '* %s\n' "$(cat attacker.pub)" > attacker-signers
+        printf '${portableName} %s\n' "$(cat trusted.pub)" > principal-signers
+        printf 'somebody-else %s\n' "$(cat trusted.pub)" > other-principal-signers
 
-        echo "# tier1: a host-trusted signature over the repo ⇒ accepts"
+        echo "# tier1: a host-trusted signature over the member's signed set ⇒ accepts"
         printf '%s\n' '${referenceSecret}' \
           | contract-greeter-auth signed ${portableName} tier1 trusted-signers
+
+        echo "# tier1: the key pinned for THIS principal ⇒ accepts"
+        printf '%s\n' '${referenceSecret}' \
+          | contract-greeter-auth signed ${portableName} tier1 principal-signers
+
+        echo "# tier1: the same key pinned only for ANOTHER principal ⇒ rejects"
+        if printf '%s\n' '${referenceSecret}' \
+          | contract-greeter-auth signed ${portableName} tier1 other-principal-signers 2>/dev/null; then
+          echo "FAIL: a key pinned for somebody else published this member" >&2; exit 1
+        fi
 
         echo "# tier1: a signature by an UNTRUSTED key ⇒ rejects"
         if printf '%s\n' '${referenceSecret}' \
@@ -145,6 +164,13 @@ let
         if printf '%s\n' '${referenceSecret}' \
           | contract-greeter-auth "$src" ${portableName} tier1 trusted-signers 2>/dev/null; then
           echo "FAIL: an unsigned repo was accepted at tier1" >&2; exit 1
+        fi
+
+        echo "# tier1: a change to the member after signing ⇒ rejects (pushing is not publishing)"
+        echo unsigned > signed/users/${portableName}/later
+        if printf '%s\n' '${referenceSecret}' \
+          | contract-greeter-auth signed ${portableName} tier1 trusted-signers 2>/dev/null; then
+          echo "FAIL: a member changed after signing was accepted at tier1" >&2; exit 1
         fi
 
         echo "eval-free auth flow OK" ; touch $out
@@ -221,10 +247,10 @@ in
       ok = !greeterUnbound.services.greetd.enable;
     }
     {
-      name = "greeter: enabling it wires greetd to the contract bind command";
+      name = "greeter: enabling it wires greetd to the contract login UI";
       ok =
         greeterBound.services.greetd.enable
-        && lib.hasInfix "contract-greeter-bind" greeterBound.services.greetd.settings.default_session.command;
+        && lib.hasSuffix "/bin/contract-greeter" greeterBound.services.greetd.settings.default_session.command;
     }
     {
       # The runtime affordance is FIXED to the safe set — not an operator choice,
@@ -274,10 +300,10 @@ in
       ) greeterBound.environment.systemPackages;
     }
     {
-      # The home BUILD is the host's binding ("the host supplies only bindings") —
-      # null by default because it needs home-manager, which the contract does not depend on.
-      name = "greeter: the home builder is an unbound host binding (null by default)";
-      ok = greeterUnbound.contract.greeter.homeBuilder == null;
+      # The home BUILD is the host's binding, shared with following: null by default, which builds
+      # the source's own contractPackage for the selected mode — what a follow builds (ADR-0011).
+      name = "greeter: the home builder is the contract's shared binding, null (the default builder) unless bound";
+      ok = greeterUnbound.contract.homeBuilder == null;
     }
     {
       # The contract PINS the Tier-1 eval posture. accept-flake-config=false is the

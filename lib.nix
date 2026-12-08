@@ -8,8 +8,9 @@
 #              reads that index, selects the mode this host runs, and realizes the account.
 #
 # `mkContractUser`/`mkContractUsers`/`mkContractHome` sit under the fleet for producers whose bake
-# is not a full cross-product; `mkContractPackage`/`mkContractPackageForHome`/`bindContractPackage`
-# are the INTERNAL package-level kernels every public entry point speaks through.
+# is not a full cross-product; `mkContractPackage`/`mkContractPackageForHome` are the INTERNAL
+# package-level kernels every public entry point speaks through, and `bindAccount` is the bind with
+# its one read (`readMember`) taken out.
 {
   lib,
   registry,
@@ -20,6 +21,12 @@
   # The one completion of identity.nix's defaults (./identity-json.nix). Injected like `grantLib`
   # so the bind's write site and the loader share one owner of "what a user with no sshKey has".
   resolveIdentity,
+  # The identity.json loader, for a bind reading a member's identity straight out of a pinned
+  # source (./identity-json.nix).
+  loadIdentity,
+  # The published-index schema owner (./published.nix) and following (./follow.nix).
+  published,
+  follow,
   # How this file phrases every refusal (./diagnostics.nix): one prefix rule, one list rendering,
   # one vacuity rationale. Sites below hand facts, never punctuation. INJECTED rather than imported
   # here, exactly as `grantLib` is, so the module the conformance suite unit-tests through
@@ -56,7 +63,10 @@ let
   # true; }` read as well as it does. The price is a name collision that has to be impossible
   # rather than unlikely, so the invariant below makes it unwriteable: adding a feature named
   # `source` fails the contract's own eval, not a consumer's (ADR-0015).
-  bindSettings = [ "source" ];
+  bindSettings = [
+    "source"
+    "url"
+  ];
   # Over an EXPLICIT registry, and SPLIT (see `diagnostics.nix`), for the two reasons `floorOf`
   # below is: the contract's own registry satisfies this by construction, so the failure is only
   # demonstrable against a synthetic one — and this message will be read exactly once, by whoever
@@ -588,8 +598,8 @@ let
       # RESOLVED at the write site, which is the one place every bind funnels through. The host
       # surface is `readOnly` and carries no option defaults (modules.nix), so an incomplete record
       # leaves the optional fields with no value at all — and `accountPlan` reads `sshKey` and
-      # `trustedKeys` off every account. A caller handing a raw identity (`bindContractPackage` is
-      # given one directly) therefore cannot be asked to remember; idempotent, so a record that
+      # `trustedKeys` off every account. A caller handing a raw identity (`bindAccount` is given
+      # one directly) therefore cannot be asked to remember; idempotent, so a record that
       # already came through `loadIdentity` passes untouched (ADR-0005).
       identity = resolveIdentity identity;
       granted = grants;
@@ -1389,183 +1399,110 @@ let
       # was going to be looked up under anyway — never a re-keying.
       packages = lib.mapAttrs (sys: b: b.packages.${sys}) bindings;
       contractUsers = lib.mapAttrs (sys: b: b.contractUsers.${sys}) bindings;
+      # `<user>` — each member's PUBLISHED INDEX (./published.nix): the binding index as data, per
+      # system, with no store path in it. A users repo writes it to `users/<user>/published.json`
+      # and signs it with the rest of the member's directory; a host binds the account from the
+      # file and never evaluates this. Rendering it forces no home.
+      published = lib.mapAttrs (
+        n: _:
+        published.renderPublished (
+          lib.filterAttrs (_: e: e != null) (
+            lib.mapAttrs (sys: b: b.contractUsers.${sys}.${n} or null) bindings
+          )
+        )
+      ) members;
     };
 
   # ── THE CONSUMER ─────────────────────────────────────────────────────────────────────────────
 
-  # bindContractPackage: the INTERNAL package-level kernel `bindContractUser` binds through. It
-  # reads the already-built manifest from a pinned store path and realizes the account. No
-  # home-manager dependency. Returns a NixOS module the host imports.
-  #
-  # `contractPackage` must be a realized store path at eval time — in the pre-built workflow it is
-  # a pinned flake input already in the store, so reading its JSON is a plain `builtins.readFile`,
-  # not IFD. The module references `pkgs` (the host's NixOS pkgs) to build the package-policy
-  # profile when `contract.packagePolicy.allowedPrograms` is non-empty.
-  #
-  # `runs` is the modes THIS HOST runs, derived from its affordances by the caller — the coupling
-  # guard below is its only reader, and it takes the set rather than deriving it so this kernel
-  # stays a pure function of what it is handed. REQUIRED, with no permissive default: the guard
-  # exists for exactly this path, so a default that let a caller opt out would make it inert
-  # precisely where it is the only thing looking.
-  bindContractPackage =
-    {
-      contractPackage,
-      identity,
-      runs,
-      grants ? { },
-    }:
-    { config, pkgs, ... }:
-    let
-      inherit (identity) username;
-      # Read the pinned manifest THROUGH the schema owner, so this consumer never spells the field
-      # set or the filename itself.
-      parsed = manifest.readManifest "${contractPackage}/${manifest.manifestFileName}";
-      allowedPrograms = config.contract.packagePolicy.allowedPrograms;
-      userPackages = parsed.packages;
-      approvedNames = lib.filter (n: lib.elem n allowedPrograms) userPackages;
-      approvedPkgs = lib.filter (p: p != null) (map (n: pkgs.${n} or null) approvedNames);
-      # THE COUPLING GUARD: a host may activate a home only if it actually RUNS the mode that home
-      # was built for. `bindContractUser`'s selection satisfies it by construction, so this is
-      # defense-in-depth for the internal path where the kernel is called directly.
-      #
-      # It is the mode rather than the grant because that is what a bind cannot fix: a grant not
-      # conferred degrades silently by design, whereas a home built for a graphical session,
-      # activated on a machine with no display, is a worse answer than an error naming the mismatch.
-      guard = diag.must {
-        ok = lib.elem parsed.mode runs;
-        who = "bindContractPackage";
-        problem =
-          "the home selected for ${showName username} was built for mode "
-          + "${showName parsed.mode}, which this host does not run (it runs ${showList runs})";
-        why =
-          "A mode is what the home IS, not something a bind confers, so activating it on a host "
-          + "that cannot run it degrades into a session the user cannot use.";
-        fix =
-          "Afford the feature that mode is run under, or bind a user that runs in a mode this host "
-          + "runs.";
-      };
-    in
-    {
-      # The guard rides the account VALUE, not a wrapping `assert` on this whole attrset: when
-      # `contractPackage` is SELECTED from config, a top-level `assert` would force the manifest
-      # read while the module system merely probes this module for unrelated options (e.g.
-      # `nixpkgs.*` to build `pkgs`), and that read — reaching back through the config-derived
-      # package into `pkgs` — is an infinite recursion. Attached to the account, the guard fires
-      # whenever `contract.users.<u>` is read (always, via the realization) but never during bare
-      # option-key probing. Still a hard eval error on violation.
-      contract.users.${username} =
-        assert guard;
-        mkUserAccount {
-          inherit identity grants;
-          mode = parsed.mode;
-        };
-      # A login session that PERSISTS past activation: the home's user systemd services (sd-switch,
-      # sops-nix) must keep running after the `runuser -l` activation exits, so the binding lingers
-      # the user itself rather than leaving it a per-seat "should".
-      users.users.${username}.linger = true;
-      # A systemd oneshot service (not system.activationScripts) so it runs after PAM is
-      # configured. activationScripts run during the initrd activation phase where runuser/su
-      # cannot open /etc/pam.conf yet — a oneshot service executes post-boot under the full
-      # systemd environment where PAM is ready. Before= ensures the service completes before
-      # multi-user.target, so callers waiting on that target see the home as activated.
-      systemd.services."contract-activate-${username}" = {
-        description = "Activate contract package for ${username}";
-        wantedBy = [ "multi-user.target" ];
-        before = [ "multi-user.target" ];
-        after = [ "local-fs.target" ];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          # Run the home activation inside a real LOGIN session for the user (root → `runuser -l`),
-          # NOT as `User=<u>` with a bare HOME. A REAL home-manager `activate` needs USER, a login
-          # PATH, and — for its sd-switch/reloadSystemd step — a running user systemd manager plus
-          # XDG_RUNTIME_DIR, all of which pam_systemd provisions on a login session.
-          ExecStart = "${pkgs.util-linux}/bin/runuser -l ${username} -c ${contractPackage}/activate";
-        }
-        // (
-          if allowedPrograms != [ ] then
-            let
-              profileEnv = pkgs.buildEnv {
-                name = "contract-profile-${username}";
-                paths = approvedPkgs;
-                ignoreCollisions = true;
-              };
-            in
-            {
-              # After activate, replace ~/.nix-profile with the host-built policy profile
-              # (intersection of allowedPrograms and the user's manifest packages), as the user.
-              ExecStartPost = "${pkgs.util-linux}/bin/runuser -l ${username} -c '${pkgs.coreutils}/bin/ln -sfn ${profileEnv} /home/${username}/.nix-profile'";
-            }
-          else
-            { }
-        );
-      };
-    };
-
-  # bindContractUser: the turnkey HOST-SIDE bind, and the ENTIRE host-facing surface of this
-  # contract. One call per user:
+  # bindContractUser: the turnkey HOST-SIDE bind. One call per user:
   #
   #   contract.lib.bindContractUser {
-  #     source      = users;
+  #     source      = users;   # the PINNED source tree (a non-flake input)
+  #     url         = "git+ssh://…/users.git";   # where its newest signed tree is fetched
   #     username    = "ada";
   #     affordances = { containers = true; };
   #   }
   #
-  # It returns a NixOS module that walks ADR-0015's four steps:
-  #   1. infers `system` from the host's own `pkgs`, and reads the user's binding index off the
-  #      pinned `source` (`contractUsers.<sys>.<user>`, the pure data the producer emitted);
-  #   2. reads the MODES this machine runs (ADR-0009);
-  #   3. SELECTS the mode (ADR-0013);
-  #   4. GRANTS what it afforded. Note what is NOT here: nothing about a display. A graphical
-  #      session's input groups follow the selected MODE, so an ordinary desktop user's bind
-  #      carries no affordances at all;
-  #   5. delegates to the internal `bindContractPackage` kernel with the selected home, the grant,
-  #      the index-supplied identity, and the run set its coupling guard checks against.
+  # A BIND BINDS AN ACCOUNT, NEVER A HOME (ADR-0011). It returns a NixOS module that:
+  #   1. reads the user's identity and published index out of the pinned source — plain data, so
+  #      the host's system evaluation runs none of the user's Nix and imports no derivation;
+  #   2. reads the MODES this machine runs (ADR-0009) and SELECTS one (ADR-0013);
+  #   3. GRANTS what it afforded and realizes the account;
+  #   4. splices in FOLLOWING (./follow.nix): the home is the source's newest tree signed by a key
+  #      this host pins for the user, built under the pinned posture and activated as the user.
   #
-  # THE AFFORDANCES RIDE THE BIND (ADR-0009): stated at the one site that already names the user,
-  # with no host-level default for either to silently inherit.
+  # The pin therefore decides who the account is and what it may do, and moves only when that
+  # changes. What the home contains is the user's to publish.
   bindContractUser =
     {
-      # WHERE this user comes from: anything publishing `contractUsers.<system>.<user>`. Usually a
-      # pinned users flake, but nothing here requires a flake — the conformance suite hands it a
-      # plain attrset, which is why the argument is not called `usersFlake`.
       source,
+      url ? null,
       username,
-      # `{ <feature> = bool; }` — what this host is willing to confer on THIS user. Typed against
-      # the registry below rather than by the module system, because it is a function argument
-      # rather than an option; an unknown feature name is a typo in the host's own repo and must
-      # not silently become "affords nothing".
       affordances ? { },
     }:
-    # Apply the inner bindContractPackage module to the current module args and return its config,
-    # rather than returning it via `imports`: the selected home depends on `pkgs`, and an `imports`
-    # list that depends on the module fixpoint is an infinite recursion. Splicing the inner
-    # module's config in directly is legal because it defines only config (no options, no imports)
-    # and merely READS config values.
+    bindAccount (
+      readMember { inherit source username; }
+      // {
+        inherit url username affordances;
+      }
+    );
+
+  # A file in a source. A PATH source stays a path, so reading it never needs it copied into the
+  # store first (a lazy-trees evaluation that copies nothing — `nix flake check` — cannot read a
+  # path's virtual store copy); a flake input, or any string, is its store path.
+  atSource = source: rel: if builtins.isPath source then source + "/${rel}" else "${source}/${rel}";
+
+  # readMember: the bind's whole READ of a pinned source — one user's identity and published index,
+  # as data, with the missing index a named refusal. Everything after it works on data, so the
+  # conformance suite drives `bindAccount` with fabricated members and proves this reader
+  # separately, against a committed source tree.
+  readMember =
+    { source, username }:
+    let
+      memberDir = atSource source (published.memberDirOf username);
+      indexFile = atSource source (published.publishedIndexOf username);
+    in
+    {
+      identity = loadIdentity (identityFileIn memberDir);
+      index =
+        if builtins.pathExists indexFile then
+          published.readPublished indexFile
+        else
+          diag.stop {
+            who = "bindContractUser";
+            problem = "the pinned source holds no published index for ${showName username} (${published.publishedIndexOf username})";
+            why =
+              "A host binds an account only for a user who has PUBLISHED: the index is what lets it "
+              + "realize the account without evaluating the user's Nix.";
+            fix = "Publish the user in the users repo, then move this host's pin to that commit.";
+          };
+    };
+
+  # bindAccount: the bind over DATA — a member as `readMember` returns it, the URL its home is
+  # followed from, and what this host affords. Internal: a host reaches it only through
+  # `bindContractUser`, which is why its refusals say `who = "bindContractUser"` — a diagnostic names
+  # the function the host called, not the one that happened to notice.
+  bindAccount =
+    {
+      identity,
+      index,
+      url ? null,
+      username,
+      affordances ? { },
+    }:
     { config, pkgs, ... }:
     let
-      # The host's platform, inferred from the host's own pkgs. Everything this module selects from
-      # `system` (the index lookup, hence identity/home) lands in config VALUES, never in this
-      # module's top-level option KEYS — so probing the module for an unrelated option (`nixpkgs.*`,
-      # to build `pkgs` itself) never forces `system` and there is no config↔pkgs cycle.
       system = pkgs.stdenv.hostPlatform.system;
-      index =
-        source.contractUsers.${system}.${username} or (diag.stop {
+      entry =
+        index.systems.${system} or (diag.stop {
           who = "bindContractUser";
-          problem = "that source publishes no binding index for ${showName username} on ${showName system}";
-          fix = "Does it publish `contractUsers.${system}` — and does it hold this user?";
+          problem = "${showName username}'s published index says nothing about ${showName system}";
+          fix = "Does the users repo's home matrix build for ${showName system}?";
         });
       affordedNames = grantedNamesOf affordances;
-      # The modes this MACHINE runs, from the capability it declared once. Deliberately NOT a
-      # function of `affordances`: what a box can run is a fact about the box, and what an account
-      # may DO is a decision about a person. Reading them from one namespace made a display look
-      # like a privilege.
       runs = runsWith config.contract.modes;
-      publishedNames = lib.attrNames index.contractPackages;
-      # …and the mode it binds this user in. The guard rides `mode` rather than the module head:
-      # everything selected from `system` must stay inside a config VALUE, or probing the module
-      # for an unrelated option forces `system` before `pkgs` exists and the cycle reopens. Riding
-      # `mode` also gets the ordering for free — it is forced before selection's own refusals.
+      signers = config.contract.trustedSigners.${username} or [ ];
       mode =
         assert diag.mustAll
           (bindModeUnguarded {
@@ -1575,43 +1512,67 @@ let
               affordances
               runs
               ;
-            userModes = index.modes;
-            published = publishedNames;
-            excluded = index.excludedModes or [ ];
+            userModes = entry.modes;
+            published = entry.homes;
+            excluded = entry.excludedModes or [ ];
           }).checks;
+        assert diag.must {
+          ok = identity.username == username;
+          who = "bindContractUser";
+          problem = "${showName username}'s identity.json names ${showName identity.username}";
+          fix = "The member directory and the identity's username are one answer; make them agree.";
+        };
         selectModeOver {
           who = "bindContractUser";
           subject = username;
           floor = floorMode;
           inherit runs;
-          published = publishedNames;
+          published = entry.homes;
         };
     in
+    assert diag.must {
+      ok = url != null;
+      who = "bindContractUser";
+      problem = "${showName username} is bound with no `url` to follow";
+      why = "Every bound home is a followed home; the pin decides the account and nothing else.";
+      fix = "Pass the source's flake URL — `url = \"git+ssh://…\";` — beside `source`.";
+    };
     lib.mkMerge [
-      (
-        (bindContractPackage {
-          contractPackage = index.contractPackages.${mode};
-          inherit (index) identity;
-          grants = grantsOf affordedNames;
-          inherit runs;
-        })
-        { inherit config pkgs; }
-      )
-      # The selected mode's PARAMETERS, carried onto the account so the seat-wide facts that
-      # depend on them (the requested desktops, ADR-0030) derive from the accounts alone. Inside a
-      # config VALUE, like every other read of `system`.
-      #
-      # THE ONE place a missing parameter is normalised: projected onto the mode registry's own
-      # parameter set, each one the index does not carry taking the registry's default. So an index
-      # baked before `modeParams` existed reads as a user who declared nothing, and every reader
-      # downstream sees the mode's full parameter set or none at all.
       {
-        contract.users.${index.identity.username}.modeParams =
-          let
-            defaults = lib.mapAttrs (_: o: o.default) (modeRegistry.${mode}.options or { });
-          in
-          defaults // lib.intersectAttrs defaults (index.modeParams.${mode} or { });
+        # Forcing the MODE first means any read of the account runs the bind's refusals: a bind
+        # that refuses cannot half-realize an account whose grant still reads fine.
+        contract.users.${username} = builtins.seq mode (
+          assert lib.assertMsg (signers != [ ]) (
+            "contract: bindContractUser: ${username}'s home is followed, but this host pins no "
+            + "signer for that principal. Set `contract.trustedSigners.${username} = [ \"ssh-ed25519 …\" ];` — "
+            + "a source cannot vouch for itself (ADR-0019)."
+          );
+          (mkUserAccount {
+            inherit identity mode;
+            grants = grantsOf affordedNames;
+          })
+          // {
+            # The selected mode's PARAMETERS, projected onto the registry's own parameter set so a
+            # parameter the index does not carry takes the registry's default (ADR-0030).
+            modeParams =
+              let
+                defaults = lib.mapAttrs (_: o: o.default) (modeRegistry.${mode}.options or { });
+              in
+              defaults // lib.intersectAttrs defaults (entry.modeParams.${mode} or { });
+          }
+        );
       }
+      (follow.followConfig {
+        inherit
+          pkgs
+          username
+          url
+          mode
+          signers
+          ;
+        homeBuilder = config.contract.homeBuilder;
+        inherit (config.contract.packagePolicy) allowedPrograms;
+      })
     ];
 
   # THE BIND'S OWN REFUSALS, as data — what a bind (declarative, or the greeter's) checks BEFORE it
@@ -1732,9 +1693,12 @@ let
   # case where a host does not have to choose (ADR-0015).
   bindContractUsers =
     {
-      # The default source — anything publishing `contractUsers.<system>.<user>`. Optional only
+      # The default source — a PINNED source tree (a non-flake input), read as data. Optional only
       # because every user may name its own.
       source ? null,
+      # The default URL a bound home is FOLLOWED from — the same source, unpinned. Per-user
+      # overridable beside `source`.
+      url ? null,
       # `{ <user> = { <feature> = bool; …settings }; }`. An entry may be empty: on a machine that
       # declares its own modes, an ordinary desktop user needs nothing afforded at all.
       users ? { },
@@ -1749,6 +1713,27 @@ let
       # No `system` is read here, deliberately — see `publishedByDefault`. Each per-user bind reads
       # its own, inside a config value, where it is safe.
       #
+      # WHERE each user's home is followed from: its own `url`, else the default — but only when it also
+      # takes the default SOURCE. A user who names their own source and no URL would otherwise follow
+      # the default repo's tree while being bound from another's: `url` is the same source, unpinned.
+      urlFor =
+        name:
+        let
+          own = users.${name} or { };
+        in
+        own.url or (
+          if own.source or null == null then
+            url
+          else
+            diag.stop {
+              who = "bindContractUsers";
+              problem = "${showName name} names its own `source` but no `url` to follow its home from";
+              why =
+                "A user's `url` is their source, unpinned. The default `url` follows the default "
+                + "source, so it cannot stand in for a source this user names for themselves.";
+              fix = "Give the entry the URL its source is fetched from — `${name} = { source = …; url = \"git+ssh://…\"; };`.";
+            }
+        );
       # WHERE each user comes from: its own `source` if it named one, else the default. Stated once
       # so the two guards below and the bind itself cannot disagree about it.
       sourceFor =
@@ -1788,7 +1773,11 @@ let
         if source == null then
           [ ]
         else
-          lib.attrNames (lib.foldl' (a: b: a // b) { } (lib.attrValues (source.contractUsers or { })));
+          lib.attrNames (
+            lib.filterAttrs (
+              n: t: t == "directory" && builtins.pathExists (atSource source (published.publishedIndexOf n))
+            ) (builtins.readDir (atSource source "users"))
+          );
       names = lib.unique ((lib.optionals all publishedByDefault) ++ lib.attrNames users);
       # An entry's AFFORDANCES: everything in it that is not a bind setting. The guard below is what
       # makes that subtraction safe to read — a key that is neither is named, rather than quietly
@@ -1829,6 +1818,7 @@ let
         name:
         (bindContractUser {
           source = sourceFor name;
+          url = urlFor name;
           username = name;
           affordances = affordancesOf name;
         })
@@ -1852,6 +1842,8 @@ in
     selectionUnguarded
     homeMatrixUnguarded
     bindModeUnguarded
+    bindAccount
+    readMember
     runsWith
     evalUserFile
     enabledModesOf
@@ -1916,7 +1908,6 @@ in
   inherit
     mkContractPackage
     mkContractPackageForHome
-    bindContractPackage
     mkMembers
     mkContractUser
     mkContractUsers

@@ -83,10 +83,11 @@ mis-read. Add a field quietly under `fix:` and old packages will be accepted by 
 expects it. `manifest.nix` says so at the point of the decision, and AGENTS.md says so where commits
 are written.
 
-The strictness is also nearly free in the topology this contract recommends: a host writes
-`users.inputs.contract.follows = "contract"`, which overrides the users repo's own contract pin, so
-the manifest is written and read by the *same* contract evaluation. `examples/fleet` does exactly
-this.
+A host's `users.inputs.contract.follows = "contract"` (which `examples/fleet` writes) keeps the
+pin's reading in step, but not a followed home's ([0011](0011-prebuilt-binding-mode.md)): the host
+builds that from the source's own lock, so its manifest is written by the contract the *source*
+pins. A user stays on a host's line by updating their own contract and publishing again; a host on
+a newer line refuses the home by name until they do, and keeps the one the account runs.
 
 ### Release-please keeps the fixtures in step, and the check fails loudly if it does not
 

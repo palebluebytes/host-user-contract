@@ -5,12 +5,19 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     contract.url = "path:../..";
     contract.inputs.nixpkgs.follows = "nixpkgs";
-    # The user fleet, consumed exactly as a real host consumes a users repo: as a flake input
-    # whose per-user `<u>-contractPackage` outputs this fleet binds. nixpkgs follows so there is
-    # ONE nixpkgs across contract, users, and this fleet.
-    users.url = "path:../users";
-    users.inputs.nixpkgs.follows = "nixpkgs";
-    users.inputs.contract.follows = "contract";
+    # The user fleet, consumed exactly as a real host consumes a users repo: PINNED as a plain
+    # source tree, never as a flake (ADR-0011). A bind reads each member's identity and published
+    # index out of it as data; the homes are followed from `usersUrl` below, at runtime.
+    users = {
+      url = "path:../users";
+      flake = false;
+    };
+    # The SAME repo as a flake, for the greeter integration test alone: it hands the greeter's
+    # provisioning step a real home built ahead of time, which only the flake can build here. No
+    # host binds anything from it.
+    usersFlake.url = "path:../users";
+    usersFlake.inputs.nixpkgs.follows = "nixpkgs";
+    usersFlake.inputs.contract.follows = "contract";
   };
 
   outputs =
@@ -18,6 +25,7 @@
       nixpkgs,
       contract,
       users,
+      usersFlake,
       ...
     }:
     let
@@ -25,9 +33,22 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
 
+      # Where a bound home is FOLLOWED from: the users repo's own address, unpinned. Never fetched
+      # by these eval checks; a real fleet names its forge here.
+      usersUrl = "git+https://forge.example.invalid/reference/users.git";
+
+      # The key that publishes the reference users' homes. One person holds it for every member,
+      # which adds nothing to the write access they already have (ADR-0011, "Who may publish").
+      # A placeholder: nothing here verifies a signature.
+      publisherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReferencePublisherPlaceholderKey000 reference-publisher";
+
       # Host boilerplate shared by every machine (not part of any "example" — just enough to boot
-      # an eval): tmpfs root, no bootloader.
+      # an eval): tmpfs root, no bootloader. Plus the fleet's one signer pin: every member of the
+      # users repo is published by the same key, so every host pins it for each of them.
       commonBase = {
+        contract.trustedSigners = lib.genAttrs (lib.attrNames (builtins.readDir "${users}/users")) (_: [
+          publisherKey
+        ]);
         system.stateVersion = "25.11";
         nixpkgs.hostPlatform = system;
         boot.loader.grub.enable = false;
@@ -53,7 +74,7 @@
           modules = [
             contract.nixosModules.default
             commonBase
-            (import hostFile { inherit contract users; })
+            (import hostFile { inherit contract users usersUrl; })
           ];
         };
 
@@ -73,8 +94,8 @@
         # counterpart to the synthetic suite's adversarial probes.
         fleet-eval = import ./checks.nix {
           inherit lib pkgs nixosConfigurations;
-          # The users repo itself, so a claim can read the BINDING INDEX the way a host does —
-          # as published data, without opening a built home.
+          # The pinned users tree, so a claim can read the PUBLISHED INDEX the way a host does —
+          # as data, without opening a built home.
           inherit users system;
           # The report the contract's own suite reports through, so this fleet and the oracle say
           # what they found in one voice rather than two look-alike copies.
@@ -112,7 +133,7 @@
           mode = "gui";
           # The nested `homes` output, exactly as a greeter's `homeBuilder` reaches it:
           # `homes.<system>.<user>.<mode>`.
-          homeActivation = users.homes.${system}.ada.${mode}.activationPackage;
+          homeActivation = usersFlake.homes.${system}.ada.${mode}.activationPackage;
           identityJson = "${users}/users/ada/identity.json";
           username = "ada";
         };

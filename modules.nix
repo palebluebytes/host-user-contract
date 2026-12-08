@@ -115,8 +115,30 @@
 
       options.contract.exposed = lib.mkEnableOption "an exposed/agent-facing host — a plain fact a host operator records; the contract enforces nothing on it";
 
-      # The host's half of program scope (ADR-0016): after contractPackage activation a bind
-      # replaces ~/.nix-profile with the INTERSECTION of this list and the user's package manifest.
+      # WHO MAY PUBLISH A HOME HERE, per principal (ADR-0011, ADR-0019). A bound home is the
+      # source's newest tree carrying a signature by one of these keys for that user; a source
+      # cannot vouch for itself, so the host names the keys. Required for every bound user.
+      options.contract.trustedSigners = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+        default = { };
+        example = {
+          ada = [ "ssh-ed25519 AAAA… ada publish" ];
+        };
+        description = "Per user, the SSH public keys whose signature over that user's published directory this host accepts. A followed home is built only from a tree one of them signed.";
+      };
+
+      # HOW a home is built from a source — a followed home and a greeter login alike:
+      # `<builder> <src> <username> <mode>`, printing a store path with `activate` in it, run with
+      # the pinned posture as NIX_CONFIG. Null takes the contract's default: the source's own
+      # contractPackage for the mode.
+      options.contract.homeBuilder = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = "Builder for followed homes and greeter logins, called as `<builder> <src> <username> <mode>` under the pinned eval posture. Null uses the contract's default, which builds the source's contractPackage for the mode.";
+      };
+
+      # The host's half of program scope (ADR-0016): after each FOLLOW the profile is replaced with
+      # the INTERSECTION of this list and the followed home's package manifest.
       # An empty list (the default) means no package policy at all — the profile is left as
       # activated. Each name resolves to `pkgs.<name>` from the host's pin, and an unknown name is
       # silently dropped.

@@ -34,11 +34,11 @@ or decides wayland versus x11.**
   shape that needs a shared display surface* ([0009](0009-host-declares-modes.md)). What the host
   brings up in response is entirely its own.
 
-## The choice travels in the binding index, not in the home
+## The choice travels in the published index, not in the home
 
 A desktop name is a **parameter of a mode**, which makes it a fact about the *user* — so it is
-published where every other fact about a user is published: the binding index,
-`contractUsers.<system>.<user>.modeParams.<mode>`
+published where every other fact about a user is published: the published index,
+`users/<user>/published.json` at `.systems.<system>.modeParams.<mode>`
 ([0011](0011-prebuilt-binding-mode.md)). A reader that has selected a mode looks that mode's
 parameters up and finds them, having built nothing and opened nothing.
 
@@ -48,8 +48,8 @@ publishes it with no edit in the producer and none in any consumer; a mode that 
 `cli` floor — publishes an empty set, so the mechanism costs a terminal user nothing.
 
 The **session launcher takes the desktop as an argument**, from whoever selected the mode it
-parameterises. On the greeter path the orchestrator reads it in the same restricted-eval `nix eval`
-that reads the user's published modes, one step after selection. An empty or omitted value is the
+parameterises. On the greeter path the orchestrator reads it off the member's published index, the
+same file it selected the mode from, one step after selection. An empty or omitted value is the
 ordinary case and degrades to the seat default, so a caller with nothing to pass passes nothing.
 
 **This was a file, and the file was the mistake.** The contract used to write

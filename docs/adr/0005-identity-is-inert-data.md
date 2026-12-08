@@ -23,8 +23,7 @@ name · email · hashedPassword · sshKey · trustedKeys  optional
 
 The greeter's ordering is the decision in one list:
 
-1. **Fetch the source and its whole input closure** — `nix flake archive`, no flake *output*
-   evaluated, so no user Nix has run.
+1. **Fetch the source** as data — no flake *output* evaluated, so no user Nix has run.
 2. **Authenticate eval-free** — `jq` the identity, re-hash the typed password with libc `crypt`,
    and for a trusted tier verify the tree signature ([0019](0019-host-is-the-trust-anchor.md)).
 3. **Only then** evaluate anything the user wrote.

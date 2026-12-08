@@ -41,7 +41,7 @@ an earlier section — read the sections, not the number ranges.
 
 | ADR | Decision |
 | --- | --- |
-| [0011](0011-prebuilt-binding-mode.md) | The pre-built binding mode: the producer builds homes, the host activates them |
+| [0011](0011-prebuilt-binding-mode.md) | A bind binds an account; the home is followed from the user's signed source |
 | [0012](0012-homes-are-keyed-by-mode.md) | Homes are keyed by mode, and the manifest freezes it |
 | [0013](0013-selection.md) | Selection: `runs ∩ published`, the richest mode wins, the floor is the fallback |
 | [0014](0014-producer-surface.md) | The producer surface, and one name per value |

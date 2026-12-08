@@ -6,17 +6,30 @@ ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
 ## The flow
 
 1. **Prompt** — flake URL, username, password.
-2. **Fetch the source and its whole input closure** (`nix flake archive`) — no flake *output* is
-   evaluated, so no user Nix has run.
-3. **Authenticate eval-free** — `jq` the identity, verify the password with libc `crypt`, and for a
-   trusted tier verify the tree signature ([0019](0019-host-is-the-trust-anchor.md)).
-4. **Select the mode** — the first line of the stranger's Nix ever to run, and it runs the
-   contract's own kernel ([0013](0013-selection.md), [0020](0020-runtime-evaluates-the-kernels.md)).
-5. **Build** the user's own published home for that mode, under the pinned eval posture.
-6. **Provision** — fully realize the account, then start the session.
+2. **Fetch the source** as data, exactly as a follow fetches it — no registry, no cache to answer
+   from — and no flake *output* is evaluated, so no user Nix has run. A stranger typed the URL and
+   the helper is root, so the fetch reaches only what anyone could: a remote source over https (or
+   `github:`, `gitlab:`, `sourcehut:`) or a path already in the store, and none of the host's
+   credentials — no git config, access token, netrc or ssh key. Fetching as a separate unprivileged
+   user was the alternative; it needs that user admitted to the Nix daemon, which a host restricting
+   `allowed-users` would have to arrange by hand.
+3. **Authenticate eval-free** — `jq` the member's `users/<u>/identity.json`, verify the password
+   with libc `crypt`, and for a trusted tier verify the member's signature over the signed tree
+   ([0019](0019-host-is-the-trust-anchor.md)) — the same check a follow makes
+   ([0011](0011-prebuilt-binding-mode.md)).
+4. **Select the mode** from the member's published index — data, signed with the rest of the
+   tree — by the contract's own kernel ([0013](0013-selection.md),
+   [0020](0020-runtime-evaluates-the-kernels.md)). A member with no index has not published, and is
+   refused by name.
+5. **Build** the user's own published home for that mode, under the pinned eval posture — the first
+   line of the stranger's Nix ever to run, built by the follow's own build step
+   (`contract.homeBuilder`, by default the source's own contractPackage), which fetches the input
+   closure first.
+6. **Provision** — fully realize the account and activate the home as a follow does, then start the
+   session.
 
-The fetch step is what makes step 5 coherent: a restricted eval cannot reach the network, so every
-locked input must already be a store path. *Fetch as data, then build restricted* mirrors
+Fetching the input closure before the build is what makes step 5 coherent: a restricted eval cannot
+reach the network, so every locked input must already be a store path. *Fetch as data, then build restricted* mirrors
 *authenticate as data, then run code*.
 
 ## Tiers are a parameter, not a fork
@@ -67,6 +80,11 @@ one.
 So provisioning sets the same hash the auth step already verified, installs the keys, sets GECOS,
 adds the session's groups and enrolls the account in the baseline. **Account realization and home
 activation both complete before the session starts.**
+
+It provisions only accounts that are its own. An account that already exists is touched only if it
+carries the seat's `greeter-users` marker — a walk-up returning. Root, a service account, or an
+account the host declares is refused by name, so a repo claiming that name cannot hand it a new
+password, groups or keys.
 
 ## Consequences
 

@@ -10,13 +10,19 @@
 #     the opposite session, because the hardware differs.
 #   - svc: an account that runs in a terminal and nowhere else, by its own declaration — so even a
 #     seat WITH a display would have no gui home of svc's to select.
-{ contract, users, ... }:
+{
+  contract,
+  users,
+  usersUrl,
+  ...
+}:
 {
   contract.exposed = true;
 
   imports = [
     (contract.lib.bindContractUsers {
       source = users;
+      url = usersUrl;
       users = {
         ada = { };
         svc = { };

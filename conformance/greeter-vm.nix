@@ -25,6 +25,8 @@
   accountPlan,
   greeterAffordances,
   system,
+  # The live contract version, for the fixture indexes (read through `readPublished`).
+  contractVersion,
 }:
 let
   inherit (pkgs) lib;
@@ -76,40 +78,48 @@ let
     lib.concatMapStrings (k: "${k}\n") buildTimePlan.authorizedKeys
   );
 
-  # MODE SELECTION AT THE GREETER, over the two shapes the orchestrator hands it (ADR-0029). This
-  # seat runs `gui`. From the binding index the evaluator gets all three mode lists and must run the
-  # BIND's checks before selecting, so a user who runs `gui` but excluded it here is refused by
-  # name instead of being logged into the terminal home. The bare list (the homes-only probe) still
-  # selects as before.
-  indexJson = name: value: pkgs.writeText "published-${name}.json" (builtins.toJSON value);
-  indexBuiltBoth = indexJson "both" {
-    modes = [
-      "cli"
-      "gui"
-    ];
+  # MODE SELECTION AT THE GREETER, over the member's PUBLISHED INDEX (ADR-0011, ADR-0029) — the file a
+  # declarative bind reads. This seat runs `gui`. From the index the evaluator gets all three mode
+  # lists for this system and must run the BIND's checks before selecting, so a user who runs `gui`
+  # but excluded it here is refused by name instead of being logged into the terminal home.
+  indexJson =
+    name: entries:
+    pkgs.writeText "published-${name}.json" (
+      builtins.toJSON {
+        version = contractVersion;
+        systems = entries;
+      }
+    );
+  onThisSystem =
+    { excluded, published }:
+    {
+      ${system} = {
+        modes = [
+          "cli"
+          "gui"
+        ];
+        excludedModes = excluded;
+        homes = published;
+        modeParams = { };
+      };
+    };
+  indexBuiltBoth = indexJson "both" (onThisSystem {
     excluded = [ ];
     published = [
       "cli"
       "gui"
     ];
-  };
-  indexExcludedGui = indexJson "excluded" {
-    modes = [
-      "cli"
-      "gui"
-    ];
+  });
+  indexExcludedGui = indexJson "excluded" (onThisSystem {
     excluded = [ "gui" ];
     published = [ "cli" ];
-  };
-  indexMatrixTookGui = indexJson "subtracted" {
-    modes = [
-      "cli"
-      "gui"
-    ];
+  });
+  indexMatrixTookGui = indexJson "subtracted" (onThisSystem {
     excluded = [ ];
     published = [ "cli" ];
-  };
-  homesOnlyList = indexJson "list" [ "cli" ];
+  });
+  # An index that publishes nothing for this seat's system: refused by name, not selected over.
+  indexElsewhere = indexJson "elsewhere" { };
 in
 mkSeatVM {
   name = "contract-greeter-provision";
@@ -159,6 +169,15 @@ mkSeatVM {
     )
     # - the home activated AS the user
     machine.succeed("test -f /home/example/.contract-home-activated")
+
+    # A RETURNING walk-up is provisioned again (it carries the seat's marker group)…
+    machine.succeed("contract-greeter-provision example ${identityJson} ${activationStub} tier1 ${seatMode}")
+    # …but an account this seat did not provision is never rewritten from a repo, whatever name the
+    # repo claims: root here, which a stranger's identity.json must not hand a new password.
+    shadow = machine.succeed("getent shadow root")
+    machine.fail("contract-greeter-provision root ${identityJson} ${activationStub} tier1 ${seatMode} 2> /tmp/foreign.err")
+    machine.succeed("grep -q \"'root' is an account this seat did not provision\" /tmp/foreign.err")
+    assert machine.succeed("getent shadow root") == shadow
 
     # (The empty-sshKey branch of the rule — primary dropped, trustedKeys alone — is proven without a
     # boot in ./account-plan.nix now that the rule has a single source; the VM no longer carries a
@@ -221,7 +240,7 @@ mkSeatVM {
 
     print(machine.succeed("id example; getent passwd example"))
 
-    # ── Mode selection over the binding index (ADR-0029) ───────────────────────────────────
+    # ── Mode selection over the published index (ADR-0011, ADR-0029) ───────────────────────────────────
     # Everything built: the rich mode wins, as before.
     out = machine.succeed("contract-select-mode example ${indexBuiltBoth}")
     assert out.strip() == "gui", f"expected gui, got {out!r}"
@@ -233,8 +252,9 @@ mkSeatVM {
     machine.fail("contract-select-mode example ${indexMatrixTookGui} 2> /tmp/subtracted.err")
     err = machine.succeed("cat /tmp/subtracted.err")
     assert "home matrix" in err and "excludes" not in err, err
-    # The homes-only probe's bare list says nothing about why, so selection alone runs over it.
-    out = machine.succeed("contract-select-mode example ${homesOnlyList}")
-    assert out.strip() == "cli", f"expected cli, got {out!r}"
+    # An index that says nothing about this system is refused by name.
+    machine.fail("contract-select-mode example ${indexElsewhere} 2> /tmp/elsewhere.err")
+    err = machine.succeed("cat /tmp/elsewhere.err")
+    assert "says nothing about ${system}" in err, err
   '';
 }

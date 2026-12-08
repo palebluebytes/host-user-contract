@@ -8,14 +8,20 @@ The thing it is for: a seat host runs a greeter, somebody walks up and types a f
 and a password, and their machine is there — with a desktop, by default, because nobody had to
 declare anything in advance. Everything else is the build-time version of that same handshake.
 
-Two repos meet here. A **users repo** builds each user's home ahead of time and publishes it; a
-**host repo** binds the one matching what it is willing to confer. Neither knows the other's
-internals.
+Two repos meet here. A **users repo** declares each user's homes and *publishes* them: an index of
+what it builds, signed per user. A **host repo** binds the **account** — who may get in, and what
+they may do — from a pinned copy of that index, and *follows* the home: the newest tree the user
+signed, fetched and built at boot, at login, or whenever the user runs `contract-follow`. Neither
+knows the other's internals, and a home change never touches the host
+([ADR-0011](docs/adr/0011-prebuilt-binding-mode.md)).
 
 ```
-users repo                          the contract                      host repo
-  users/<u>/user.nix    ──build──▶  mkContractFleet   ──index──▶  bindContractUser
-  users/<u>/identity.json                                          (+ what it affords)
+users repo                            the contract                     host repo
+  users/<u>/user.nix        ──bake──▶  mkContractFleet
+  users/<u>/identity.json                 │ published
+  users/<u>/published.json  ◀─────────────┘           ──pin──▶  bindContractUser  (the account)
+  users/<u>/contract.serial ◀── contract-sign                     contract-follow   (the home)
+  users/<u>/contract.sig    ◀──┘
 ```
 
 ---
@@ -38,8 +44,10 @@ contract.modes = [ "gui" ];      # this machine has a display
 # flake.nix
 inputs.contract.url = "github:palebluebytes/host-user-contract";
 inputs.contract.inputs.nixpkgs.follows = "nixpkgs";
-inputs.users.url = "github:you/users";          # a users repo, below
-inputs.users.inputs.contract.follows = "contract";
+inputs.users = {                                # a users repo, below — PINNED as a plain tree
+  url = "git+ssh://forge.example/you/users.git";
+  flake = false;
+};
 
 # a host module
 {
@@ -49,7 +57,8 @@ inputs.users.inputs.contract.follows = "contract";
     inputs.contract.nixosModules.default
 
     (inputs.contract.lib.bindContractUsers {
-      source = inputs.users;
+      source = inputs.users;                       # the pin: decides the ACCOUNTS
+      url = "git+ssh://forge.example/you/users.git";  # where each HOME is followed from
       users = {
         ada   = { };                 # nothing afforded — the MACHINE gives her the desktop
         cleo.containers = true;
@@ -60,17 +69,20 @@ inputs.users.inputs.contract.follows = "contract";
 }
 ```
 
-That input pins `main`, which is the recommended pin: your `flake.lock` already holds the exact
+Pin the key that publishes each user's home — `contract.trustedSigners.ada = [ "ssh-ed25519 …" ];`.
+A home is built only from a tree one of those keys signed, so a source can never vouch for itself.
+Fetching a private source needs a host credential (a read-only deploy key, say); that part is
+yours. Your `users` pin moves only when an account changes; a home changes when its user publishes.
+
+The `contract` input pins `main`, which is the recommended pin: your `flake.lock` already holds the exact
 revision, so updates happen when you run `nix flake update` and never behind your back. Tagged
 releases exist alongside it, each carrying a generated `CHANGELOG.md` (written at the repo root by
 release-please when the first release cuts).
 
-**Compatibility is by major version.** A contractPackage your users repo published keeps binding on
-a host that has moved on — until a major release, which is refused by name. Pre-1.0 the minor plays
-the major's part, so `0.3.1` and `0.3.9` are compatible while `0.4.0` is not
-([ADR-0024](docs/adr/0024-versioned-releases.md)). Keeping
-`inputs.users.inputs.contract.follows = "contract"` (above) sidesteps the question entirely: both
-sides are then the same contract.
+**Compatibility is by major version.** An index your users repo published keeps binding on a host
+that has moved on — until a major release, which is refused by name. Pre-1.0 the minor plays the
+major's part, so `0.3.1` and `0.3.9` are compatible while `0.4.0` is not
+([ADR-0024](docs/adr/0024-versioned-releases.md)).
 
 Each name appears once, as the key of its own settings. It is **not** the account's name — that
 comes from the user's own `identity.json`, and the producer refuses to publish a user whose key and
@@ -122,6 +134,13 @@ users/
 ```
 
 Which sessions this user runs in, the home to build for each, and that session's own parameters.
+To ship a change, **publish**: render the index (`nix eval --json .#published.<u>` into
+`users/<u>/published.json`), sign the member with `contract-sign <u> <key>` (from
+`contract.lib.mkSourceTools`), commit and push. Pushing alone publishes nothing — a host never
+builds an unsigned tree. A published home must build with import-from-derivation off, and
+`contract-sign` checks that before it signs: it evaluates every home the index publishes with IFD
+off, and refuses to sign one that needs it.
+
 Nothing else — in particular a user does **not** ask for features. The one refusal a user actually
 needs, *never give me a desktop*, is already here: don't enable the gui mode, and no host can select
 a gui home that was never built.
@@ -150,7 +169,7 @@ fleet = contract.lib.mkContractFleet {
     stateVersion = "25.11";
   };
 };
-# → inherit (fleet) homes homeConfigurations packages contractUsers;
+# → inherit (fleet) homes homeConfigurations packages contractUsers published;
 ```
 
 It builds every member for every mode its system's row names **and** the user runs in, instantiates
@@ -173,14 +192,15 @@ a single system need not say.
   imports = [ contract.nixosModules.greeter ];
   contract.modes = [ "gui" ];             # this seat has a display
   contract.greeter.enable = true;
-  contract.greeter.homeBuilder = "…";     # your `nix build` one-liner
+  contract.greeter.trustedSigners = [ "ssh-ed25519 …" ];   # who may publish, for any name
   contract.greeter.desktops.plasma.command = "…";
 }
 ```
 
-No user is named. The greeter authenticates on `identity.json` **before any of the user's Nix
-runs**, reads the modes they publish off their own flake, intersects those with what this seat
-runs, builds that home and realizes the account.
+No user is named. The greeter authenticates on `users/<u>/identity.json` and the member's signature
+**before any of the user's Nix runs**, reads the modes they publish off their `published.json`,
+intersects those with what this seat runs, builds that home — the same contractPackage a follow
+builds, unless you bind `contract.homeBuilder` — and realizes the account.
 
 It confers the **safe set** — every feature conferring no privileged group — which is now
 **empty**: a stranger gets a *session*, not powers. The desktop they get comes from
@@ -200,7 +220,9 @@ Each word means one thing, everywhere.
 | **granted** | a grant seen as an *option path* (`contract.users.<u>.granted`) — never an argument |
 | **mode** | the session shape a home is BUILT for (`cli`, `gui`) — and, on the host side, a CAPABILITY of the machine. Exactly one per home |
 | **home** | one built home, identified by its mode: `homes.<system>.<user>.<mode>` |
-| **contractPackage** | what gets published per home (activation script + a manifest sidecar) |
+| **contractPackage** | what a home builds to (activation script + a manifest sidecar) — built by the host that follows it |
+| **published index** | `users/<u>/published.json`: per system, the modes a user runs in and the homes the source publishes. Data; what a bind reads |
+| **followed home** | a home as its source's newest signed tree describes it. Every home is one: a bind binds an account, never a home |
 | **member** | one user in a users repo: `{ name; dir; identity; declaration; }` |
 
 **The two registries touch nowhere.** `modes.nix` answers *what session shapes exist* — asked from
@@ -232,11 +254,12 @@ the claim stays the caller's to write.
 
 | function | takes | gives |
 | --- | --- | --- |
-| `bindContractUsers` | `{ source; users; all ? false }` | a NixOS module — **a host's whole user list** |
-| `bindContractUser` | `{ source; username; affordances ? {} }` | the singular underneath |
+| `bindContractUsers` | `{ source; url; users; all ? false }` | a NixOS module — **a host's whole user list**, accounts bound and homes followed |
+| `bindContractUser` | `{ source; url; username; affordances ? {} }` | the singular underneath |
+| `mkSourceTools` | `pkgs` | `{ sign; verify; }` — `contract-sign [--unchecked] <u> <key>` and `contract-verify <src> <u> <signers>` |
 | `mkMembers` | `{ usersDir }` | `{ <name> = { name; dir; identity; declaration; }; }` |
 | `mkHomeMatrix` | `{ systems }` | `{ <system> = [ <mode> ]; }` — the modes each system bakes |
-| `mkContractFleet` | `{ members; homeMatrix; pkgsFor; buildHome; defaultSystem ? null }` | `{ homes; homeConfigurations; packages; contractUsers; systems; pkgsBySystem; }` |
+| `mkContractFleet` | `{ members; homeMatrix; pkgsFor; buildHome; defaultSystem ? null }` | `{ homes; homeConfigurations; packages; contractUsers; published; systems; pkgsBySystem; }` |
 | `mkContractHome` | `{ homeManagerConfiguration; pkgs; member; mode; stateVersion; extraModules ? [] }` | a built home |
 | `mkContractUser` | `{ pkgs; member; homes }` | `{ packages.<sys>; contractUsers.<sys>.<u>; }` |
 | `mkContractUsers` | `{ pkgs; members; homes }` | the same, for every member |

@@ -28,6 +28,9 @@ let
 in
 pkgs.writeShellApplication {
   name = "contract-greeter-session";
+  # Each desktop's command is quoted whole on purpose: it is the seat's own shell, run by `bash -c`
+  # below, so a `$VAR` in it expands in the session, not here.
+  excludeShellChecks = [ "SC2016" ];
   runtimeInputs = [
     pkgs.coreutils
     pkgs.util-linux

@@ -23,6 +23,66 @@
           "type": "json",
           "path": "conformance/fixtures/reference-contract-package-gui/contract-manifest.json",
           "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "conformance/fixtures/sources/elsewhere/users/contractor/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "conformance/fixtures/sources/follow-seat/users/testuser/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "conformance/fixtures/sources/three-up/users/ada/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "conformance/fixtures/sources/three-up/users/bo/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "conformance/fixtures/sources/three-up/users/mallory/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "examples/users/users/ada/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "examples/users/users/admin/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "examples/users/users/ben/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "examples/users/users/cleo/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "examples/users/users/duo-a/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "examples/users/users/duo-b/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "examples/users/users/svc/published.json",
+          "jsonpath": "$.version"
         }
       ],
       "changelog-sections": [

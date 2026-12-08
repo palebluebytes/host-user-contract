@@ -25,7 +25,12 @@
 # The greeter needs no entry for anybody. It confers the safe set — which is empty, so no feature at
 # all — and runs the modes this machine declared, so a stranger with a flake URL gets a desktop and
 # can never get wheel.
-{ contract, users, ... }:
+{
+  contract,
+  users,
+  usersUrl,
+  ...
+}:
 {
   contract.modes = [ "gui" ];
   contract.greeter.enable = true;
@@ -35,6 +40,7 @@
 
     (contract.lib.bindContractUsers {
       source = users;
+      url = usersUrl;
       users = {
         ada = { };
         cleo.containers = true;
