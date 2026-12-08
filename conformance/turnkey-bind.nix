@@ -1,10 +1,11 @@
 # Conformance domain: the turnkey host-side bind — `bindContractUser` and the
 # `mkContractUser`/`mkContractUsers` producer coin it is the twin of.
 #
-# All synthetic: no host repo, no home-manager. A binding index is fabricated as PLAIN DATA, and
-# the packages in it are the repo-path fixture `bindContractPackage` already uses — so selection
+# All synthetic: no host repo, no home-manager. A member is fabricated as PLAIN DATA and bound
+# through `bindAccount` — `bindContractUser` with its one read taken out (ADR-0011) — so selection
 # reads the index with NO derivation build, and the no-IFD property is structural rather than
-# asserted by side effect.
+# asserted by side effect. The read itself, and the plural over a whole source, are proven against
+# committed source trees (./fixtures/sources).
 #
 # The bind is the WHOLE host-facing surface, and its argument list is the whole host-facing
 # vocabulary: which users flake, which user, and what this host affords THAT user. So the claims
@@ -13,8 +14,8 @@
 {
   lib,
   toolkit,
-  bindContractUser,
   bindContractUsers,
+  published,
   mkContractUser,
   mkContractUsers,
   pkgs,
@@ -28,6 +29,9 @@ let
     # A binding index as `mkContractUser` emits it, around the repo-path package fixtures — no
     # `modeParams` unless asked, so every index here is also one baked before that field existed.
     mkIndex
+    # Bind a fabricated member: `bindAccount` over its rendered index, with a signer pinned.
+    bindMember
+    testSigner
     ;
   # The two reference atoms this domain borrows, BY ROLE, through the toolkit's reference seam
   # (./toolkit.nix): the users directory a producer bakes from, and the two people in it whose
@@ -50,11 +54,6 @@ let
     name = "Mallory Claimant";
   };
 
-  # A SOURCE stand-in: only the `contractUsers.<sys>.<user>` surface a bind reads. It is a plain
-  # attrset, which is the point of the argument not being called `usersFlake` — nothing here
-  # requires a flake.
-  sourceFor = username: index: { contractUsers.${system}.${username} = index; };
-
   # Bind a user via the turnkey path, varying BOTH host dimensions independently:
   #
   #   modes       what this MACHINE can run — a capability of the box, declared once for it
@@ -72,10 +71,7 @@ let
     }:
     eval [
       { contract.modes = modes; }
-      (bindContractUser {
-        source = sourceFor username index;
-        inherit username affordances;
-      })
+      (bindMember { inherit index username affordances; })
     ];
 
   # --- (a) THE GRANT IS WHAT THE HOST AFFORDED ---
@@ -117,29 +113,12 @@ let
   # moving the affordances onto the bind buys, and it needs no second mechanism.
   twoUsersOneHost = eval [
     { contract.modes = [ "gui" ]; }
-    (bindContractUser {
-      source = {
-        contractUsers.${system} = {
-          ${portableName} = bothModesIndex;
-          mallory = mkIndex {
-            identity = wheelClaimant;
-            published = [ "cli" ];
-          };
-        };
+    (bindMember { index = bothModesIndex; })
+    (bindMember {
+      index = mkIndex {
+        identity = wheelClaimant;
+        published = [ "cli" ];
       };
-      username = portableName;
-    })
-    (bindContractUser {
-      source = {
-        contractUsers.${system} = {
-          ${portableName} = bothModesIndex;
-          mallory = mkIndex {
-            identity = wheelClaimant;
-            published = [ "cli" ];
-          };
-        };
-      };
-      username = "mallory";
       affordances.sudo = true;
     })
   ];
@@ -391,44 +370,39 @@ let
     }) true
   );
   # --- (g) the PLURAL, and the two things only it can express ---
-  # A three-user source, so selection is a real choice rather than "the only one there is".
-  threeUp = {
-    contractUsers.${system} = {
-      ${portableName} = bothModesIndex;
-      # A wholly SYNTHETIC third party (the reference fleet is not consulted for this one): the
-      # claim is about naming a subset, so what these two need is to exist and to differ.
-      bo = mkIndex {
-        identity = portableIdentity // {
-          username = "bo";
-        };
-        published = [ "cli" ];
-      };
-      mallory = mkIndex {
-        identity = wheelClaimant;
-        published = [ "cli" ];
-      };
-    };
-  };
+  # A three-user SOURCE TREE, so selection is a real choice rather than "the only one there is" —
+  # committed, because what `bindContractUsers` adds over the singular is reading a source: which
+  # members it publishes, and where each one's files are. Its fourth directory holds an identity and
+  # no published index, which is what a member who has not published yet looks like.
+  #
+  # The fixture's names are its own: `ada` here is not the reference fleet's portable user, only an
+  # account the fixture spells the same way.
+  threeUp = ./fixtures/sources/three-up;
   # A SECOND source, holding one user the first does not.
-  elsewhere = {
-    contractUsers.${system}.contractor = mkIndex {
-      identity = portableIdentity // {
-        username = "contractor";
-      };
-      published = [ "cli" ];
-    };
+  elsewhere = ./fixtures/sources/elsewhere;
+  fixturePortable = "ada";
+  # Every bind of a whole source pins a signer for everyone it might bind.
+  pinAll = {
+    contract.trustedSigners = lib.genAttrs [
+      fixturePortable
+      "bo"
+      "mallory"
+      "unpublished"
+      "contractor"
+    ] (_: [ testSigner ]);
   };
   boundBy =
     args:
     eval [
       { contract.modes = [ "gui" ]; }
-      (bindContractUsers args)
+      pinAll
+      (bindContractUsers ({ url = "path:/conformance/unreachable"; } // args))
     ];
   # Naming a subset: three published, two bound.
   subset = boundBy {
     source = threeUp;
     users = {
-      ${portableName} = { };
+      ${fixturePortable} = { };
       mallory.sudo = true;
     };
   };
@@ -449,14 +423,45 @@ let
     builtins.deepSeq
       (boundBy {
         source = threeUp;
-        users.${portableName}.sudoo = true;
+        users.${fixturePortable}.sudoo = true;
       }).users.users
       true
   );
   allWithoutSource = builtins.tryEval (builtins.deepSeq (boundBy { all = true; }).users.users true);
   nobody = builtins.tryEval (builtins.deepSeq (boundBy { source = threeUp; }).users.users true);
-  sourceless = builtins.tryEval (
-    builtins.deepSeq (boundBy { users.${portableName} = { }; }).users.users true
+  sourceless =
+    builtins.tryEval
+      (boundBy { users.${fixturePortable} = { }; }).contract.users.${fixturePortable}.mode;
+  # The READ'S refusals: naming a member the source holds no index for, and a bind with no URL to
+  # follow its home from.
+  # Each forces the one account it is about: a `deepSeq` over every account would walk into the
+  # system's own and overflow before reaching the refusal.
+  unpublishedNamed =
+    builtins.tryEval
+      (boundBy {
+        source = threeUp;
+        users.unpublished = { };
+      }).contract.users.unpublished.mode;
+  urlless =
+    builtins.tryEval
+      (eval [
+        pinAll
+        (bindContractUsers {
+          source = threeUp;
+          users.bo = { };
+        })
+      ]).contract.users.bo.mode;
+  # …and one with no signer pinned for the person it follows.
+  signerless = builtins.tryEval (
+    builtins.deepSeq
+      (eval [
+        (bindContractUsers {
+          source = threeUp;
+          url = "path:/conformance/unreachable";
+          users.bo = { };
+        })
+      ]).contract.users.bo.mode
+      true
   );
 
   # --- (h) the index key must agree with the identity it publishes ---
@@ -728,7 +733,7 @@ in
       # is written at all: it SELECTS. Three published, two named, two bound.
       name = "bindContractUsers: binds the users it names, and no others";
       ok =
-        (subset.users.users ? ${portableName})
+        (subset.users.users ? ${fixturePortable})
         && (subset.users.users ? mallory)
         && !(subset.users.users ? bo);
     }
@@ -736,17 +741,78 @@ in
       # …and `all` is the case where a host does not have to choose. Note `mallory` is named there
       # too — beside `all`, an entry is not a second selection, it is where that person's settings
       # live.
-      name = "bindContractUsers: `all` binds everybody the source publishes";
+      name = "bindContractUsers: `all` binds everybody the source publishes, and nobody it does not";
       ok =
-        (everyone.users.users ? ${portableName})
+        (everyone.users.users ? ${fixturePortable})
         && (everyone.users.users ? bo)
+        && !(everyone.users.users ? unpublished)
         && lib.elem "wheel" everyone.users.users.mallory.extraGroups;
     }
     {
       # A per-user `source` reaches somebody the default source has never heard of — so it is an
       # ADDITION beside `all`, not an override of it, and one host can bind across repos.
       name = "bindContractUsers: a per-user source binds somebody the default source does not publish";
-      ok = (mixed.users.users ? contractor) && (mixed.users.users ? ${portableName});
+      ok = (mixed.users.users ? contractor) && (mixed.users.users ? ${fixturePortable});
+    }
+    {
+      # The bind reads the identity and the published index out of the source tree, and nothing
+      # else: the account is the identity's, and the selected mode is one the index publishes.
+      name = "bindContractUser: reads the account from the source tree's identity and published index";
+      ok =
+        subset.users.users.mallory.description == "Mallory Claimant"
+        && subset.contract.users.${fixturePortable}.mode == "gui"
+        && subset.contract.users.mallory.mode == "cli";
+    }
+    {
+      # A member with no published index cannot be bound: the index is what lets a host realize
+      # the account without evaluating the user's Nix (ADR-0011).
+      name = "bindContractUser: a member the source holds no published index for is a named error";
+      ok = !unpublishedNamed.success;
+    }
+    {
+      name = "bindContractUser: a bind with no URL to follow the home from is a named error";
+      ok = !urlless.success;
+    }
+    {
+      # A source cannot vouch for itself (ADR-0019): with no key pinned for the principal, nothing
+      # it publishes could ever be followed.
+      name = "bindContractUser: following a home with no signer pinned for that user is a hard error";
+      ok = !signerless.success;
+    }
+    {
+      # The committed trees are GENERATED, not hand-typed: each published index is what
+      # `renderPublished` gives for the member it describes. A contract version bump fails this
+      # claim first; rewrite each fixture's `version` (and anything renamed) to match.
+      name = "fixtures: the committed source trees' published indexes are the renderer's output";
+      ok =
+        let
+          read = src: u: lib.importJSON (src + "/users/${u}/published.json");
+          rendered = idx: published.renderPublished { ${system} = idx; };
+          agrees =
+            src: u: idx:
+            let
+              r = rendered idx;
+              f = read src u;
+            in
+            f.version == r.version && f.systems.${system} == r.systems.${system};
+        in
+        agrees threeUp fixturePortable bothModesIndex
+        && agrees threeUp "bo" (mkIndex {
+          identity = { };
+          published = [ "cli" ];
+        })
+        && agrees threeUp "mallory" (mkIndex {
+          identity = { };
+          published = [ "cli" ];
+        })
+        && agrees elsewhere "contractor" (mkIndex {
+          identity = { };
+          published = [ "cli" ];
+        })
+        && agrees ./fixtures/sources/follow-seat "testuser" (mkIndex {
+          identity = { };
+          published = [ "cli" ];
+        });
     }
     {
       # An entry holds affordances beside a few settings, so a key that is neither would be read as
@@ -778,8 +844,13 @@ in
     }
 
     {
-      name = "no-IFD: selection reads the index (plain data) and binds against a repo-path fixture";
-      ok = selGui.systemd.services ? "contract-activate-${portableName}";
+      # A bind installs the FOLLOW for the account it realized, and nothing that activates a home
+      # at switch time: the home is the source's newest signed tree, never the pin's (ADR-0011).
+      name = "bindContractUser: binds the account and installs its follow, with no switch-time activation";
+      ok =
+        selGui.systemd.services ? "contract-follow-${portableName}"
+        && !(selGui.systemd.services ? "contract-activate-${portableName}")
+        && selGui.users.users.${portableName}.linger;
     }
     {
       name = "XDG fold: a granted gui surface links the XDG portal/applications dirs";

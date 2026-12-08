@@ -207,24 +207,26 @@
           inherit system;
         };
 
-        # Runtime proof of the pre-built binding path (ADR-0011, issue #16): a system that
-        # uses bindContractPackage to bind the example user, boots, and verifies the account
-        # materializes and the activation script runs.
-        prebuilt-bind-vm = import ./conformance/prebuilt-bind-vm.nix {
+        # Runtime proof of FOLLOWING (ADR-0011): the account from the pin, the home from the
+        # source's newest signed tree — fetched, verified, activated, edge-triggered, and never
+        # built from an unsigned push.
+        follow-vm = import ./conformance/follow-vm.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           contractModule = self.nixosModules.default;
           inherit system;
-          inherit (kit.internal) bindContractPackage contractVersion;
+          inherit (self.lib) bindContractUser mkSourceTools;
+          inherit (kit.internal) contractVersion;
         };
 
-        # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17): host
-        # denies nix-daemon, sets allowedPrograms = ["hello"]; contractPackage declares hello
-        # and curl; after activation hello works from PATH and curl does not.
+        # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17) on a followed
+        # home: host denies nix-daemon, sets allowedPrograms = ["hello"]; contractPackage declares
+        # hello and curl; after the follow hello works from PATH and curl does not.
         daemon-restricted-vm = import ./conformance/daemon-restricted-vm.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           contractModule = self.nixosModules.default;
           inherit system;
-          inherit (kit.internal) bindContractPackage contractVersion;
+          inherit (self.lib) bindContractUser mkSourceTools;
+          inherit (kit.internal) contractVersion;
         };
       });
 

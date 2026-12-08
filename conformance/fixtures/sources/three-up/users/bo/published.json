@@ -1,0 +1,25 @@
+{
+  "systems": {
+    "aarch64-linux": {
+      "excludedModes": [],
+      "homes": [
+        "cli"
+      ],
+      "modeParams": {},
+      "modes": [
+        "cli"
+      ]
+    },
+    "x86_64-linux": {
+      "excludedModes": [],
+      "homes": [
+        "cli"
+      ],
+      "modeParams": {},
+      "modes": [
+        "cli"
+      ]
+    }
+  },
+  "version": "0.1.1"
+}

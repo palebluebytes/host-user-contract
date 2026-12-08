@@ -1,6 +1,6 @@
 # Conformance domain: a seat's REQUESTED DESKTOPS on the build-time path —
-# `contract.display.requestedDesktops`, which `bindContractUsers` fills, keyed by user, from the
-# `desktop` mode parameter of every account it binds in a mode that carries one (ADR-0030).
+# `contract.display.requestedDesktops`, filled, keyed by user, from the `desktop` mode parameter of
+# every account a bind realizes in a mode that carries one (ADR-0030).
 #
 # All synthetic, in the turnkey domain's style: each binding index is fabricated as PLAIN DATA
 # around the repo-path fixtures (the toolkit's `mkIndex`), so nothing here builds a home. The claims
@@ -9,11 +9,14 @@
 {
   lib,
   toolkit,
-  bindContractUsers,
-  system,
 }:
 let
-  inherit (toolkit) eval mkIndex mkUser;
+  inherit (toolkit)
+    eval
+    mkIndex
+    mkUser
+    bindMember
+    ;
   inherit (toolkit.referenceUsers) portable;
 
   # An index for one synthetic user. `desktop` is the user's declared gui parameter; null means the
@@ -38,7 +41,7 @@ let
     "gui"
   ];
 
-  source.contractUsers.${system} = {
+  indexes = {
     ada = indexFor {
       username = "ada";
       published = bothModes;
@@ -78,8 +81,14 @@ let
     (eval (
       [
         { contract.modes = modes; }
-        (bindContractUsers { inherit source users; })
       ]
+      ++ lib.mapAttrsToList (
+        u: affordances:
+        bindMember {
+          index = indexes.${u};
+          inherit affordances;
+        }
+      ) users
       ++ extra
     )).contract.display;
 

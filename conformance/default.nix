@@ -46,7 +46,6 @@ let
     mkContractUsers
     mkContractFleet
     mkContractHome
-    bindContractUser
     bindContractUsers
     renderNixConfig
     mkClaimReport
@@ -67,7 +66,8 @@ let
     homeMatrixOver
     mkContractPackage
     mkContractPackageForHome
-    bindContractPackage
+    bindAccount
+    published
     accountPlan
     writeManifest
     readManifest
@@ -88,6 +88,8 @@ let
       mkMembers
       floorMode
       system
+      bindAccount
+      published
       ;
   };
 
@@ -221,10 +223,8 @@ let
       inherit
         lib
         pkgs
-        toolkit
         mkContractPackage
         mkContractPackageForHome
-        bindContractPackage
         writeManifest
         readManifest
         manifestFileName
@@ -257,8 +257,8 @@ let
         toolkit
         mkContractUser
         mkContractUsers
-        bindContractUser
         bindContractUsers
+        published
         system
         ;
     })
@@ -266,8 +266,6 @@ let
       inherit
         lib
         toolkit
-        bindContractUsers
-        system
         ;
     })
     # The shipped TESTING surface: the seat harness the VM checks in ./flake.nix are built on, and

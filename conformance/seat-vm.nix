@@ -14,7 +14,7 @@
 #
 # Two binding-mode postures (CONTEXT.md) share the boot base: the RUNTIME-binding seats — the GREETER
 # seats (greeter-provision / -session / -sequence / -desktop / -bind-loop and the fleet integration
-# VM) — add the greeter preamble; the BUILD-TIME-binding seats (prebuilt-bind / daemon-restricted /
+# VM) — add the greeter preamble; the BUILD-TIME-binding seats (follow / daemon-restricted /
 # nix-daemon / gui-surface) keep the greeter off and bind their realization at build time. `greeter ?
 # true` selects between them, so `greeterModule` is required only by the greeter callers (asserted in
 # mkSeatVM).
@@ -84,7 +84,7 @@ let
       );
 
   # A shared synthetic identity — the inert public data (name/email/username/sshKey) a plain-bind seat
-  # materializes an account from. Owned here so the prebuilt-bind / daemon-restricted VMs bind the
+  # materializes an account from. Owned here so the build-time-binding VMs bind the
   # same atom rather than re-authoring identical `testIdentity` blocks.
   testIdentity = {
     name = "Test User";
