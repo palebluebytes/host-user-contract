@@ -13,6 +13,8 @@
 #     inside it, since the whole tree is signed: the follow FAILS, and the last home stands;
 #   - signing that change publishes it, and the user may follow on demand, unprivileged;
 #   - the user's own manager asks for a follow at login;
+#   - a rolled-back remote serving an older signed tree is a failed follow: the serial a follow
+#     records reaches the plan;
 #   - a signed tree that stops publishing the bound mode is a failed follow, and the home stands —
 #     the plan's "keep", carried out;
 #   - a source that has vanished since is a failed follow, never "already following" off the cached
@@ -155,7 +157,7 @@ let
       ];
     };
   };
-  inherit (followSeat) served push;
+  inherit (followSeat) served push git;
   fetch = "${(mkHomeTools pkgs { homeBuilder = null; }).fetch}/bin/contract-fetch-source";
   sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign";
   remote = "/srv/users.git";
@@ -243,6 +245,8 @@ mkSeatVM {
 
     # Signing it is: the USER follows on demand, unprivileged, and the new tree activates.
     ${followSeat.signServed}
+    # Kept, to replay once a newer publish has been followed.
+    older = machine.succeed("${git} rev-parse HEAD").strip()
     machine.succeed("runuser -u testuser -- contract-follow")
     assert machine.succeed(activations).strip() == "2"
 
@@ -252,6 +256,16 @@ mkSeatVM {
     uid = machine.succeed("id -u testuser").strip()
     machine.succeed(f"systemctl restart user@{uid}.service")
     machine.wait_until_succeeds(activations + " | grep -qx 3")
+
+    # NEVER GOES BACK: the serial the follow recorded reaches the plan. The remote is rolled back to
+    # an older SIGNED tree — it verifies, and what it signed differs from what the account runs, so
+    # only the recorded serial tells it apart: a failed follow, and the home stands. The login's
+    # follow is let finish first: it records the serial after it activates, and a start while it
+    # runs would join it rather than follow the rolled-back remote.
+    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
+    machine.succeed(f"${git} push -q -f origin {older}:main")
+    follow_fails("older than publish")
+    assert machine.succeed(activations).strip() == "3"
 
     # A signed tree that no longer publishes the bound mode here: a failed follow, the home stands.
     machine.succeed("cp ${noHomeHere} ${served}/users/testuser/published.json")
