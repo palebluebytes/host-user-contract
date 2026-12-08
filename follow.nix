@@ -2,17 +2,21 @@
 # host's pin; the HOME is the source's newest signed tree, fetched, verified and built by the
 # host, then activated as the user. The pin never names a home.
 #
-# Three parts, one file, because they must agree byte for byte on what a signature covers and on
+# Four parts, one file, because they must agree byte for byte on what a signature covers and on
 # how a home is built:
 #
 #   mkSourceTools pkgs            the producer's `contract-sign` and the shared `contract-verify`.
 #   mkHomeTools pkgs {builder}    fetch a source, build a home under a posture, activate it — the
-#                                 steps a follow and a greeter login share (ADR-0011).
-#   followConfig {…}              the NixOS config a bind splices in for one account.
+#                                 steps of the home-arrival route.
+#   mkHomeArrival pkgs {…}        the HOME-ARRIVAL ROUTE: the one program that runs those steps in
+#                                 order, which a follow and a greeter login both call (ADR-0011).
+#   followConfig {…}              the NixOS config a bind splices in for one account — the route's
+#                                 first caller.
 #
-# THE ORDER IS THE GREETER'S (ADR-0018): fetch as data → verify against host-pinned signers →
-# build under the pinned posture → activate. The difference is only what is already decided: the
-# account and its mode come from the host's pin, so a follow never touches the account.
+# THE ORDER IS THE ROUTE'S, and the greeter's (ADR-0018): fetch as data → verify against
+# host-pinned signers → build under the pinned posture → activate. The difference is only what is
+# already decided: the account and its mode come from the host's pin, so a follow never touches
+# the account.
 {
   lib,
   published,
@@ -321,6 +325,166 @@ let
   # a follow's file and a greeter seat's, so the two verify against the same format.
   signerLinesFor = principal: map (k: "${principal} ${k}");
 
+  # THE HOME-ARRIVAL ROUTE: the one program that owns the order a home arrives by, so a follow and a
+  # greeter login cannot each write it and drift apart (ADR-0011, "the greeter is the same flow at
+  # a login prompt"). Bound to what is THIS HOST's — its builder and its program-scope policy — and
+  # handed, per arrival, only what ADR-0011 says differs between the paths:
+  #
+  #   contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts>
+  #
+  #   source          the URL to fetch, as data. A caller already holding the tree — a greeter,
+  #                   which authenticates on it before anything is built — hands `path:<store path>`.
+  #   user            the account the home is for. It exists already: the route never touches it.
+  #   mode            the mode SOMEBODY ELSE decided — the host's pin, or a greeter's selection. The
+  #                   route checks the tree still publishes it; it never chooses one.
+  #   signers         the allowed-signers file of the keys that may sign for `user`.
+  #   tier            the trust tier, whose posture the build step looks up (./posture.nix).
+  #   fetch-attempts  six for a follow, outlasting a boot whose names resolve late; one where a
+  #                   person is waiting at a prompt.
+  #
+  # The route: fetch → verify → decide, by the plan (./follow-plan.nix: never an older serial than
+  # the account runs, edge-triggered, the mode still published) → build under the tier's posture →
+  # GC root → activate as the user → program scope → provenance. Every way it declines keeps the
+  # home the account has and exits 1, saying why; exit 0 means the account runs the newest signed
+  # tree, newly activated or already. What it remembers per account — the serial, the edge key, the
+  # GC root, the profile, the provenance — lives under /var/lib/contract-follow/<user>.
+  mkHomeArrival =
+    pkgs:
+    {
+      # The host's `contract.homeBuilder`, or null for the contract's default.
+      homeBuilder,
+      # The host's half of program scope (ADR-0016): `contract.packagePolicy.allowedPrograms`.
+      allowedPrograms,
+    }:
+    let
+      system = pkgs.stdenv.hostPlatform.system;
+      tools = mkSourceTools pkgs;
+      home = mkHomeTools pkgs { inherit homeBuilder; };
+      # Program scope's policy, as data the route reads after each build: the host's OWN package
+      # for every program it allows. Intersected with the home's manifest at runtime, because the
+      # manifest is only known once the home is built.
+      policy = pkgs.writeText "contract-policy.json" (
+        builtins.toJSON (
+          lib.listToAttrs (
+            lib.concatMap (n: lib.optional (pkgs ? ${n}) (lib.nameValuePair n "${pkgs.${n}}")) allowedPrograms
+          )
+        )
+      );
+      # Everything ON THIS HOST that decides what is built from a verified tree: the build step
+      # (which carries the builder), the posture, the program-scope policy. Part of the edge key, so
+      # a host that changes any of them rebuilds the home under the new terms rather than keeping
+      # one built under the old. The posture is tier1's, the only tier that builds: the build step
+      # refuses any other before a key is ever recorded.
+      hostTerms = builtins.hashString "sha256" (
+        builtins.unsafeDiscardStringContext "${home.build} ${policy} ${posture.renderNixConfig posture.tier1EvalConfig}"
+      );
+    in
+    pkgs.writeShellApplication {
+      name = "contract-home-arrival";
+      runtimeInputs = [
+        pkgs.nix
+        pkgs.jq
+        pkgs.coreutils
+        pkgs.findutils
+        pkgs.util-linux
+        tools.verify
+        (published.mkIndexReader pkgs)
+        (followPlan.mkPlanner pkgs)
+        home.fetch
+        home.build
+        home.activate
+      ];
+      text = ''
+        [ "$#" -eq 6 ] || {
+          echo "usage: contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts>" >&2
+          exit 2
+        }
+        url=$1
+        user=$2
+        mode=$3
+        signers=$4
+        tier=$5
+        attempts=$6
+        system=${lib.escapeShellArg system}
+        say() { echo "contract-home-arrival[$user]: $*" >&2; }
+        # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
+        case "$user" in
+          "" | .* | -* | *[!A-Za-z0-9._-]*)
+            say "'$user' is not an account name a home can arrive for"
+            exit 2
+            ;;
+        esac
+        state=/var/lib/contract-follow/$user
+        mkdir -p "$state"
+        keep() { say "$* — keeping the current home"; exit 1; }
+
+        # 1. FETCH the source as data, from the source itself, at most `attempts` times. The next
+        #    try is the caller's.
+        meta=$(contract-fetch-source "$url" "$attempts") || keep "cannot reach $url"
+        src=$(jq -r .path <<<"$meta")
+        rev=$(jq -r .rev <<<"$meta")
+
+        # 2. VERIFY against the signers pinned for this principal. An unsigned or mis-signed tree is
+        #    never built: pushing is not publishing.
+        verified=$(contract-verify "$src" "$user" "$signers") ||
+          keep "$rev carries no signature by a pinned key for $user"
+        read -r serial signed _ <<<"$verified"
+
+        # 3. DECIDE. Whether this arrival activates, is already current, or keeps the home — and
+        #    why — is the plan's (./follow-plan.nix), a pure function of what was gathered here:
+        #    what was signed and its serial, the mode, this host's terms, what the account runs
+        #    now, and whether the tree still publishes the mode, asked of the index through its
+        #    owner (./published.nix) so the version gate a host puts on its pinned index holds for
+        #    a fetched one too.
+        noHome=$(contract-index-publishes "$src/${publishedIndexOf "$user"}" "$system" "$mode" 2>&1) && noHome=
+        plan=$(jq -n \
+          --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
+          --arg hostTerms ${hostTerms} \
+          --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
+          --arg activated "$(cat "$state/activated" 2>/dev/null || true)" \
+          --arg noHome "$noHome" \
+          '{ $user, $mode, $signed, $serial, $hostTerms,
+             recorded: { serial: $recordedSerial, activated: (if $activated == "" then null else $activated end) },
+             noHome: (if $noHome == "" then null else $noHome end) }' |
+          contract-follow-plan decide) || keep "cannot decide on $rev"
+        key=$(jq -r .key <<<"$plan")
+        case "$(jq -r .action <<<"$plan")" in
+          activate) ;;
+          following)
+            say "already following $rev ($mode)"
+            exit 0
+            ;;
+          *) keep "$rev $(jq -r .reason <<<"$plan")" ;;
+        esac
+
+        # 4. BUILD under the tier's posture, and root the home against garbage collection.
+        pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
+        nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
+
+        # 5. ACTIVATE as the user.
+        contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
+
+        # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
+        #    host's own packages for the programs the home declares AND the host allows.
+        scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
+          keep "cannot read the manifest of $pkg"
+        if [ "$scope" != null ]; then
+          rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
+          while read -r p; do
+            [ -n "$p" ] || continue
+            for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
+          done < <(jq -r '.[]' <<<"$scope")
+          runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
+        fi
+
+        # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
+        printf '%s' "$key" > "$state/activated"
+        printf '%s\n' "$serial" > "$state/serial"
+        printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
+        say "activated $rev ($mode): $pkg"
+      '';
+    };
+
   # The NixOS config following needs for ONE bound account.
   followConfig =
     {
@@ -333,9 +497,6 @@ let
       allowedPrograms,
     }:
     let
-      system = pkgs.stdenv.hostPlatform.system;
-      tools = mkSourceTools pkgs;
-      home = mkHomeTools pkgs { inherit homeBuilder; };
       unit = "contract-follow-${username}";
       # How many times a follow tries an unreachable source: long enough to outlast a boot whose
       # network is "online" before its names resolve, short enough that an offline machine says so.
@@ -343,115 +504,22 @@ let
       signersFile = pkgs.writeText "contract-signers-${username}" (
         lib.concatStringsSep "\n" (signerLinesFor username signers) + "\n"
       );
-      # The host's half of program scope (ADR-0016), as data the follow reads after each build: the
-      # host's OWN package for every program it allows. Intersected with the home's manifest at
-      # runtime, because the manifest is only known once the home is built.
-      policy = pkgs.writeText "contract-policy-${username}.json" (
-        builtins.toJSON (
-          lib.listToAttrs (
-            lib.concatMap (n: lib.optional (pkgs ? ${n}) (lib.nameValuePair n "${pkgs.${n}}")) allowedPrograms
-          )
-        )
-      );
-      # Everything ON THIS HOST that decides what a follow builds from a verified tree: the build
-      # step (which carries the builder), the posture, the program-scope policy. Part of the edge
-      # key, so a host that changes any of them rebuilds the home under the new terms rather than
-      # keeping one built under the old.
-      hostTerms = builtins.hashString "sha256" (
-        builtins.unsafeDiscardStringContext "${home.build} ${policy} ${posture.renderNixConfig posture.tier1EvalConfig}"
-      );
+      # The follow is the home-arrival route's first caller and nothing more: the pin decided the
+      # mode, the host pinned the signers, and a follow builds at tier1 with six fetch attempts.
       follow = pkgs.writeShellApplication {
         name = unit;
-        runtimeInputs = [
-          pkgs.nix
-          pkgs.jq
-          pkgs.coreutils
-          pkgs.findutils
-          pkgs.util-linux
-          tools.verify
-          (published.mkIndexReader pkgs)
-          (followPlan.mkPlanner pkgs)
-          home.fetch
-          home.build
-          home.activate
-        ];
+        runtimeInputs = [ (mkHomeArrival pkgs { inherit homeBuilder allowedPrograms; }) ];
         text = ''
-          user=${lib.escapeShellArg username}
-          url=${lib.escapeShellArg url}
-          mode=${lib.escapeShellArg mode}
-          system=${lib.escapeShellArg system}
-          state=/var/lib/contract-follow/$user
-          mkdir -p "$state"
-          say() { echo "contract-follow[$user]: $*" >&2; }
-          # Every way a follow can decline keeps the home the account has, and every one is a
-          # FAILURE, said as one (ADR-0011): a unit that reports success must mean the account runs
-          # the newest signed tree.
-          keep() { say "$* — keeping the current home"; exit 1; }
-
-          # 1. FETCH the source as data, from the source itself, retrying past a boot whose names
-          #    resolve late. The next boot, login or `contract-follow` tries again.
-          meta=$(contract-fetch-source "$url" ${toString fetchAttempts}) || keep "cannot reach $url"
-          src=$(jq -r .path <<<"$meta")
-          rev=$(jq -r .rev <<<"$meta")
-
-          # 2. VERIFY against the signers THIS HOST pinned for this principal. An unsigned or
-          #    mis-signed tree is never built: pushing is not publishing.
-          verified=$(contract-verify "$src" "$user" ${signersFile}) ||
-            keep "$rev carries no signature by a pinned key for $user"
-          read -r serial signed _ <<<"$verified"
-
-          # 3. DECIDE. Whether this follow activates, is already following, or keeps the home — and
-          #    why — is the plan's (./follow-plan.nix), a pure function of what was gathered here:
-          #    what was signed and its serial, the mode, this host's terms, what the account runs
-          #    now, and whether the tree still publishes the mode, asked of the index through its
-          #    owner (./published.nix) so the version gate a host puts on its pinned index holds for
-          #    a followed one too.
-          noHome=$(contract-index-publishes "$src/${publishedIndexOf username}" "$system" "$mode" 2>&1) && noHome=
-          plan=$(jq -n \
-            --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
-            --arg hostTerms ${hostTerms} \
-            --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
-            --arg activated "$(cat "$state/activated" 2>/dev/null || true)" \
-            --arg noHome "$noHome" \
-            '{ $user, $mode, $signed, $serial, $hostTerms,
-               recorded: { serial: $recordedSerial, activated: (if $activated == "" then null else $activated end) },
-               noHome: (if $noHome == "" then null else $noHome end) }' |
-            contract-follow-plan decide) || keep "cannot decide a follow of $rev"
-          key=$(jq -r .key <<<"$plan")
-          case "$(jq -r .action <<<"$plan")" in
-            activate) ;;
-            following)
-              say "already following $rev ($mode)"
-              exit 0
-              ;;
-            *) keep "$rev $(jq -r .reason <<<"$plan")" ;;
-          esac
-
-          # 4. BUILD under the pinned posture (the greeter's step 5/6).
-          pkg=$(contract-build-home "$src" "$user" "$mode" tier1) || keep "the build of $rev failed"
-          nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
-
-          # 5. ACTIVATE as the user.
-          contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
-
-          # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
-          #    host's own packages for the programs the home declares AND the host allows.
-          scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
-            keep "cannot read the manifest of $pkg"
-          if [ "$scope" != null ]; then
-            rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
-            while read -r p; do
-              [ -n "$p" ] || continue
-              for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
-            done < <(jq -r '.[]' <<<"$scope")
-            runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
-          fi
-
-          # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
-          printf '%s' "$key" > "$state/activated"
-          printf '%s\n' "$serial" > "$state/serial"
-          printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
-          say "activated $rev ($mode): $pkg"
+          exec contract-home-arrival ${
+            lib.escapeShellArgs [
+              url
+              username
+              mode
+              "${signersFile}"
+              "tier1"
+              (toString fetchAttempts)
+            ]
+          }
         '';
       };
       # `contract-follow [user]`: follow now. A user may start their OWN follow (the polkit rule
@@ -518,6 +586,7 @@ in
   inherit
     mkSourceTools
     mkHomeTools
+    mkHomeArrival
     followConfig
     signerLinesFor
     ;
