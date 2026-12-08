@@ -138,12 +138,15 @@ let
           # 1. FETCH the source as data. Unreachable is not an error: the account keeps the home it
           #    has, and the next boot, login or `contract-follow` tries again.
           if ! meta=$(nix --extra-experimental-features 'nix-command flakes' \
-              --option accept-flake-config false flake metadata --json --refresh "$url"); then
+              --option accept-flake-config false flake prefetch --json --refresh "$url"); then
             say "cannot reach $url — keeping the current home"
             exit 0
           fi
-          src=$(jq -r .path <<<"$meta")
-          rev=$(jq -r '.revision // .locked.rev // "unknown"' <<<"$meta")
+          # `prefetch`, not `metadata`: with lazy trees the path `metadata` reports is never copied
+          # into the store, and everything below reads the tree as files.
+          src=$(jq -r .storePath <<<"$meta")
+          rev=$(jq -r '.locked.rev // "unknown"' <<<"$meta")
+          [ -d "$src" ] || { say "fetched $url but $src is not in the store"; exit 1; }
 
           # 2. VERIFY against the signers THIS HOST pinned for this principal. An unsigned or
           #    mis-signed tree is never built: pushing is not publishing.
