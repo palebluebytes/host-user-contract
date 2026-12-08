@@ -18,11 +18,17 @@
 # no separate claim about it, and why the second source is not worth a second repo here. The proof
 # that a second source binds a member the default has never heard of is the conformance suite's, in
 # `conformance/turnkey-bind.nix`; ADR-0022 records why this fleet leaves it there.
-{ contract, users, ... }:
+{
+  contract,
+  users,
+  usersUrl,
+  ...
+}:
 {
   imports = [
     (contract.lib.bindContractUsers {
       source = users;
+      url = usersUrl;
       users = {
         ben = { };
         svc.source = users;

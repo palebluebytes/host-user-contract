@@ -208,6 +208,12 @@
       # `modes` with one cheap `nix eval` before it builds anything.
       inherit (fleet) packages contractUsers;
 
+      # Each member's PUBLISHED INDEX (ADR-0011), the data a host binds an account from. A real
+      # users repo commits it as `users/<u>/published.json` when it publishes, and signs it; the
+      # reference fleet commits it unsigned (nothing follows these homes) and checks below that the
+      # committed file is still what the fleet renders.
+      inherit (fleet) published;
+
       # ── Checks ──────────────────────────────────────────────────────────────────────────────
       # `checks = fleet.packages`, plus everything ./checks.nix claims about this fleet — the
       # contract's consumer check kit folded over the derived members, and the teaching extras a
@@ -220,6 +226,23 @@
       checks = lib.genAttrs systems (
         sys:
         fleet.packages.${sys}
+        // lib.optionalAttrs (sys == system) (
+          # A committed index the fleet no longer renders would bind accounts from stale data.
+          lib.mapAttrs' (
+            u: rendered:
+            lib.nameValuePair "published-${u}" (
+              pkgs.runCommand "published-${u}" { } (
+                if lib.importJSON (./users + "/${u}/published.json") == rendered then
+                  "touch $out"
+                else
+                  ''
+                    echo "users/${u}/published.json is stale; regenerate it from \`nix eval --json .#published.${u}\`" >&2
+                    exit 1
+                  ''
+              )
+            )
+          ) fleet.published
+        )
         // lib.optionalAttrs (sys == system) (
           # The material handed over is the SAME members, the SAME `mkHome` and the SAME `homes`
           # the packages above are built from, plus the one posture this repo requires of its own

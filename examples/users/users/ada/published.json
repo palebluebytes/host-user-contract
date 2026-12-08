@@ -1,0 +1,38 @@
+{
+  "systems": {
+    "aarch64-linux": {
+      "excludedModes": [],
+      "homes": [
+        "cli"
+      ],
+      "modeParams": {
+        "cli": {},
+        "gui": {
+          "desktop": "plasma"
+        }
+      },
+      "modes": [
+        "cli",
+        "gui"
+      ]
+    },
+    "x86_64-linux": {
+      "excludedModes": [],
+      "homes": [
+        "cli",
+        "gui"
+      ],
+      "modeParams": {
+        "cli": {},
+        "gui": {
+          "desktop": "plasma"
+        }
+      },
+      "modes": [
+        "cli",
+        "gui"
+      ]
+    }
+  },
+  "version": "0.1.1"
+}
