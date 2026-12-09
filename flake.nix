@@ -111,7 +111,7 @@
           # The shared plan + what a greeter affords, so the VM proves build↔runtime parity by
           # rendering the build-time account for its fixture identity and asserting `provision`
           # reproduces it.
-          inherit (kit.internal) accountPlan contractVersion;
+          inherit (kit.internal) accountPlan published;
           inherit (self) greeterAffordances;
           inherit system;
         };
@@ -147,8 +147,21 @@
           greeterModule = self.nixosModules.greeter;
           inherit system;
           inherit (self.lib) mkSourceTools;
-          inherit (kit.internal) contractVersion;
+          inherit (kit.internal) contractVersion published;
           inherit (kit.internal.published) signedSetScript;
+        };
+
+        # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed
+        # tree of a returning walk-up and a tree for their name by another wildcard key are both
+        # refused before the password is compared; the record outlives the account, and removing
+        # it is what frees the name.
+        greeter-walk-up-record = import ./conformance/walk-up-record-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          greeterModule = self.nixosModules.greeter;
+          inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion;
         };
 
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
@@ -219,7 +232,7 @@
           contractModule = self.nixosModules.default;
           inherit system;
           inherit (self.lib) bindContractUser mkSourceTools;
-          inherit (kit.internal) mkHomeTools contractVersion;
+          inherit (kit.internal) mkHomeTools contractVersion published;
         };
 
         # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17) on a followed

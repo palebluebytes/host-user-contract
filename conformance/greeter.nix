@@ -14,6 +14,8 @@
   renderNixConfig,
   # The producer's `contract-sign`, so the Tier-1 fixture is signed exactly as `publish` signs.
   mkSourceTools,
+  # The published index's owner (../published.nix), which renders the Tier-1 fixture's index.
+  published,
 }:
 let
   inherit (toolkit) eval;
@@ -41,9 +43,9 @@ let
   # actual shipped `contract-greeter-auth` script out of the enabled greeter's systemPackages and
   # run it against the PORTABLE reference user's real identity.json. It must accept the right
   # password and reject a wrong one / a mismatched username — having read only data (`jq` + libc
-  # crypt), never the user's Nix. Tier 2 isolates the password check (no signature); the Tier-1
-  # block then exercises the signature branch with a real SSH key (good signature accepts,
-  # untrusted-key and absent signatures reject).
+  # crypt), never the user's Nix. Whether the tree is PUBLISHED is not auth's question any more: it
+  # is the home-arrival route's verify step, run before auth is asked, and proven below on the
+  # shared `contract-verify` with the very signers file a seat renders.
   authScript =
     lib.findFirst (p: lib.hasInfix "contract-greeter-auth" (p.name or ""))
       (throw "conformance: contract-greeter-auth not found in the greeter's systemPackages")
@@ -57,6 +59,9 @@ let
   # The username the AUTH SCRIPT matches on is the one inside `identity.json`, not the directory
   # name — so this reads the identity, and ./members.nix is what keeps the two spellings honest.
   portableName = portable.identity.username;
+  # The Tier-1 fixture's index, rendered by its owner: on this contract's line and publishing no
+  # home, so `contract-sign`'s check has nothing to evaluate in the stand-in flake.
+  emptyIndex = pkgs.writeText "published.json" (builtins.toJSON (published.renderPublished { }));
   authFlowTest =
     pkgs.runCommand "contract-greeter-auth-flow"
       {
@@ -64,6 +69,7 @@ let
           authScript
           pkgs.openssh
           (mkSourceTools pkgs).sign
+          (mkSourceTools pkgs).verify
         ];
       }
       ''
@@ -75,18 +81,15 @@ let
         src=$PWD/src
 
         echo "# right password ⇒ accepts"
-        printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth "$src" ${portableName} tier2 /dev/null
+        printf '%s\n' '${referenceSecret}' | contract-greeter-auth "$src" ${portableName}
 
         echo "# wrong password ⇒ rejects"
-        if printf '%s\n' 'wrong-password' \
-          | contract-greeter-auth "$src" ${portableName} tier2 /dev/null 2>/dev/null; then
+        if printf '%s\n' 'wrong-password' | contract-greeter-auth "$src" ${portableName} 2>/dev/null; then
           echo "FAIL: a wrong password was accepted" >&2; exit 1
         fi
 
         echo "# username mismatch ⇒ rejects (no impersonation)"
-        if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth "$src" someone-else tier2 /dev/null 2>/dev/null; then
+        if printf '%s\n' '${referenceSecret}' | contract-greeter-auth "$src" someone-else 2>/dev/null; then
           echo "FAIL: a mismatched username was accepted" >&2; exit 1
         fi
 
@@ -114,64 +117,70 @@ let
         # A LITERAL, not `referenceSecret`: the hash above is a frozen blob, so this cleartext
         # cannot follow the reference fleet rotating its own. It is the same secret today and
         # says so in prose; tying it to the atom would break this fixture the day that changed.
-        printf '%s\n' 'correct-horse-battery-staple' \
-          | contract-greeter-auth sha512-src sixto tier2 /dev/null
+        printf '%s\n' 'correct-horse-battery-staple' | contract-greeter-auth sha512-src sixto
 
         echo "# sha512crypt: wrong password ⇒ rejects"
-        if printf '%s\n' 'wrong-password' \
-          | contract-greeter-auth sha512-src sixto tier2 /dev/null 2>/dev/null; then
+        if printf '%s\n' 'wrong-password' | contract-greeter-auth sha512-src sixto 2>/dev/null; then
           echo "FAIL: a wrong password was accepted against the sha512crypt fixture" >&2; exit 1
         fi
 
-        # --- Tier 1: the member must be PUBLISHED by a host-trusted key ---
+        # --- Tier 1: the member must be PUBLISHED by a key that governs the name ---
         # A published source: the member's directory with its index, the root flake.nix and
         # flake.lock, and the member's signature over that signed set — made by the producer's own
-        # `contract-sign`, and checked by the shared `contract-verify` inside the auth script.
+        # `contract-sign`, and checked by the shared `contract-verify` the route runs.
         ssh-keygen -q -t ed25519 -N "" -C trusted -f trusted
         ssh-keygen -q -t ed25519 -N "" -C attacker -f attacker
+        ssh-keygen -q -t ed25519 -N "" -C pinned -f pinned
         mkdir -p signed/users/${portableName}
         cp src/users/${portableName}/identity.json signed/users/${portableName}/identity.json
-        echo '{}' > signed/users/${portableName}/published.json
+        cp ${emptyIndex} signed/users/${portableName}/published.json
         echo '{ outputs = _: { }; }' > signed/flake.nix
         echo '{}' > signed/flake.lock
         (cd signed && contract-sign ${portableName} ../trusted)
+        cp -r signed bypin
+        (cd bypin && contract-sign ${portableName} ../pinned)
+        fp() { ssh-keygen -lf "$1.pub" | cut -d' ' -f2; }
+        # The files a seat renders: keys for ANY name (`*`), keys pinned PER PRINCIPAL, or both.
         printf '* %s\n' "$(cat trusted.pub)" > trusted-signers
         printf '* %s\n' "$(cat attacker.pub)" > attacker-signers
         printf '${portableName} %s\n' "$(cat trusted.pub)" > principal-signers
         printf 'somebody-else %s\n' "$(cat trusted.pub)" > other-principal-signers
+        { cat trusted-signers; printf '${portableName} %s\n' "$(cat pinned.pub)"; } > pinning
 
-        echo "# tier1: a host-trusted signature over the member's signed set ⇒ accepts"
-        printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 trusted-signers
+        # The verifier answers `<serial> <digest> <key> <governed>`: what to hold the name to.
+        verified() { # <tree> <signers> <expected key> <expected governed>
+          answer=$(contract-verify "$1" ${portableName} "$2") || { echo "FAIL: $1 by $2 was refused" >&2; exit 1; }
+          read -r s _ k g <<<"$answer"
+          [ "$s $k $g" = "$(cat "$1/users/${portableName}/contract.serial") $3 $4" ] || { echo "FAIL: $1 by $2 answered '$answer'" >&2; exit 1; }
+        }
+        refused() { # <what> <tree> <signers>
+          if contract-verify "$2" ${portableName} "$3" >/dev/null 2>&1; then
+            echo "FAIL: $1 was accepted" >&2; exit 1
+          fi
+        }
 
-        echo "# tier1: the key pinned for THIS principal ⇒ accepts"
-        printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 principal-signers
+        echo "# tier1: a key trusted for ANY name publishes a name no host pin governs"
+        verified signed trusted-signers "$(fp trusted)" any
+
+        echo "# tier1: the key pinned for THIS principal ⇒ accepts, governed by the host's pin"
+        verified signed principal-signers "$(fp trusted)" principal
+
+        echo "# tier1: a name the host pins is governed by its pin alone"
+        verified bypin pinning "$(fp pinned)" principal
+        refused "a key trusted for any name, signing a name the host pins" signed pinning
 
         echo "# tier1: the same key pinned only for ANOTHER principal ⇒ rejects"
-        if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 other-principal-signers 2>/dev/null; then
-          echo "FAIL: a key pinned for somebody else published this member" >&2; exit 1
-        fi
+        refused "a key pinned for somebody else" signed other-principal-signers
 
         echo "# tier1: a signature by an UNTRUSTED key ⇒ rejects"
-        if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 attacker-signers 2>/dev/null; then
-          echo "FAIL: a signature by an untrusted key was accepted" >&2; exit 1
-        fi
+        refused "a signature by an untrusted key" signed attacker-signers
 
         echo "# tier1: no signature at all ⇒ rejects"
-        if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth "$src" ${portableName} tier1 trusted-signers 2>/dev/null; then
-          echo "FAIL: an unsigned repo was accepted at tier1" >&2; exit 1
-        fi
+        refused "an unsigned repo" "$src" trusted-signers
 
         echo "# tier1: a change to the member after signing ⇒ rejects (pushing is not publishing)"
         echo unsigned > signed/users/${portableName}/later
-        if printf '%s\n' '${referenceSecret}' \
-          | contract-greeter-auth signed ${portableName} tier1 trusted-signers 2>/dev/null; then
-          echo "FAIL: a member changed after signing was accepted at tier1" >&2; exit 1
-        fi
+        refused "a member changed after signing" signed trusted-signers
 
         echo "eval-free auth flow OK" ; touch $out
       '';

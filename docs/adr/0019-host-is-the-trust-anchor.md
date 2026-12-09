@@ -32,10 +32,15 @@ signatures and serials, together with that member's **publish serial** — and i
 verifier on both paths. The whole tree, because a home's build may read any of it: a shared module,
 an overlay, another member's directory. A file the build reads that nobody signed would be a way in
 for anyone who can push. The serial only grows, so a follower refuses an older signed tree put back
-at the source: a signature never expires, and without it a rollback would verify. A host pins keys **per principal**
+at the source: a signature never expires, and without it a rollback would verify. The greeter checks
+it too: a seat keeps a **walk-up record** per name and refuses a returning walk-up's tree older than
+the one it last accepted ([0031](0031-a-seat-remembers-its-walk-ups.md)). A host pins keys **per principal**
 (`contract.trustedSigners.<user>`), which a followed home ([0011](0011-prebuilt-binding-mode.md))
 and a greeter login both honour; a greeter seat may also pin keys that publish for **any** name
-(`contract.greeter.trustedSigners`), because a walk-up seat cannot know its users in advance.
+(`contract.greeter.trustedSigners`), because a walk-up seat cannot know its users in advance. A name
+the host pins keys for is governed by those keys alone; for any other name, the seat pins the
+wildcard key that first published it, so one wildcard key cannot take over a walk-up another
+published ([0031](0031-a-seat-remembers-its-walk-ups.md)).
 
 An intersection — *"both must vouch"* — was rejected as strictly worse than host-only: the
 repo-side key is attacker-controlled, so requiring it vouches for nothing, and it only adds a
@@ -69,6 +74,13 @@ A follow and a greeter build apply the same posture with one addition: `allowed-
 source's own `flake.lock` uses. Restricted evaluation otherwise refuses even a locked input already
 in the store, and a prefix match cannot name a repo URL that carries a query. Evaluation stays pure,
 so this admits only locked fetches; it widens nothing a flake's own config could reach.
+
+The posture **owns its enforcement** (`posture.nix`). The step that builds a home is handed a
+**tier**, not a posture string, and looks the posture up itself: the rendered settings, the
+lock-scheme `allowed-uris`, and the refusal of a source whose lock reads the host's own filesystem.
+A tier with no posture — tier2, deferred — is refused there, in one place, so no caller can build a
+tier2 home under tier1's floor. The producer's IFD check before signing evaluates under the same
+rendered posture rather than restating `allow-import-from-derivation = false` by hand.
 
 ## Consequences
 

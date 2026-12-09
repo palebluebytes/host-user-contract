@@ -1,13 +1,13 @@
 # (7) the privileged runtime-provisioning helper: the shell-side realization.nix (ADR-0020).
-# Usage: contract-greeter-provision <username> <identity.json> <activation-package> <tier> <mode>
+# Usage: contract-greeter-provision <username> <identity.json> <mode>
 # NixOS users are declarative, and a greeter user is never built into the system (ADR-0018), so
 # realization.nix never runs for them — this IS their realization, run at login. It materializes
 # the (Tier-1 persisted) account and FULLY realizes it from identity.json + the SELECTED MODE:
 # password (the same hash auth verified ⇒ PAM works), authorizedKeys, GECOS, and the groups its
-# session shape needs, plus the greeter-seat baseline. Then it activates the built home AS the user.
-# Tier-2 (ephemeral) is deferred. Runs as root (greetd's pre-session context); it drops to the user
-# for activation. The activated session is secret-free: the contract handles no secrets beyond the
-# login credential.
+# session shape needs, plus the greeter-seat baseline. Runs as root, as the home-arrival route's
+# `provision` gate (./gate.nix): the route has built the home under the seat's tier — the one place
+# a tier is checked, so a tier with no posture never reaches here — and activates it once this
+# returns. The session is secret-free: the contract handles no secrets beyond the login credential.
 #
 # It is the RUNTIME ADAPTER over accountPlan and a PURE RENDERER owning NO account-combining logic
 # (ADR-0020): it EVALUATES `accountPlan` via the `contract-account-plan` tool, then writes what
@@ -28,9 +28,6 @@
   # The seat's MARKER group, which every account this helper provisions carries: how it tells a
   # returning walk-up from an account it must never touch.
   markerGroup,
-  # `contract-activate-home`, the activation a follow runs (./follow.nix `mkHomeTools`), so a
-  # greeter login and a followed home are activated alike (ADR-0011).
-  activateHome,
 }:
 pkgs.writeShellApplication {
   name = "contract-greeter-provision";
@@ -40,34 +37,24 @@ pkgs.writeShellApplication {
     pkgs.coreutils
     pkgs.util-linux
     accountPlanEval
-    activateHome
   ];
   text = ''
-    # ARITY IS THE INTERFACE: five positional args, in a fixed order. Check it explicitly so a
+    # ARITY IS THE INTERFACE: three positional args, in a fixed order. Check it explicitly so a
     # drifted caller gets a NAMED error naming the usage line, rather than the bare
-    # `$5: unbound variable` that `set -u` raises three lines down — the failure mode that let a
-    # four-argument caller reach a booted VM before anyone learned which argument was missing.
-    [ "$#" -eq 5 ] || {
-      echo "provision: expected 5 arguments, got $#" >&2
-      echo "usage: contract-greeter-provision <username> <identity.json> <activation-package> <tier> <mode>" >&2
+    # `$3: unbound variable` that `set -u` raises a line down — or, the other way, an argument
+    # silently ignored.
+    [ "$#" -eq 3 ] || {
+      echo "provision: expected 3 arguments, got $#" >&2
+      echo "usage: contract-greeter-provision <username> <identity.json> <mode>" >&2
       exit 1
     }
 
     username=$1
     identity=$2
-    activation=$3
-    tier=$4
-    mode=$5
+    mode=$3
 
     [ "$(id -u)" = 0 ] || { echo "provision: must run as root" >&2; exit 1; }
     [ -f "$identity" ] || { echo "provision: no identity.json at '$identity'" >&2; exit 1; }
-    [ -x "$activation/activate" ] || { echo "provision: '$activation' is not a home-activation package" >&2; exit 1; }
-
-    case "$tier" in
-      tier1) : ;; # persisted (a normal account with a real home, ADR-0018)
-      tier2) echo "provision: tier2 (ephemeral) provisioning is deferred (ADR-0018)" >&2; exit 1 ;;
-      *) echo "provision: unknown tier '$tier'" >&2; exit 1 ;;
-    esac
 
     # An account that already exists is one of TWO kinds, and only one is this helper's: a walk-up
     # this seat provisioned before (it carries the seat's marker group), returning. Any other —
@@ -123,9 +110,7 @@ pkgs.writeShellApplication {
 
     install -d -o "$username" -g "$username" "$home"
 
-    # Activate the built home AS the user, exactly as a follow activates one: in a login session,
-    # with a backup extension for anything a settings app replaced.
-    contract-activate-home "$username" "$activation"
-    echo "provision: $username realized (tier=$tier) + home activated" >&2
+    # The home is the route's to activate, as it activates a followed one.
+    echo "provision: $username realized in mode $mode" >&2
   '';
 }

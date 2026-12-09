@@ -1553,12 +1553,9 @@ let
           })
           // {
             # The selected mode's PARAMETERS, projected onto the registry's own parameter set so a
-            # parameter the index does not carry takes the registry's default (ADR-0030).
-            modeParams =
-              let
-                defaults = lib.mapAttrs (_: o: o.default) (modeRegistry.${mode}.options or { });
-              in
-              defaults // lib.intersectAttrs defaults (entry.modeParams.${mode} or { });
+            # parameter the index does not carry takes the registry's default (ADR-0030). Read
+            # through the index's owner, which the greeter's login reads them through too.
+            modeParams = published.modeParamsIn index system mode;
           }
         );
       }
@@ -1869,41 +1866,6 @@ in
   # happen, and a seat WITHOUT a display no longer claims otherwise — which the old
   # `greeterRuns = runsFor safeSet` did unconditionally, on every machine.
   greeterAffordances = grantsOf safeSet;
-
-  # The Tier-1 restricted-eval posture: the canonical Nix settings under which a greeter EVALUATES
-  # and BUILDS a host-signed (semi-trusted) user home. Tier 1 is vouched-for by the host's
-  # signature, not blindly trusted — the build still runs under a restricted eval to contain
-  # accidents and, crucially, to keep the repo from WIDENING its own eval posture (a repo cannot
-  # self-certify). As nix.conf:
-  #   - accept-flake-config = false           the repo's own `nixConfig` is IGNORED — the
-  #                                           un-widenable linchpin; without it a Tier-1 flake could
-  #                                           relax every setting below by self-declaration.
-  #   - restrict-eval = true                  eval may only touch the store + allowed paths/URIs:
-  #                                           no `builtins.readFile "/etc/shadow"`, no arbitrary
-  #                                           eval-time fetch. Safe because the greeter warms the
-  #                                           full input closure (nix flake archive) BEFORE building,
-  #                                           so the restricted build needs no eval-time network.
-  #   - allow-import-from-derivation = false  no IFD — eval cannot force a build and import its output.
-  #   - sandbox = true                        the build itself runs isolated (no network, no host fs).
-  # The greeter hands this to the host's `homeBuilder` as NIX_CONFIG (augmenting the seat's
-  # /etc/nix/nix.conf, so experimental-features etc. survive), so a naive `nix build` binding gets
-  # the floor for free; the host may only ADD restrictions, never remove them.
-  tier1EvalConfig = {
-    accept-flake-config = false;
-    restrict-eval = true;
-    allow-import-from-derivation = false;
-    sandbox = true;
-  };
-
-  # Render a settings attrset to a NIX_CONFIG / nix.conf body (newline-separated `key = value`).
-  # Single-sourced so the greeter and the conformance proof apply byte-for-byte the SAME posture.
-  renderNixConfig =
-    settings:
-    lib.concatStringsSep "\n" (
-      lib.mapAttrsToList (
-        n: v: "${n} = ${if lib.isBool v then lib.boolToString v else toString v}"
-      ) settings
-    );
 
   inherit
     mkContractPackage

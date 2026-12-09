@@ -76,6 +76,7 @@ let
     contractVersion
     versionsCompatible
     outOfUniverseProbes
+    posture
     ;
 
   toolkit = import ./toolkit.nix {
@@ -188,6 +189,17 @@ let
         mkIdentityPostureCheck
         ;
     })
+    # The Tier-1 eval posture enforcing itself: the lock-scheme allow-list and the tier dispatch,
+    # run through the posture's own shell (../posture.nix).
+    (import ./posture.nix {
+      inherit
+        lib
+        pkgs
+        posture
+        mkProofPrelude
+        ;
+      inherit (kit.internal) mkHomeTools;
+    })
     (import ./greeter.nix {
       inherit
         lib
@@ -200,6 +212,7 @@ let
         tier1EvalConfig
         renderNixConfig
         mkSourceTools
+        published
         ;
     })
     # The SHAPE of a refusal, proven at the constructor — the one place it can be, since `tryEval`
@@ -263,6 +276,20 @@ let
         published
         system
         ;
+    })
+    # A followed tree's index, read at runtime through its owner and gated on its version.
+    (import ./published-index.nix {
+      inherit
+        lib
+        pkgs
+        published
+        contractVersion
+        ;
+    })
+    # A follow's decision, as the pure plan its script carries out.
+    (import ./follow-plan.nix {
+      inherit pkgs;
+      inherit (kit.internal) followPlan published contractVersion;
     })
     (import ./requested-desktops.nix {
       inherit

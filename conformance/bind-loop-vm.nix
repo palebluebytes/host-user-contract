@@ -4,9 +4,10 @@
 # person would, through both of the UI's paths:
 #
 #   - a WALK-UP (alice): flake URL + username + password → the unprivileged UI hands them over the
-#     bind socket to the root helper → archive (real fetch of a local flake) → eval-free Tier-1
-#     signature auth → mode selection → the default builder (a REAL runtime `nix build`) → provision
-#     (account realization, home activated) → greetd opens the session through PAM.
+#     bind socket to the root helper → fetch (real fetch of a local flake) → mode selection → the
+#     home-arrival route: Tier-1 signature verification → eval-free password auth → the default
+#     builder (a REAL runtime `nix build`) → GC root → provision (account realization) → activation
+#     → program scope → provenance → greetd opens the session through PAM.
 #   - a DECLARED account (carol, in the seat's own config): username + password → greetd's PAM →
 #     session. Nothing is fetched or built at the prompt.
 #
@@ -33,8 +34,10 @@
   # The signed set's own listing (./published.nix), for the one fixture `contract-sign` will not
   # make: a member signed with no index.
   signedSetScript,
-  # The live contract version, for the fixture's published index (read through `readPublished`).
+  # The live contract version, for the homes' manifests (read through `readManifest`).
   contractVersion,
+  # The published index's owner (./published.nix): the fixture's index is rendered through it.
+  published,
 }:
 let
   inherit (pkgs) lib;
@@ -82,7 +85,12 @@ let
           builtins.toJSON {
             version = contractVersion;
             inherit username mode;
-            packages = [ ];
+            # What program scope intersects with the seat's policy (ADR-0016): one program the
+            # seat allows, one it does not.
+            packages = [
+              "hello"
+              "curl"
+            ];
           }
         )
       } $out/contract-manifest.json
@@ -112,15 +120,14 @@ let
   );
 
   # The member's published index: both modes, on this system.
-  publishedIndex = builtins.toJSON {
-    version = contractVersion;
-    systems.${system} = {
-      modes = fixtureModes;
-      homes = fixtureModes;
-      excludedModes = [ ];
-      modeParams = { };
-    };
-  };
+  publishedIndex = builtins.toJSON (
+    published.renderPublished {
+      ${system} = {
+        modes = fixtureModes;
+        contractPackages = homes;
+      };
+    }
+  );
 
   # The fetched "user repo", PUBLISHED (ADR-0011): flake.nix + its lock (so archive does not
   # regenerate one and change the signed tree) + the member's directory — identity.json
@@ -203,6 +210,12 @@ mkSeatVM {
       contract.trustedSigners.${username} = [ signerPub ];
       contract.greeter.desktops.marker.command = markerDesktop;
       contract.greeter.defaultDesktop = "marker";
+      # Program scope applies to a walk-up as to a follow (ADR-0016): hello and jq are allowed, and
+      # the home declares hello and curl, so its profile is hello alone.
+      contract.packagePolicy.allowedPrograms = [
+        "hello"
+        "jq"
+      ];
 
       # An account the seat's own config declares: it logs in with its password alone.
       users.users.${declared} = {
@@ -279,6 +292,22 @@ mkSeatVM {
     # goes wrong.
     machine.succeed("grep -qx ${selectedMode} /home/${username}/.bind-loop-home")
     machine.succeed("journalctl -u 'contract-greeter-bind@*' --no-pager | grep -q \"binding '${username}' in mode '${selectedMode}'\"")
+
+    # The home arrived through the home-arrival route, as a followed home does: rooted against
+    # garbage collection, with its provenance recorded in the name's walk-up record…
+    state = "/var/lib/contract-greeter/walk-ups/${username}"
+    package = machine.succeed(f"sed -n 's/^package=//p' {state}/provenance").strip()
+    machine.succeed(f"grep -qx 'mode=${selectedMode}' {state}/provenance")
+    assert machine.succeed(f"readlink {state}/home").strip() == package, package
+    roots = machine.succeed("nix-store --gc --print-roots")
+    assert f'"{state}/home" -> {package}\n' in roots, roots
+    # …and under the seat's program scope: the profile is the seat's OWN packages for what the home
+    # declares AND the seat allows — hello alone: not curl (declared, not allowed), not jq (allowed,
+    # not declared).
+    assert machine.succeed("readlink /home/${username}/.nix-profile").strip() == f"{state}/profile"
+    assert machine.succeed("ls /home/${username}/.nix-profile/bin").split() == ["hello"]
+    hello = machine.succeed("readlink -f /home/${username}/.nix-profile/bin/hello").strip()
+    assert hello == "${pkgs.hello}/bin/hello", hello
 
     # Ending the session gives the seat back to the greeter.
     machine.succeed(f"loginctl terminate-session {sid}")
