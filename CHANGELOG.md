@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/palebluebytes/host-user-contract/compare/host-user-contract-v0.2.0...host-user-contract-v0.3.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* `contract-greeter-auth` now takes `<src> <username>` and `contract-greeter-provision` takes `<username> <identity.json> <mode>`; a host greeter UI calling the old arities must be updated. for a name the host pins keys for (`contract.trustedSigners.<user>`), a greeter wildcard key (`contract.greeter.trustedSigners`) no longer signs for it; only the pinned keys do. `contract-verify` prints `<serial> <digest> <key-fingerprint> <governed>` instead of `<serial> <digest>`. `contract-sign` refuses an index with no version or on another compatibility line, evaluates its IFD check under the full Tier-1 posture (restricted evaluation), and refuses a source that locks inputs on the host's own filesystem. `contract-build-home` takes a tier instead of a posture string, and every followed home is re-activated once after upgrade because the host's terms hash changes.
+
+### Features
+
+* one home-arrival route for the follow and the greeter, and a seat that remembers its walk-ups ([#128](https://github.com/palebluebytes/host-user-contract/issues/128)) ([a0c1852](https://github.com/palebluebytes/host-user-contract/commit/a0c1852143dc9574df3be4252d9f1de81d5c1d7d))
+
 ## [0.2.0](https://github.com/palebluebytes/host-user-contract/compare/host-user-contract-v0.1.1...host-user-contract-v0.2.0) (2026-12-08)
 
 
