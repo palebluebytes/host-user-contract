@@ -29,8 +29,11 @@ nix flake check ./examples/fleet # the reference host fleet
 
 The two fleets carry their own checks because they need home-manager, which the contract does
 not input — so nothing but running all three catches drift between them.
-`.github/workflows/ci.yml` walks the same matrix on the **GitHub mirror**, as a read-only check of
-what the forge pushed — CI results live there until a forge runner exists.
+CI walks the same three targets on the forge's own runners: `.forgejo/workflows/checks.yml` runs
+`ci/run-checks.sh` once per lane, `aarch64-kvm` (always on) and `x86_64-kvm` (an on-demand laptop,
+so its status can sit pending for days). Only the newest commit per ref runs. **CI reports; it
+gates nothing**: results are commit statuses, and red on `main` is the signal. The GitHub mirror
+runs no CI.
 
 The **`./` prefix is required** on the fleet targets: without it Nix reads `examples/fleet` as a
 registry lookup and fails with `cannot find flake 'flake:examples/fleet' in the flake registries`,
