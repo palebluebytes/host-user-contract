@@ -378,7 +378,13 @@ nix flake check examples/users # the reference users repo
 nix flake check examples/fleet # the reference host repo
 ```
 
+CI walks the same three targets on the GitHub mirror (`palebluebytes/host-user-contract`), as a
+read-only check of what the forge pushed; its results live there until a forge runner exists.
+
 ## Design
 
 Every decision, with its rationale and what was rejected, is in [`docs/adr/`](docs/adr/).
 [`CONTEXT.md`](CONTEXT.md) is the glossary — the index of *language*, not decisions.
+Issues live on the forge, [`inkpotmonkey/host-user-contract`](https://forge.palebluebytes.space/inkpotmonkey/host-user-contract/issues),
+the source of truth for code and issues; GitHub is its push mirror, so a `#NNN` in an ADR or commit
+names a forge issue.
