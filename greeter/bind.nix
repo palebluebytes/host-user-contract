@@ -37,6 +37,13 @@
   # The seat's own system, so the user's published index is read under the right key.
   system,
 }:
+let
+  # What git runs in place of ssh for a walk-up's fetches: a refusal, whoever wrote the URL.
+  noSsh = pkgs.writeShellScript "contract-greeter-no-ssh" ''
+    echo "greeter: a walk-up's source and the inputs its lock names are never fetched over ssh — the host's ssh identity is not theirs to use" >&2
+    exit 1
+  '';
+in
 pkgs.writeShellApplication {
   name = "contract-greeter-bind";
   runtimeInputs = [
@@ -85,9 +92,13 @@ pkgs.writeShellApplication {
     # (world-readable) store — never a local file, which would copy whatever root can read into the
     # store for all to see. A source with no commits — a tarball, a `path:` — is refused too: a
     # publish points at a revision. And it carries none of the host's credentials: no git config or
-    # credential helper, no access token, no netrc, no ssh key (no ssh scheme at all), so a private
-    # repository the host can reach is not one a walk-up can fetch. The route runs under the same
-    # environment.
+    # credential helper, no access token, no netrc, and no ssh at all, so a private repository the
+    # host can reach is not one a walk-up can fetch. The route runs under the same environment, so
+    # this holds for every input the source's lock names too, not only for the source: `ssh` finds
+    # root's identity and known hosts through the password database, never through $HOME, so a
+    # `git+ssh:` lock entry — or a submodule — would otherwise reach whatever root's key reads (a
+    # confused deputy). Git takes its ssh command from GIT_SSH_COMMAND before any other setting, so
+    # pointing that at a refusal closes every git fetch over ssh, whoever wrote its URL.
     case "$flake" in
       *..*) ;;
       git+https://* | github:* | gitlab:* | sourcehut:* | git+file:///nix/store/*) ok=1 ;;
@@ -99,7 +110,8 @@ pkgs.writeShellApplication {
     fetchHome=$(mktemp -d)
     trap 'rm -rf "$fetchHome"' EXIT
     uncredentialed() {
-      env HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      env -u SSH_AUTH_SOCK HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        GIT_SSH_VARIANT=simple GIT_SSH_COMMAND=${noSsh} \
         NIX_CONFIG="access-tokens =
     netrc-file = /dev/null" "$@"
     }
