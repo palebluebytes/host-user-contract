@@ -75,12 +75,19 @@ The first two designs each got one of these wrong.
   leaves every other user on the revision they published.
 - **A publisher catches up rather than reacting.** `contract-publish` brings every user's published
   revision up to date with main: it publishes each **changed user** — whose rendered index or home
-  derivations differ from those at their published revision — and nobody else, signing main's
-  head for each and writing every pointer in one commit. A run after any gap catches up, a missed
-  run costs nothing, and a second run publishes nothing. A changed user who fails is left where
-  they were and named, and the others still publish; a push that loses a race is the caller's to
-  retry. Comparing derivations rather than diffing files is what tells "touches nobody's home"
-  from "touches everybody's" when a shared module changes.
+  derivations differ from those at their published revision, judged with the **publish files**
+  (every member's `published.json` and `contract.*`) set aside — and nobody else, signing main's
+  head for each and writing their `contract.*` files in one commit. A run after any gap catches up,
+  a missed run costs nothing, and a second run publishes nothing. A changed user who fails is left
+  where they were and named, and the others still publish; a push that loses a race is the
+  caller's to retry. Comparing derivations rather than diffing files is what tells "touches
+  nobody's home" from "touches everybody's" when a shared module changes. Setting the publish files
+  aside is what makes a publish settle: a home whose derivation carries the whole source (`self`, a
+  path into it) changes with every file, its own publish included, and would otherwise be
+  republished by every run forever. Such a home is still republished by any other commit — its
+  build may read the file that changed, so that is the honest answer. When a changed user's
+  rendered index differs from main's, the run first commits the rendered indexes and signs that
+  commit, since a follower reads the index out of the revision it builds.
 
 ### What a follow promises
 

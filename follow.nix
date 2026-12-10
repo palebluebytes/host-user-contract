@@ -33,6 +33,9 @@
 let
   inherit (published)
     memberDirOf
+    membersDir
+    publishFileNames
+    publishedFileName
     publishedIndexOf
     signatureOf
     serialOf
@@ -246,16 +249,20 @@ let
       # main. Run in a clone of the users repo — the publisher's own, from CI or a service — it
       # fetches `origin`'s main and publishes each CHANGED USER: one whose rendered index, or the
       # derivation of any home their index publishes (every system, every mode), differs from
-      # those at their published revision, or who has none. Everyone else is left where they were.
-      # It publishes what main says now rather than what a push said, so a run after any gap
-      # catches up, a missed run costs nothing, and a second run publishes nothing.
+      # those at their published revision — the homes judged with every member's PUBLISH FILES set
+      # aside (`judged_of`) — or whose published revision is not in main's history, or who has
+      # none. Everyone else is left where they were. It publishes what main says now rather than
+      # what a push said, so a run after any gap catches up, a missed run costs nothing, and a
+      # second run publishes nothing: a run's own commits change only publish files.
       #
       # For each changed user it evaluates their homes under the Tier-1 posture (`contract-sign`'s
       # IFD check), renders their index, and signs the head revision for them; then it commits
-      # every user's pointers at once and pushes to main. A changed user whose home does not
-      # evaluate, or whose signing fails, is left on their last published revision and named; the
-      # others still publish. The publishing happens in a worktree of its own, so the clone's own
-      # checkout is never touched.
+      # every user's `contract.*` files at once and pushes to main. A rendered index that differs
+      # from main's is committed first, and THAT commit is the one signed: a follower reads the
+      # index out of the revision it builds, so the signed tree must hold it. A changed user whose
+      # home does not evaluate, or whose signing fails, is left on their last published revision
+      # and named; the others still publish. The publishing happens in a worktree of its own, so
+      # the clone's own checkout is never touched.
       #
       # The users repo is read through two flake outputs, the ones `mkContractFleet` emits:
       # `published.<user>`, a member's rendered index, and
@@ -315,6 +322,25 @@ let
             NIX_CONFIG="$conf" nix ${nixArgs} eval --json "path:$1#$2" \
               ''${3:+--apply "$3"} 2>"$work/err" | jq -S .
           }
+          # The tree of a commit as a CHANGED USER is judged on: the tree a follower fetches, with
+          # the PUBLISH FILES set aside — every member's `contract.*` files dropped, and every
+          # member's index taken from main's head. A home whose derivation carries the whole source
+          # (a path into it, `self`) changes with any file; a publish changes only publish files, so
+          # a publish alone never makes anybody a changed user, and a second run publishes nothing.
+          # Whether a user's own index changed is asked of the index itself, below.
+          judged_of() {
+            local d="$work/judged/$1" f
+            if [ ! -d "$d" ]; then
+              mkdir -p "$d"
+              cp -a "$(tree_of "$1")/." "$d"
+              for f in ${lib.escapeShellArgs publishFileNames}; do
+                find "$d/${membersDir}" -mindepth 2 -maxdepth 2 -name "$f" -delete 2>/dev/null || true
+              done
+              (cd "$head" && find ${membersDir} -mindepth 2 -maxdepth 2 -name ${publishedFileName} -print0 2>/dev/null) |
+                while IFS= read -r -d "" f; do cp "$head/$f" "$d/$f"; done
+            fi
+            echo "$d"
+          }
           # The derivation of every home `user` publishes in `tree`: forcing it forces the whole
           # home, so an IFD anywhere in it fails here, as in `contract-sign`.
           homes() { # <tree> <user>
@@ -338,20 +364,20 @@ let
               say "$u FAILED: their index does not render, so they stay on their published revision:"
               complain; status[$u]=failed; continue
             fi
-            if ! homes "$head" "$u" > "$work/homes-$u"; then
+            if ! homes "$(judged_of "$base")" "$u" > "$work/homes-$u"; then
               say "$u FAILED: a home does not evaluate with import-from-derivation off — a follower could not build it — so they stay on their published revision:"
               complain; status[$u]=failed; continue
             fi
             why=
-            if ! pointer=$(git show "$base:${revisionOf "$u"}" 2>/dev/null); then
+            if ! named=$(git show "$base:${revisionOf "$u"}" 2>/dev/null); then
               why="they have never published"
             else
-              read -r old _ <<<"$pointer"
-              if ! git cat-file -e "$old^{commit}" 2>/dev/null; then
+              read -r old _ <<<"$named"
+              if ! git merge-base --is-ancestor "$old" "$base" 2>/dev/null; then
                 why="their published revision $old is not in main's history"
               elif ! git show "$old:${publishedIndexOf "$u"}" 2>/dev/null | jq -S . | cmp -s - "$work/index-$u"; then
                 why="their index changed"
-              elif ! homes "$(tree_of "$old")" "$u" | cmp -s - "$work/homes-$u"; then
+              elif ! homes "$(judged_of "$old")" "$u" | cmp -s - "$work/homes-$u"; then
                 why="their homes changed"
               fi
             fi
@@ -371,7 +397,7 @@ let
           }
           if [ "''${#changed[@]}" -gt 0 ]; then
             for u in "''${changed[@]}"; do cp "$work/index-$u" "${publishedIndexOf "$u"}"; done
-            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            git add -- "''${changed[@]/#/${membersDir}/}"
             git diff --cached --quiet || commit "publish: render the index of ''${changed[*]}"
             rev=$(git rev-parse HEAD)
             for u in "''${changed[@]}"; do
@@ -393,7 +419,7 @@ let
           published=()
           for u in $members; do [ "''${status[$u]}" != published ] || published+=("$u"); done
           if [ "''${#published[@]}" -gt 0 ]; then
-            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            git add -- "''${changed[@]/#/${membersDir}/}"
             commit "publish: ''${published[*]}"
             git push -q origin HEAD:refs/heads/main || {
               git fetch -q origin main || {

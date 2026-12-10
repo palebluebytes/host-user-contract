@@ -266,10 +266,18 @@ provisioned by the user's own home module.
   user** and nobody else, so a run after any gap catches up, a missed run costs nothing, and a
   second run publishes nothing. A changed user who fails stays on their published revision and is
   named; the others still publish.
-- **changed user** — a user whose rendered index, or the derivation of any home their index
-  publishes (every system, every mode), differs on main's head from those at their published
-  revision — or who has none. What the publisher publishes. A commit that changes no user's homes
-  or index changes no user, so it publishes nobody. _Avoid_: "dirty user", "affected user".
+- **changed user** — a user whose rendered index on main's head differs from the one committed at
+  their published revision; or the derivation of any home their index publishes (every system,
+  every mode) differs between the two, both evaluated with the **publish files** set aside; or
+  whose published revision is not in main's history, or who has none. What the publisher
+  publishes. A commit that changes no user's homes or index changes no user, so it publishes
+  nobody — and a publish, which changes only publish files, never makes anybody a changed user, so
+  a second run publishes nothing. A home whose derivation carries the whole source (`self`, or a
+  path into it such as `"${./.}/init.el"`) changes with any other file, so its user is changed by
+  any commit: its build may read that file. _Avoid_: "dirty user", "affected user".
+- **publish files** — what a publish writes in a member's directory and nothing else should:
+  `published.json` and the three `contract.*` files. A change confined to them is never, by
+  itself, a change to anybody's home.
 - **local activation** — a user activating a home by hand on one machine, before it is pushed or
   published (`home-manager switch`, say). It stands on that machine until a follow activates a home
   over it, which it does for the user's next publish: a follow is edge-triggered on what was

@@ -43,9 +43,20 @@ let
   serialFileName = "contract.serial";
   revisionFileName = "contract.revision";
 
-  # The member directory of `user` inside a published source, relative to its root. A source is
-  # laid out as `mkMembers` reads it, so a host finds a person where the producer found them.
-  memberDirOf = user: "users/${user}";
+  # The directory the member directories lie in, and the member directory of `user`, both relative
+  # to a published source's root. A source is laid out as `mkMembers` reads it, so a host finds a
+  # person where the producer found them.
+  membersDir = "users";
+  memberDirOf = user: "${membersDir}/${user}";
+
+  # The PUBLISH FILES: what a publish writes in a member's directory, and nothing else does. A
+  # publisher never counts a change to them as a change to a user (`contract-publish`).
+  publishFileNames = [
+    fileName
+    revisionFileName
+    serialFileName
+    sigFileName
+  ];
 
   # THE VERSION GATE, as the message it refuses with — or null when `raw` is on this contract's
   # line. One spelling for the eval-time read (`readPublished`) and the runtime one (`whyNoHome`),
@@ -111,7 +122,7 @@ let
 in
 {
   publishedFileName = fileName;
-  inherit memberDirOf;
+  inherit membersDir memberDirOf publishFileNames;
   # Where `user`'s files sit in a source, relative to its root — the paths every reader of a
   # published source needs, so none of them assembles one from the parts.
   publishedIndexOf = user: "${memberDirOf user}/${fileName}";

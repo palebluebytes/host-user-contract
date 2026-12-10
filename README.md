@@ -162,10 +162,17 @@ the index publishes with IFD off, and refuses to sign one that needs it.
 Usually a **publisher** does all of that for you. `contract-publish <key>` (also from
 `mkSourceTools`; `nix run .#publish -- <key>` in [`examples/users`](examples/users/flake.nix)), run
 in a clone of the users repo, fetches main and publishes every **changed user** — one whose rendered
-index or any home their index publishes differs from those at their published revision — and
-nobody else: it renders their index, checks their homes with IFD off, signs main's head for each,
-commits the pointers in one commit and pushes it. It publishes what main says rather than what a
-push said, so a run after hours offline catches up and a second run publishes nothing. It reads the
+index or any home their index publishes differs from those at their published revision, with the
+publish files (`users/*/published.json` and `users/*/contract.*`) set aside — and nobody else: it
+renders their index, checks their homes with IFD off, signs main's head for each, writes their
+`contract.*` files in one commit and pushes it. It publishes what main says rather than what a
+push said, so a run after hours offline catches up and a second run publishes nothing: its own
+commits change only publish files. A home whose derivation carries the whole source (`self`, or a
+path into it like `"${./.}/init.el"`) changes with any other file, so any such commit publishes its
+user — the build may read that file. When a changed user's rendered index differs from the one on
+main, the run commits the rendered indexes first and signs **that** commit: a follower reads the
+index out of the revision it was signed for, so the signed tree must already hold it. That is the
+one case a run makes two commits. It reads the
 repo through the `published` and `contractUsers` outputs `mkContractFleet` emits. It prints
 `<user> published|unchanged|failed` per user and exits:
 
