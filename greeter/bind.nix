@@ -38,10 +38,19 @@
   system,
 }:
 let
-  # What git runs in place of ssh for a walk-up's fetches: a refusal, whoever wrote the URL.
-  noSsh = pkgs.writeShellScript "contract-greeter-no-ssh" ''
-    echo "greeter: a walk-up's source and the inputs its lock names are never fetched over ssh — the host's ssh identity is not theirs to use" >&2
-    exit 1
+  # What git and Mercurial run in place of ssh for a walk-up's fetches: a refusal, whoever wrote the
+  # URL. Every scheme Nix fetches over ssh goes through one of the two (`git+ssh:`, `hg+ssh:`).
+  noSsh = pkgs.writeShellApplication {
+    name = "contract-greeter-no-ssh";
+    text = ''
+      echo "greeter: a walk-up's source and the inputs its lock names are never fetched over ssh — the host's ssh identity is not theirs to use" >&2
+      exit 1
+    '';
+  };
+  # Mercurial's whole configuration for a walk-up's fetches: none of the host's, and no ssh.
+  hgrc = pkgs.writeText "contract-greeter-hgrc" ''
+    [ui]
+    ssh = ${lib.getExe noSsh}
   '';
 in
 pkgs.writeShellApplication {
@@ -97,21 +106,26 @@ pkgs.writeShellApplication {
     # this holds for every input the source's lock names too, not only for the source: `ssh` finds
     # root's identity and known hosts through the password database, never through $HOME, so a
     # `git+ssh:` lock entry — or a submodule — would otherwise reach whatever root's key reads (a
-    # confused deputy). Git takes its ssh command from GIT_SSH_COMMAND before any other setting, so
-    # pointing that at a refusal closes every git fetch over ssh, whoever wrote its URL.
-    case "$flake" in
-      *..*) ;;
-      git+https://* | github:* | gitlab:* | sourcehut:* | git+file:///nix/store/*) ok=1 ;;
-    esac
-    [ -n "''${ok:-}" ] || {
+    # confused deputy). Git takes its ssh command from GIT_SSH_COMMAND before any other setting, and
+    # Mercurial its own from the one configuration HGRCPATH names, so pointing both at a refusal
+    # closes every fetch over ssh — `git+ssh:` and `hg+ssh:` alike — whoever wrote its URL. The build
+    # adds its posture to this NIX_CONFIG rather than replacing it (`contract-build-home`), so the
+    # home's own evaluation, too, runs with no netrc and no access token.
+    not_fetchable() {
       echo "greeter: '$flake' is not a source a walk-up login may fetch — give a git+https:// (or github:/gitlab:/sourcehut:) URL" >&2
       exit 1
     }
+    case "$flake" in
+      # A `..` could climb out of the store from a `git+file:` URL, so no URL carries one.
+      *..*) not_fetchable ;;
+      git+https://* | github:* | gitlab:* | sourcehut:* | git+file:///nix/store/*) ;;
+      *) not_fetchable ;;
+    esac
     fetchHome=$(mktemp -d)
     trap 'rm -rf "$fetchHome"' EXIT
     uncredentialed() {
       env -u SSH_AUTH_SOCK HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
-        GIT_SSH_VARIANT=simple GIT_SSH_COMMAND=${noSsh} \
+        GIT_SSH_VARIANT=simple GIT_SSH_COMMAND=${lib.getExe noSsh} HGRCPATH=${hgrc} \
         NIX_CONFIG="access-tokens =
     netrc-file = /dev/null" "$@"
     }

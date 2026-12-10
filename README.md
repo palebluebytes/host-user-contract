@@ -162,10 +162,17 @@ the index publishes with IFD off, and refuses to sign one that needs it.
 Usually a **publisher** does all of that for you. `contract-publish <key>` (also from
 `mkSourceTools`; `nix run .#publish -- <key>` in [`examples/users`](examples/users/flake.nix)), run
 in a clone of the users repo, fetches main and publishes every **changed user** — one whose rendered
-index or any home their index publishes differs from those at their published revision — and
-nobody else: it renders their index, checks their homes with IFD off, signs main's head for each,
-commits the pointers in one commit and pushes it. It publishes what main says rather than what a
-push said, so a run after hours offline catches up and a second run publishes nothing. It reads the
+index or any home their index publishes differs from those at their published revision, with the
+publish files (`users/*/published.json` and `users/*/contract.*`) set aside — and nobody else: it
+renders their index, checks their homes with IFD off, signs main's head for each, writes their
+`contract.*` files in one commit and pushes it. It publishes what main says rather than what a
+push said, so a run after hours offline catches up and a second run publishes nothing: its own
+commits change only publish files. A home whose derivation carries the whole source (`self`, or a
+path into it like `"${./.}/init.el"`) changes with any other file, so any such commit publishes its
+user — the build may read that file. When a changed user's rendered index differs from the one on
+main, the run commits the rendered indexes first and signs **that** commit: a follower reads the
+index out of the revision it was signed for, so the signed tree must already hold it. That is the
+one case a run makes two commits. It reads the
 repo through the `published` and `contractUsers` outputs `mkContractFleet` emits. It prints
 `<user> published|unchanged|failed` per user and exits:
 
@@ -182,9 +189,12 @@ The setup this implies:
 - **Protect main** so that only humans and the publisher may push to it.
 - **The publisher holds the publishing key**, and every host pins it in `contract.trustedSigners`
   for the users it publishes. Keep that host free of agents (ADR-0011).
-- **A local activation stands until the next publish.** A user who activates a home by hand on one
-  machine before pushing (`home-manager switch`) keeps it there until the publisher publishes them
-  and that machine follows.
+- **A local activation stands.** A user who builds their contractPackage and activates it on one
+  machine before pushing — `contract-activate-local <package>` (`mkSourceTools`; `nix run
+  .#activate-local` in examples/users, which a `just live` recipe calls) — keeps it there. The tool
+  leaves the contract's active-home mark, so when the publisher publishes that home, the machine's
+  follow finds it already active and activates nothing; a different publish replaces it. A home
+  activated with `home-manager switch` leaves no mark and is replaced at the next follow.
 
 Nothing else — in particular a user does **not** ask for features. The one refusal a user actually
 needs, *never give me a desktop*, is already here: don't enable the gui mode, and no host can select

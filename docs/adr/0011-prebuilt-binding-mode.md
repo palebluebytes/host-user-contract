@@ -75,12 +75,19 @@ The first two designs each got one of these wrong.
   leaves every other user on the revision they published.
 - **A publisher catches up rather than reacting.** `contract-publish` brings every user's published
   revision up to date with main: it publishes each **changed user** — whose rendered index or home
-  derivations differ from those at their published revision — and nobody else, signing main's
-  head for each and writing every pointer in one commit. A run after any gap catches up, a missed
-  run costs nothing, and a second run publishes nothing. A changed user who fails is left where
-  they were and named, and the others still publish; a push that loses a race is the caller's to
-  retry. Comparing derivations rather than diffing files is what tells "touches nobody's home"
-  from "touches everybody's" when a shared module changes.
+  derivations differ from those at their published revision, judged with the **publish files**
+  (every member's `published.json` and `contract.*`) set aside — and nobody else, signing main's
+  head for each and writing their `contract.*` files in one commit. A run after any gap catches up,
+  a missed run costs nothing, and a second run publishes nothing. A changed user who fails is left
+  where they were and named, and the others still publish; a push that loses a race is the
+  caller's to retry. Comparing derivations rather than diffing files is what tells "touches
+  nobody's home" from "touches everybody's" when a shared module changes. Setting the publish files
+  aside is what makes a publish settle: a home whose derivation carries the whole source (`self`, a
+  path into it) changes with every file, its own publish included, and would otherwise be
+  republished by every run forever. Such a home is still republished by any other commit — its
+  build may read the file that changed, so that is the honest answer. When a changed user's
+  rendered index differs from main's, the run first commits the rendered indexes and signs that
+  commit, since a follower reads the index out of the revision it builds.
 
 ### What a follow promises
 
@@ -88,12 +95,25 @@ The first two designs each got one of these wrong.
   bound mode, or the host's own terms — its builder, posture and program-scope policy — change. The
   terms are keyed as **settings**, never as the store paths of the tools that carry them out, so a
   host that only moves its nixpkgs re-activates no home; its new packages reach the account through
-  program scope. A home the user activated by hand stands until they publish again.
+  program scope. A home the user activated themselves stands until they publish again.
 - **Activates only when the home would change.** When the package a follow builds is already the
-  account's **active home** — the user activated the same content themselves before publishing
-  it — the follow records the publish and its provenance, says it is already following, and
-  activates nothing. The first follow after the upgrade from 0.2.0, whose key spelled the host's
-  terms as store paths, therefore builds each home once more and activates none it already runs.
+  account's **active home**, the follow records the publish and its provenance, says it is already
+  following, and activates nothing. The active home has ONE signal, and it is the contract's own:
+  the mark `~/.local/state/contract/home`, a link to the contractPackage the account runs, left by
+  whoever activated it through the contract — the route, and a user's **local activation** through
+  `contract-activate-local <package>` (from `mkSourceTools`; a users repo's `just live` runs it).
+  A package is the active home when its `activate` is the marked package's. Not home-manager's
+  `current-home` generation: the contract depends on no home-manager, so it reads none of its
+  state, and two signals could disagree. So a home the user activated themselves through the tool, then published,
+  stands — at the follow of that publish, and at the activation of a home a login staged before
+  they activated the same one. A home activated by other means (`home-manager switch`) leaves no
+  mark: the next publish's follow activates over it.
+  **The upgrade from 0.2.0 re-activates each followed home once.** 0.2.0 left no mark, and its edge
+  key spelled the host's terms as store paths, so the first follow after the upgrade finds nothing
+  activated, restores the last rooted home (below), and then builds the published home again,
+  activating it only if it is not that one. A home the user activated by hand on 0.2.0 is replaced
+  at that follow. Chosen over carrying the old spelling forward: it happens once, and the account
+  ends on its published home.
 - **Never goes back.** A published revision whose serial is older than the publish the account runs
   is refused: a source rolled back, a mirror that kept an old main, or an old publish replayed onto
   a new commit cannot return a home the user has since replaced.
@@ -166,8 +186,10 @@ repo they control; that adds nothing to what write access already gave them.
   publisher's to write. So whoever holds the publishing key can lock any repository the host's
   credential reaches and have it copied into the store, where every account on the host can read
   it. Give a host a credential that reads the users repo and nothing else — a deploy key for that
-  one repository, never root's own SSH identity or a token for the whole forge. A greeter has no
-  such trade-off: it fetches with no credentials at all.
+  one repository, never root's own SSH identity or a token for the whole forge. The same holds
+  for the home's evaluation: it runs with the host's Nix configuration, so a `fetchTree` on a
+  scheme the lock allows presents the host's `netrc-file` and `access-tokens` too. A greeter has
+  no such trade-off: it fetches, and evaluates, with no credentials at all.
 - **A host cannot force a security patch onto a user's packages.** A nixpkgs CVE is fixed by the
   user updating their own lock and publishing; automating that is the producer's discipline, not a
   structural guarantee.
@@ -201,8 +223,10 @@ repo they control; that adds nothing to what write access already gave them.
     publishes it; a follow verifies only keys the host pins for that principal.
   - **It fetches what a stranger typed**: only a git source anyone could reach — a publish points
     at a revision, so a tarball or a `path:` has nothing to publish — with none of the host's
-    credentials, for the source and for every input its lock names, so a `git+ssh:` input never
-    reaches a repository root's SSH identity reads. It tries once, because a person is waiting and
+    credentials, for the source, for every input its lock names and for whatever the home's
+    evaluation fetches: no netrc, no access token, and no ssh for git or Mercurial, so neither a
+    `git+ssh:` or `hg+ssh:` input nor an eval-time `fetchTree` reaches what the host's identity
+    reads. It tries once, because a person is waiting and
     can try again.
   - **Its account may be new.** An account that does not exist runs no home, so the route
     activates one for it even when the name's record says the same tree was activated before.

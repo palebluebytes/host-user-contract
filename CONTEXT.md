@@ -266,16 +266,27 @@ provisioned by the user's own home module.
   user** and nobody else, so a run after any gap catches up, a missed run costs nothing, and a
   second run publishes nothing. A changed user who fails stays on their published revision and is
   named; the others still publish.
-- **changed user** — a user whose rendered index, or the derivation of any home their index
-  publishes (every system, every mode), differs on main's head from those at their published
-  revision — or who has none. What the publisher publishes. A commit that changes no user's homes
-  or index changes no user, so it publishes nobody. _Avoid_: "dirty user", "affected user".
-- **local activation** — a user activating a home by hand on one machine, before it is pushed or
-  published (`home-manager switch`, say). It stands on that machine until a follow activates a home
-  over it, which it does for the user's next publish: a follow is edge-triggered on what was
-  signed, not on what the account runs now. So a user who changes a home and then pushes it sees
-  it at once where they activated it, and everywhere else once it is published. _Avoid_: "hot
-  reload", "live home".
+- **changed user** — a user whose rendered index on main's head differs from the one committed at
+  their published revision; or the derivation of any home their index publishes (every system,
+  every mode) differs between the two, both evaluated with the **publish files** set aside; or
+  whose published revision is not in main's history, or who has none. What the publisher
+  publishes. A commit that changes no user's homes or index changes no user, so it publishes
+  nobody — and a publish, which changes only publish files, never makes anybody a changed user, so
+  a second run publishes nothing. A home whose derivation carries the whole source (`self`, or a
+  path into it such as `"${./.}/init.el"`) changes with any other file, so its user is changed by
+  any commit: its build may read that file. _Avoid_: "dirty user", "affected user".
+- **publish files** — what a publish writes in a member's directory and nothing else should:
+  `published.json` and the three `contract.*` files. A change confined to them is never, by
+  itself, a change to anybody's home.
+- **local activation** — a user activating a home they built themselves on one machine, before it
+  is published, through the contract's `contract-activate-local <package>` (a users repo's
+  `just live`). It leaves the contract's **active-home mark**, so it stands on that machine: a
+  follow that builds the same home from their publish finds it the **active home** and activates
+  nothing over it, and a follow of a different publish replaces it — a follow is edge-triggered on
+  what was signed. So a user who changes a home and then pushes it sees it at once where they
+  activated it, and everywhere else once it is published. A home activated by other means
+  (`home-manager switch`) leaves no mark, so it is not recognised. _Avoid_: "hot reload", "live
+  home".
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.
@@ -297,12 +308,12 @@ provisioned by the user's own home module.
   activated at a moment no session uses the home — when the user's last session closes, or at boot
   with nobody logged in — or at once by `contract-follow`, which the user asked for. A follow that
   finds the account already running the published revision discards it. _Avoid_: "pending home".
-- **last rooted home** — the home a follow last activated for a name, rooted against garbage collection
-  in the follow's state (`/var/lib/contract-follow/<user>/home`). It is the "last home" a failed
-  follow keeps: a follow that finds nothing activated in the account's home — no
-  `~/.local/state/contract/home`, the link the route leaves in every home it activates; a `/home` on
-  tmpfs, after a reboot — activates it again before fetching. A host with an ephemeral root must
-  persist the state directory; without it a wiped home stays empty until a follow succeeds.
+- **last rooted home** — the home a follow last activated for a name, rooted against garbage
+  collection in the follow's state (`/var/lib/contract-follow/<user>/home`). It is the "last home" a
+  failed follow keeps: a follow that finds nothing activated in the account's home — no
+  **active-home mark**; a `/home` on tmpfs, after a reboot — activates it again before fetching,
+  and only then. A host with an ephemeral root must persist the state directory; without it a
+  wiped home stays empty until a follow succeeds.
 - **edge key** — what a follow records once the account runs a home, and activates only when it
   changes: what was signed (the **content hash**), the bound mode, and this host's **terms** — its
   builder, the programs its program-scope policy allows and the tier's posture, as SETTINGS, never
@@ -310,11 +321,17 @@ provisioned by the user's own home module.
   publish, or a host that only moved its nixpkgs activates nothing, and a home the user activated
   themselves stands. _Avoid_: keying on the commit, or on the host's build step as a store path
   (0.2.0).
-- **active home** — the home an account runs now, whoever activated it: a follow, a greeter login,
-  or the user themselves (a **local activation**). It is the generation home-manager marks current
-  (`~/.local/state/home-manager/gcroots/current-home`), and a contractPackage is it when the two
-  carry the same `activate`. A follow whose built package is already the active home records the
-  publish and its provenance, says it is already following, and activates nothing.
+- **active home** — the home an account runs now, as the contract knows it: the contractPackage
+  the **active-home mark** names. A contractPackage is the active home when its `activate` is the
+  marked package's, so two builds of one home are one active home. A follow whose built package is
+  already the active home records the publish and its provenance, says it is already following,
+  and activates nothing. _Avoid_: reading it off home-manager's `current-home` — the contract
+  depends on no home-manager, and two signals could disagree.
+- **active-home mark** — `~/.local/state/contract/home`, a link in the account's home to the
+  contractPackage it runs: the active home's ONE signal. Left by whoever activates a home through
+  the contract — the home-arrival route, activating a home or finding it active already, and a
+  **local activation**. A home without it has nothing activated in it, and only then does a follow
+  restore the **last rooted home**.
 - **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
   arrives by: [restore the **last rooted home**, for a follow whose home holds nothing activated]
   → fetch main's head as data → verify the user's published revision → fetch it and
@@ -465,6 +482,14 @@ present.
   account's home. A host pinning signers for a
   name (`contract.trustedSigners.<user>`) is a third: a trust binding, not a record. Never call a
   walk-up record "a pin".
+- **active home** vs **staged home** vs **last rooted home** — three homes a followed account can
+  have at once, said apart by where each is recorded. The **active home** is what the account RUNS
+  now, by the contract's mark in the home (`~/.local/state/contract/home`), whoever activated it.
+  The **staged home** is one a login's follow built and verified but has NOT activated yet
+  (`/var/lib/contract-follow/<user>/staged/`). The **last rooted home** is the one the route last
+  activated and ROOTED for the name (`/var/lib/contract-follow/<user>/home`) — what it restores
+  when the mark is gone. A local activation makes the active home differ from the last rooted one;
+  a login makes a staged home differ from both. Never call the staged or the rooted home "current".
 - **published revision** vs **pin** — two revisions of the same source, chosen by different
   parties: the **pin** is the revision the HOST's lock names, and decides the account; the
   **published revision** is the one the USER signed, and decides the home. Neither moves the other.

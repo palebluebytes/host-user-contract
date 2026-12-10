@@ -7,10 +7,12 @@
 # remote that humans push to. What it did is read off the remote's main as a follower reads it —
 # `contract-verify` — and off its exit status and its one line per user.
 #
-# The users repo is a real flake with two members whose homes are plain derivations, so the
+# The users repo is a real flake with three members whose homes are plain derivations, so the
 # evaluation, the posture and the IFD check are all real, in a build: a home's derivation reads its
 # member's own file and a shared one, and reads a derivation's output (IFD) when its member has an
-# `ifd` file.
+# `ifd` file. The third, cy, names a file by a path into the whole source (`"${./.}/…"`, as a home
+# using `self` does), so their home's derivation carries the whole tree: any file that changes
+# changes it — and a publish, which changes only publish files, must not.
 {
   pkgs,
   mkSourceTools,
@@ -32,7 +34,7 @@ let
       outputs = _:
         let
           system = "${system}";
-          members = [ "ada" "bo" ];
+          members = [ "ada" "bo" "cy" ];
           index = builtins.fromJSON ${builtins.toJSON (builtins.toJSON index)};
           ifd = u: builtins.pathExists (./users + "/''${u}/ifd");
           home = u: derivation {
@@ -41,6 +43,7 @@ let
             builder = "/bin/sh";
             own = builtins.readFile (./users + "/''${u}/home.txt");
             shared = builtins.readFile ./shared/module.txt;
+            whole = if u == "cy" then "''${./.}/users/''${u}/home.txt" else "";
             needs = if ifd u then import (derivation { name = "ifd"; inherit system; builder = "/bin/sh"; }) else "";
           };
           each = f: builtins.listToAttrs (map (u: { name = u; value = f u; }) members);
@@ -82,12 +85,12 @@ in
           GIT_COMMITTER_NAME=p GIT_COMMITTER_EMAIL=p@example.invalid
         fail() { echo "FAIL: $*" >&2; exit 1; }
         ssh-keygen -q -t ed25519 -N "" -C publisher -f key
-        { printf 'ada %s\n' "$(cat key.pub)"; printf 'bo %s\n' "$(cat key.pub)"; } > signers
+        for u in ada bo cy; do printf '%s %s\n' "$u" "$(cat key.pub)"; done > signers
 
         # The remote humans push to, a human's clone, and the publisher's own clone.
         git init -q --bare -b main remote.git
         git init -q -b main dev
-        for u in ada bo; do
+        for u in ada bo cy; do
           mkdir -p dev/users/$u
           echo "{\"username\":\"$u\"}" > dev/users/$u/identity.json
           echo "$u's home" > dev/users/$u/home.txt
@@ -120,61 +123,75 @@ in
           echo "$rev"
         }
         main_head() { git --git-dir=remote.git rev-parse main; }
+        # A run straight after a publish publishes nothing: the publish commit changed only
+        # publish files, and those never make a changed user — not even cy, whose home reads them.
+        settled() {
+          local head
+          head=$(main_head)
+          run
+          [ "$status" = 0 ] || fail "a run straight after a publish exited $status"
+          said ada unchanged && said bo unchanged && said cy unchanged
+          [ "$(main_head)" = "$head" ] || fail "a run straight after a publish moved main"
+        }
 
         echo "# the first run publishes every member"
         run
         [ "$status" = 0 ] || fail "the first run exited $status"
-        said ada published && said bo published
+        said ada published && said bo published && said cy published
         ada=$(published_rev ada) && bo=$(published_rev bo)
 
         echo "# a second run with no new commits publishes nothing"
         head=$(main_head)
         run
         [ "$status" = 0 ] || fail "a run with nothing to do exited $status"
-        said ada unchanged && said bo unchanged
+        said ada unchanged && said bo unchanged && said cy unchanged
         [ "$(main_head)" = "$head" ] || fail "a run with nothing to do moved main"
 
         echo "# a change to one member's own module publishes only that member"
         sync && echo "ada's new home" > dev/users/ada/home.txt && push "ada changes"
         run
         [ "$status" = 0 ] || fail "exited $status"
-        said ada published && said bo unchanged
+        said ada published && said bo unchanged && said cy published
         [ "$(published_rev ada)" != "$ada" ] || fail "ada's published revision did not move"
         [ "$(published_rev bo)" = "$bo" ] || fail "bo was published for ada's change"
         ada=$(published_rev ada)
+        settled
 
         echo "# a shared-module change that alters both homes publishes both"
         sync && echo "shared, changed" > dev/shared/module.txt && push "shared changes"
         run
         [ "$status" = 0 ] || fail "exited $status"
-        said ada published && said bo published
+        said ada published && said bo published && said cy published
         [ "$(published_rev ada)" != "$ada" ] && [ "$(published_rev bo)" != "$bo" ] ||
           fail "a shared change did not publish both"
         ada=$(published_rev ada) && bo=$(published_rev bo)
+        settled
 
-        echo "# a change touching neither home publishes nobody"
+        echo "# a change touching neither home publishes nobody but the member whose home reads the whole tree"
         sync && echo "more words" >> dev/README && push "docs"
-        head=$(main_head)
         run
         [ "$status" = 0 ] || fail "exited $status"
-        said ada unchanged && said bo unchanged
-        [ "$(main_head)" = "$head" ] || fail "a change touching no home moved main"
+        said ada unchanged && said bo unchanged && said cy published
+        [ "$(published_rev ada)" = "$ada" ] && [ "$(published_rev bo)" = "$bo" ] ||
+          fail "a change touching no home of theirs published ada or bo"
+        settled
 
         echo "# a change to one member's index alone publishes that member, and commits the index"
         sync && echo '["cli","gui"]' > dev/users/bo/modes.json && push "bo's modes"
         run
         [ "$status" = 0 ] || fail "exited $status"
-        said ada unchanged && said bo published
+        said ada unchanged && said bo published && said cy published
         [ "$(published_rev ada)" = "$ada" ] || fail "ada was published for bo's index"
         [ "$(jq -c '.systems[].modes' main/users/bo/published.json)" = '["cli","gui"]' ] ||
           fail "main's index for bo is not the one rendered: $(cat main/users/bo/published.json)"
         bo=$(published_rev bo)
+        settled
 
         echo "# a member whose home needs IFD is refused by name, and the other member still publishes"
         sync && echo "shared, again" > dev/shared/module.txt && touch dev/users/bo/ifd && push "bo needs IFD"
         run
         [ "$status" = 1 ] || fail "a run with a failed member exited $status"
-        said ada published && said bo failed
+        said ada published && said bo failed && said cy published
         grep -q "bo FAILED" err || fail "the failure does not name bo"
         grep -q "'allow-import-from-derivation' is disabled" err || fail "the refusal is not Nix's IFD refusal"
         [ "$(published_rev ada)" != "$ada" ] || fail "ada was not published beside the failure"
@@ -184,11 +201,27 @@ in
         echo "# a failed member stays failed until fixed, and fails nobody else"
         run
         [ "$status" = 1 ] || fail "exited $status"
-        said ada unchanged && said bo failed
+        said ada unchanged && said bo failed && said cy unchanged
         sync && rm dev/users/bo/ifd && push "bo drops IFD"
         run
         [ "$status" = 0 ] || fail "exited $status"
-        said ada unchanged && said bo published
+        said ada unchanged && said bo published && said cy published
+        settled
+
+        echo "# a published revision that is not in main's history is a change, even when its tree is main's"
+        # A commit with main's very tree and no parent, which the publisher's clone has seen, named
+        # as ada's published revision on main.
+        sync
+        orphan=$(git -C dev commit-tree -m orphan "$(git -C dev rev-parse 'HEAD^{tree}')")
+        git -C dev push -q origin "$orphan:refs/heads/orphan" && git -C pub fetch -q origin orphan
+        read -r _ content < dev/users/ada/contract.revision
+        echo "$orphan $content" > dev/users/ada/contract.revision && push "ada names an orphan"
+        run
+        [ "$status" = 0 ] || fail "exited $status"
+        said ada published
+        grep -q "ada changed since their published revision: their published revision $orphan is not in main's history" err ||
+          fail "an orphan published revision was not judged a change"
+        settled
 
         echo "# an unreachable remote publishes nothing, and says so by its status"
         sync && echo "offline" > dev/users/ada/home.txt && push "ada changes offline"
@@ -213,7 +246,8 @@ in
         [ "$(main_head)" = "$racer" ] || fail "the racer's commit is not main"
         run
         [ "$status" = 0 ] || fail "the run after a lost race exited $status"
-        said ada published && said bo unchanged
+        said ada published && said bo unchanged && said cy published
+        settled
 
         echo "contract-publish OK"; touch $out
       '';

@@ -33,16 +33,30 @@
 let
   inherit (published)
     memberDirOf
+    membersDir
+    publishFileNames
+    publishedFileName
     publishedIndexOf
     signatureOf
     serialOf
     revisionOf
     contentHashScript
     materializeScript
+    isRevisionScript
     payloadScript
     ;
 
   inherit (posture) nixArgs;
+
+  # The follow's units, one per moment it is asked at (`followConfig`): `<prefix>-<user>`. One
+  # spelling, for the units themselves, the login hook that starts them and the user's
+  # `contract-follow`.
+  unitPrefix = {
+    stage = "contract-follow";
+    now = "contract-follow-now";
+    logout = "contract-follow-logout";
+  };
+  unitOf = moment: user: "${unitPrefix.${moment}}-${user}";
 
   # Where an activated home links the package it runs, relative to the home (`contract-activate-home`).
   activeMark = ".local/state/contract/home";
@@ -75,6 +89,10 @@ let
       ];
     in
     rec {
+      # contract-activate-local <package>: a user's LOCAL ACTIVATION of a contractPackage they built,
+      # leaving the contract's mark so a follow of the same home does not activate it again — the
+      # home tools' own program (`mkHomeTools`), here because a users repo is where it is run from.
+      inherit (mkHomeTools pkgs { homeBuilder = null; }) activateLocal;
       # contract-sign [--unchecked] <user> <private-key> [<revision>]: PUBLISH `user`'s
       # `revision` — a commit of the git repository at $PWD, the head by default — writing beside
       # their index the published revision and the content hash of its tree, a new
@@ -207,6 +225,7 @@ let
           tree=''${4:+$(readlink -f "$4")}
           content_hash() { ${contentHashScript} }
           payload() { ${payloadScript} }
+          is_revision() { ${isRevisionScript} }
           unsigned() { echo "contract-verify: $*" >&2; exit 1; }
           signers=$(mktemp)
           trap 'rm -f "$signers"' EXIT
@@ -224,8 +243,7 @@ let
           serial=$(cat "${serialOf "$user"}")
           read -r rev content _ < "${revisionOf "$user"}" || true
           case "$serial" in "" | *[!0-9]*) unsigned "${serialOf "$user"} is not a serial" ;; esac
-          case "$rev" in *[!0-9a-f]* | "") unsigned "${revisionOf "$user"} names no revision" ;; esac
-          [ "''${#rev}" -eq 40 ] || [ "''${#rev}" -eq 64 ] || unsigned "${revisionOf "$user"} names no revision"
+          is_revision "$rev" || unsigned "${revisionOf "$user"} names no revision"
           case "$content" in *[!0-9a-f]* | "") unsigned "${revisionOf "$user"} carries no content hash" ;; esac
           # ssh-keygen says which key it accepted: `Good "contract" signature for <user> with <type>
           # key <fingerprint>`.
@@ -246,16 +264,20 @@ let
       # main. Run in a clone of the users repo — the publisher's own, from CI or a service — it
       # fetches `origin`'s main and publishes each CHANGED USER: one whose rendered index, or the
       # derivation of any home their index publishes (every system, every mode), differs from
-      # those at their published revision, or who has none. Everyone else is left where they were.
-      # It publishes what main says now rather than what a push said, so a run after any gap
-      # catches up, a missed run costs nothing, and a second run publishes nothing.
+      # those at their published revision — the homes judged with every member's PUBLISH FILES set
+      # aside (`judged_of`) — or whose published revision is not in main's history, or who has
+      # none. Everyone else is left where they were. It publishes what main says now rather than
+      # what a push said, so a run after any gap catches up, a missed run costs nothing, and a
+      # second run publishes nothing: a run's own commits change only publish files.
       #
       # For each changed user it evaluates their homes under the Tier-1 posture (`contract-sign`'s
       # IFD check), renders their index, and signs the head revision for them; then it commits
-      # every user's pointers at once and pushes to main. A changed user whose home does not
-      # evaluate, or whose signing fails, is left on their last published revision and named; the
-      # others still publish. The publishing happens in a worktree of its own, so the clone's own
-      # checkout is never touched.
+      # every user's `contract.*` files at once and pushes to main. A rendered index that differs
+      # from main's is committed first, and THAT commit is the one signed: a follower reads the
+      # index out of the revision it builds, so the signed tree must hold it. A changed user whose
+      # home does not evaluate, or whose signing fails, is left on their last published revision
+      # and named; the others still publish. The publishing happens in a worktree of its own, so
+      # the clone's own checkout is never touched.
       #
       # The users repo is read through two flake outputs, the ones `mkContractFleet` emits:
       # `published.<user>`, a member's rendered index, and
@@ -315,6 +337,25 @@ let
             NIX_CONFIG="$conf" nix ${nixArgs} eval --json "path:$1#$2" \
               ''${3:+--apply "$3"} 2>"$work/err" | jq -S .
           }
+          # The tree of a commit as a CHANGED USER is judged on: the tree a follower fetches, with
+          # the PUBLISH FILES set aside — every member's `contract.*` files dropped, and every
+          # member's index taken from main's head. A home whose derivation carries the whole source
+          # (a path into it, `self`) changes with any file; a publish changes only publish files, so
+          # a publish alone never makes anybody a changed user, and a second run publishes nothing.
+          # Whether a user's own index changed is asked of the index itself, below.
+          judged_of() {
+            local d="$work/judged/$1" f
+            if [ ! -d "$d" ]; then
+              mkdir -p "$d"
+              cp -a "$(tree_of "$1")/." "$d"
+              for f in ${lib.escapeShellArgs publishFileNames}; do
+                find "$d/${membersDir}" -mindepth 2 -maxdepth 2 -name "$f" -delete 2>/dev/null || true
+              done
+              (cd "$head" && find ${membersDir} -mindepth 2 -maxdepth 2 -name ${publishedFileName} -print0 2>/dev/null) |
+                while IFS= read -r -d "" f; do cp "$head/$f" "$d/$f"; done
+            fi
+            echo "$d"
+          }
           # The derivation of every home `user` publishes in `tree`: forcing it forces the whole
           # home, so an IFD anywhere in it fails here, as in `contract-sign`.
           homes() { # <tree> <user>
@@ -338,20 +379,20 @@ let
               say "$u FAILED: their index does not render, so they stay on their published revision:"
               complain; status[$u]=failed; continue
             fi
-            if ! homes "$head" "$u" > "$work/homes-$u"; then
+            if ! homes "$(judged_of "$base")" "$u" > "$work/homes-$u"; then
               say "$u FAILED: a home does not evaluate with import-from-derivation off — a follower could not build it — so they stay on their published revision:"
               complain; status[$u]=failed; continue
             fi
             why=
-            if ! pointer=$(git show "$base:${revisionOf "$u"}" 2>/dev/null); then
+            if ! named=$(git show "$base:${revisionOf "$u"}" 2>/dev/null); then
               why="they have never published"
             else
-              read -r old _ <<<"$pointer"
-              if ! git cat-file -e "$old^{commit}" 2>/dev/null; then
+              read -r old _ <<<"$named"
+              if ! git merge-base --is-ancestor "$old" "$base" 2>/dev/null; then
                 why="their published revision $old is not in main's history"
               elif ! git show "$old:${publishedIndexOf "$u"}" 2>/dev/null | jq -S . | cmp -s - "$work/index-$u"; then
                 why="their index changed"
-              elif ! homes "$(tree_of "$old")" "$u" | cmp -s - "$work/homes-$u"; then
+              elif ! homes "$(judged_of "$old")" "$u" | cmp -s - "$work/homes-$u"; then
                 why="their homes changed"
               fi
             fi
@@ -371,7 +412,7 @@ let
           }
           if [ "''${#changed[@]}" -gt 0 ]; then
             for u in "''${changed[@]}"; do cp "$work/index-$u" "${publishedIndexOf "$u"}"; done
-            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            git add -- "''${changed[@]/#/${membersDir}/}"
             git diff --cached --quiet || commit "publish: render the index of ''${changed[*]}"
             rev=$(git rev-parse HEAD)
             for u in "''${changed[@]}"; do
@@ -393,7 +434,7 @@ let
           published=()
           for u in $members; do [ "''${status[$u]}" != published ] || published+=("$u"); done
           if [ "''${#published[@]}" -gt 0 ]; then
-            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            git add -- "''${changed[@]/#/${membersDir}/}"
             commit "publish: ''${published[*]}"
             git push -q origin HEAD:refs/heads/main || {
               git fetch -q origin main || {
@@ -483,6 +524,7 @@ let
           url=$1
           attempts=$2
           rev=''${3:-}
+          is_revision() { ${isRevisionScript} }
           # An INDIRECT reference is a registry name, and a source is never one. Refused here as well
           # as by `use-registries = false`, because `nix flake prefetch` does not honour that setting
           # (Nix 2.34) and would resolve the name through the system registry.
@@ -497,7 +539,7 @@ let
             exit 1
           fi
           if [ -n "$rev" ]; then
-            case "$rev" in *[!0-9a-f]* | "") echo "'$rev' is not a revision" >&2; exit 1 ;; esac
+            is_revision "$rev" || { echo "'$rev' is not a revision" >&2; exit 1; }
             # The same source, at the commit: Nix's own reading of the URL, so a query it carries
             # (`dir=`, say) survives, and a branch it names gives way to the commit.
             url=$(CONTRACT_URL=$url CONTRACT_REV=$rev nix ${nixArgs} eval --impure --raw --expr '
@@ -554,7 +596,12 @@ let
           ${posture.shellFunctions}
           conf=$(posture_config "$tier" "$src")
           nix ${nixArgs} flake archive "$src" >/dev/null
-          pkg=$(env NIX_CONFIG="$conf" ${builder} "$src" "$user" "$mode")
+          # The posture is ADDED to the caller's NIX_CONFIG, never put in its place, and after it, so
+          # the caller cannot loosen it. A caller that withholds the host's credentials — a greeter's
+          # walk-up: no netrc, no access tokens — withholds them from this evaluation too, where a
+          # `fetchTree` on a scheme the lock allows would otherwise present them.
+          caller=''${NIX_CONFIG:-}
+          pkg=$(env NIX_CONFIG="$caller"$'\n'"$conf" ${builder} "$src" "$user" "$mode")
           [ -x "$pkg/activate" ] || { echo "the home built for $user ($pkg) has no activate" >&2; exit 1; }
           manifest=$(contract-read-manifest "$pkg/${manifestFileName}") || {
             echo "the home built for $user ($pkg) carries no manifest this contract can read — refusing it" >&2
@@ -572,10 +619,12 @@ let
         '';
       };
 
-      # contract-activate-home <user> <package>: activate a built home AS the user, in a login
-      # session (home-manager needs one). A file a settings app replaced is moved aside rather than
-      # failing the activation, and every later one with it. Once it is activated, the home is
-      # marked as running it (`contract-mark-home`).
+      # contract-activate-home [<user>] <package>: activate a built home and mark the home as
+      # running it (`contract-mark-home`) — as the CALLER, or, given a `user`, as that user in a
+      # login session (home-manager needs one), which only root can ask. A file a settings app
+      # replaced is moved aside rather than failing the activation, and every later one with it.
+      # One program for the route's activation and a user's own (`contract-activate-local`), so the
+      # two cannot differ in what they run or in the mark they leave.
       activate = pkgs.writeShellApplication {
         name = "contract-activate-home";
         runtimeInputs = [
@@ -583,30 +632,46 @@ let
           mark
         ];
         text = ''
-          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $(printf %q "$2/activate")"
-          contract-mark-home "$1" "$2"
+          case "$#" in
+            2) exec runuser -l "$1" -c "$(printf %q "$0") $(printf %q "$2")" ;;
+            1) ;;
+            *) echo "usage: contract-activate-home [<user>] <package>" >&2; exit 2 ;;
+          esac
+          HOME_MANAGER_BACKUP_EXT=contract-backup "$1/activate"
+          contract-mark-home "$1"
         '';
       };
 
-      # contract-mark-home <user> <package>: say, in the account's home, that it runs `package` —
-      # a link at `~/${activeMark}`, made as the user. The route leaves it whenever the account runs
-      # a home it built, activated now or already. A home without it has nothing activated in it —
-      # wiped, say, on a host whose /home is tmpfs — and a follow restores the last home it rooted.
+      # contract-mark-home [<user>] <package>: say, in the account's home, that it runs `package` —
+      # a link at `~/${activeMark}`, made as the caller or, given a `user`, as that user. It is the
+      # ACTIVE HOME's one signal, the contract's own: whoever activates a contractPackage through
+      # the contract leaves it — the route, activating a home or finding it active already, and a
+      # user's local activation (`contract-activate-local`). A home without it has nothing
+      # activated in it — wiped, say, on a host whose /home is tmpfs — and a follow restores the
+      # last home it rooted.
       mark = pkgs.writeShellApplication {
         name = "contract-mark-home";
-        runtimeInputs = [ pkgs.util-linux ];
+        runtimeInputs = [
+          pkgs.util-linux
+          pkgs.coreutils
+        ];
         text = ''
-          runuser -l "$1" -c "mkdir -p ~/${builtins.dirOf activeMark} && ln -sfn $(printf %q "$2") ~/${activeMark}"
+          case "$#" in
+            2) exec runuser -l "$1" -c "$(printf %q "$0") $(printf %q "$2")" ;;
+            1) ;;
+            *) echo "usage: contract-mark-home [<user>] <package>" >&2; exit 2 ;;
+          esac
+          mkdir -p "$HOME/${builtins.dirOf activeMark}"
+          ln -sfn "$1" "$HOME/${activeMark}"
         '';
       };
 
       # contract-is-active-home <user> <package>: is `package` the account's ACTIVE HOME — the home
-      # it runs now, whoever activated it: a follow, a greeter login, or the user themselves? The
-      # active home is the generation home-manager's activation marks current
-      # (`~/.local/state/home-manager/gcroots/current-home`), and a contractPackage carries its
-      # generation's `activate`, which names that generation — so the package is the active home
-      # when the two `activate`s are the same program. Exit 0 if so, 1 if not or if the account runs
-      # no home.
+      # it runs now, whoever activated it: a follow, a greeter login, or the user themselves through
+      # `contract-activate-local`? The active home is the package the contract's mark names
+      # (`~/${activeMark}`), and two builds of one home carry the same `activate`, which names its
+      # generation — so the package is the active home when the two `activate`s are the same
+      # program. Exit 0 if so, 1 if not, or if nothing activated through the contract runs there.
       isActive = pkgs.writeShellApplication {
         name = "contract-is-active-home";
         runtimeInputs = [
@@ -616,8 +681,39 @@ let
         ];
         text = ''
           home=$(getent passwd "$1" | cut -d: -f6) || exit 1
-          active=$(readlink -e "$home/.local/state/home-manager/gcroots/current-home") || exit 1
+          active=$(readlink -e "$home/${activeMark}") || exit 1
           cmp -s "$2/activate" "$active/activate"
+        '';
+      };
+
+      # contract-activate-local <package>: a LOCAL ACTIVATION — the calling user activates a
+      # contractPackage they built themselves (`nix build .#contractUsers.<system>.<user>
+      # .contractPackages.<mode>`, say, from a users repo's `just live`), before it is published.
+      # It runs the package's activation as them and leaves the contract's mark, so a follow that
+      # later builds the same home from their publish finds it active already and activates
+      # nothing over it. A package whose manifest names another user is refused.
+      activateLocal = pkgs.writeShellApplication {
+        name = "contract-activate-local";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.jq
+          readManifest
+          activate
+        ];
+        text = ''
+          [ "$#" -eq 1 ] || { echo "usage: contract-activate-local <package>" >&2; exit 2; }
+          pkg=$(readlink -f "$1")
+          me=$(id -un)
+          [ "$(id -u)" != 0 ] || { echo "contract-activate-local: run it as the user whose home it is, not root" >&2; exit 2; }
+          [ -x "$pkg/activate" ] || { echo "contract-activate-local: $1 is not a contractPackage: it has no activate" >&2; exit 1; }
+          manifest=$(contract-read-manifest "$pkg/${manifestFileName}") || {
+            echo "contract-activate-local: $1 carries no manifest this contract can read" >&2
+            exit 1
+          }
+          owner=$(jq -r .username <<<"$manifest")
+          [ "$owner" = "$me" ] || { echo "contract-activate-local: $1 is $owner's home, not $me's" >&2; exit 1; }
+          contract-activate-home "$pkg"
+          echo "contract-activate-local: $me runs $pkg — a follow of the same home will not activate it again" >&2
         '';
       };
     };
@@ -707,6 +803,9 @@ let
         name = "contract-resolve-published";
         runtimeInputs = [
           pkgs.jq
+          pkgs.coreutils
+          pkgs.findutils
+          pkgs.gnused
           tools.verify
           home.fetch
         ];
@@ -728,13 +827,13 @@ let
             exit 1
           }
           path=$(jq -r .path <<<"$tree")
-          status=0
-          contract-verify "$headPath" "$user" "$signers" "$path" >/dev/null || status=$?
-          case "$status" in
-            0) ;;
-            3) echo "$user's published revision $rev is not the tree $user signed"; exit 1 ;;
-            *) echo "$headRev carries no signature by a key trusted for $user"; exit 1 ;;
-          esac
+          # The signature was verified above, over this content hash; the tree fetched at the
+          # revision is checked against it by the hash's one owner, rather than by verifying again.
+          content_hash() { ${contentHashScript} }
+          [ "$(cd "$path" && content_hash)" = "$content" ] || {
+            echo "$user's published revision $rev is not the tree $user signed"
+            exit 1
+          }
           jq -nc --arg path "$path" --arg rev "$rev" --argjson serial "$serial" --arg content "$content" \
             --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
         '';
@@ -792,6 +891,22 @@ let
           esac
           state=${lib.escapeShellArg stateDir}/$user
         }
+        # PROVENANCE: what a home is, one record per home — the active home's at `$state/provenance`,
+        # a staged home's at `$state/staged/provenance` — as `rev=`, `mode=` and `package=` lines.
+        # One writer and one reader, so the two cannot disagree on the format.
+        write_provenance() { # <file> <rev> <mode> <package>
+          printf 'rev=%s\nmode=%s\npackage=%s\n' "$2" "$3" "$4" > "$1"
+        }
+        read_provenance() { # <file>: sets rev, mode and pkg
+          local field value
+          while IFS='=' read -r field value; do
+            case "$field" in
+              rev) rev=$value ;;
+              mode) mode=$value ;;
+              package) pkg=$value ;;
+            esac
+          done < "$1"
+        }
         # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
         # was checked, provisioned or built.
         admitted=
@@ -847,7 +962,7 @@ let
 
           # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
           printf '%s' "$key" > "$state/activated"
-          printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
+          write_provenance "$state/provenance" "$rev" "$mode" "$pkg"
           rm -rf "$state/staged"
           if [ -n "$already" ]; then
             say "already following $rev ($mode): $pkg is the active home"
@@ -867,9 +982,7 @@ let
             say "nothing staged"
             exit 0
           fi
-          pkg=$(sed -n 's/^package=//p' "$state/staged/provenance")
-          rev=$(sed -n 's/^rev=//p' "$state/staged/provenance")
-          mode=$(sed -n 's/^mode=//p' "$state/staged/provenance")
+          read_provenance "$state/staged/provenance"
           activate "$pkg" "$(cat "$state/staged/key")" "$rev" "$mode"
           exit 0
         fi
@@ -902,10 +1015,11 @@ let
         homeDir=$(getent passwd "$user" | cut -d: -f6 || true)
         active() { [ -n "$homeDir" ] && [ -L "$homeDir/${activeMark}" ]; }
 
-        # 0. RESTORE, for a follow: an account whose home has nothing activated in it — a /home on
-        #    tmpfs, after a reboot — gets back the home the route last ROOTED for the name, before
-        #    and whatever the fetch below does, so an offline boot or an unreachable source still
-        #    leaves the user their last home. The follow then goes on as ever, and a newer published
+        # 0. RESTORE, for a follow: an account whose home has no active-home mark — nothing
+        #    activated in it: a /home on tmpfs, after a reboot — gets back the home the route last
+        #    ROOTED for the name, before and whatever the fetch below does, so an offline boot or an
+        #    unreachable source still leaves the user their last home. The follow then goes on as
+        #    ever, and a newer published
         #    revision replaces it. With no state for the name — the host did not persist the state
         #    directory — there is nothing to restore, and the home stays empty until a follow
         #    succeeds. A greeter's walk-up gets no restore: nobody is admitted until the fetched tree
@@ -943,7 +1057,7 @@ let
         src=$(jq -r .path <<<"$resolved")
         rev=$(jq -r .rev <<<"$resolved")
         serial=$(jq -r .serial <<<"$resolved")
-        signed=$(jq -r .content <<<"$resolved")
+        content=$(jq -r .content <<<"$resolved")
         signer=$(jq -r .signer <<<"$resolved")
         governed=$(jq -r .governed <<<"$resolved")
 
@@ -961,7 +1075,7 @@ let
         active || activated=
         noHome=$(contract-index-publishes "$src/${publishedIndexOf "$user"}" "$system" "$mode" 2>&1) && noHome=
         plan=$(jq -n \
-          --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
+          --arg user "$user" --arg mode "$mode" --arg content "$content" --argjson serial "$serial" \
           --arg signer "$signer" --arg governed "$governed" \
           --argjson terms "$terms" \
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
@@ -970,7 +1084,7 @@ let
           --arg staged "$(cat "$state/staged/key" 2>/dev/null || true)" \
           --argjson stage "$stage" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $signed, $serial, $signer, $governed, $terms, $stage,
+          '{ $user, $mode, $content, $serial, $signer, $governed, $terms, $stage,
              recorded: {
                serial: $recordedSerial,
                activated: (if $activated == "" then null else $activated end),
@@ -1029,7 +1143,7 @@ let
           mkdir -p "$state/staged"
           nix-store --realise "$pkg" --add-root "$state/staged/home" >/dev/null
           # The staged home's own provenance, where the active home's is not: staged is not active.
-          printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/staged/provenance"
+          write_provenance "$state/staged/provenance" "$rev" "$mode" "$pkg"
           # Last, so a staged home is never half-recorded: this is what says one is staged.
           printf '%s' "$key" > "$state/staged/key"
           record
@@ -1064,10 +1178,10 @@ let
       allowedPrograms,
     }:
     let
-      unit = "contract-follow-${username}";
+      unit = unitOf "stage" username;
       # The other two moments' units: the user's own `contract-follow`, and the last logout.
-      nowUnit = "contract-follow-now-${username}";
-      logoutUnit = "contract-follow-logout-${username}";
+      nowUnit = unitOf "now" username;
+      logoutUnit = unitOf "logout" username;
       # How many times a follow tries an unreachable source: long enough to outlast a boot whose
       # network is "online" before its names resolve, short enough that an offline machine says so.
       fetchAttempts = 6;
@@ -1177,7 +1291,7 @@ let
           pkgs.coreutils
         ];
         text = ''
-          exec systemctl start "contract-follow-now-''${1:-$(id -un)}.service"
+          exec systemctl start "${unitPrefix.now}-''${1:-$(id -un)}.service"
         '';
       };
     in
@@ -1237,28 +1351,30 @@ let
       (
         { config, pkgs, ... }:
         let
-          unitOf = user: "contract-follow-${user}";
           # The followed accounts: the bound ones `followConfig` gave a follow unit.
-          followed = lib.filter (u: config.systemd.services ? ${unitOf u}) (
+          followed = lib.filter (u: config.systemd.services ? ${unitOf "stage" u}) (
             lib.attrNames config.contract.users
           );
           pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
           # ask <unit prefix>: enqueue `<prefix>-$PAM_USER` for a followed account.
-          ask = pkgs.writeShellScript "contract-follow-session" ''
-            case "''${PAM_USER:-}" in
-              ${lib.concatMapStringsSep "|" lib.escapeShellArg followed}) ;;
-              *) exit 0 ;;
-            esac
-            exec ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block \
-              "$1-$PAM_USER.service"
-          '';
+          ask = pkgs.writeShellApplication {
+            name = "contract-follow-session";
+            runtimeInputs = [ pkgs.systemd ];
+            text = ''
+              case "''${PAM_USER:-}" in
+                ${lib.concatMapStringsSep " | " lib.escapeShellArg followed}) ;;
+                *) exit 0 ;;
+              esac
+              exec systemctl --no-ask-password start --no-block "$1-$PAM_USER.service"
+            '';
+          };
           rule = config: type: prefix: offset: {
             control = "optional";
             modulePath = pamExec;
             args = [
               "quiet"
               "type=${type}"
-              "${ask}"
+              (lib.getExe ask)
               prefix
             ];
             # Once the session is registered with logind, and once it is released.
@@ -1272,8 +1388,8 @@ let
                 { config, ... }:
                 {
                   config.rules.session = lib.mkIf (config.startSession && followed != [ ]) {
-                    contract-follow = rule config "open_session" "contract-follow" 10;
-                    contract-follow-logout = rule config "close_session" "contract-follow-logout" 11;
+                    contract-follow = rule config "open_session" unitPrefix.stage 10;
+                    contract-follow-logout = rule config "close_session" unitPrefix.logout 11;
                   };
                 }
               )

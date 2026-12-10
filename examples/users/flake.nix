@@ -173,7 +173,8 @@
       # each home.
       inherit (fleet) systems homes;
       # `contract-publish`, from the contract this repo locks, over a system's nixpkgs.
-      publisher = sys: (contract.lib.mkSourceTools fleet.pkgsBySystem.${sys}).publish;
+      tools = sys: contract.lib.mkSourceTools fleet.pkgsBySystem.${sys};
+      publisher = sys: (tools sys).publish;
 
     in
     {
@@ -228,6 +229,16 @@
           type = "app";
           program = lib.getExe (publisher sys);
           meta.description = "Publish every user whose homes or index changed on main";
+        };
+        # `nix run .#activate-local -- <package>` — a LOCAL ACTIVATION: activate a contractPackage
+        # you built from this repo (`nix build .#contractUsers.<system>.<you>.contractPackages.<mode>`)
+        # as yourself, on this machine, before it is published. It leaves the contract's mark, so
+        # once the publisher publishes that home, a follow here finds it active and activates
+        # nothing over it. A users repo's `just live` runs this.
+        activate-local = {
+          type = "app";
+          program = lib.getExe (tools sys).activateLocal;
+          meta.description = "Activate a contractPackage you built as yourself, recognised by a later follow";
         };
       });
 

@@ -11,9 +11,11 @@ ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
    the helper is root, so the fetch reaches only what anyone could: a remote source over https (or
    `github:`, `gitlab:`, `sourcehut:`) or a path already in the store, and none of the host's
    credentials — no git config, access token, netrc or ssh key. That holds for the input closure
-   step 6 fetches as well: the lock is the stranger's too, and git never runs ssh for it, so a
-   `git+ssh:` input cannot borrow root's identity, which ssh finds through the password database
-   rather than `$HOME`. Fetching as a separate unprivileged
+   step 6 fetches as well: the lock is the stranger's too, and neither git nor Mercurial runs ssh
+   for it, so a `git+ssh:` or `hg+ssh:` input cannot borrow root's identity, which ssh finds
+   through the password database rather than `$HOME`. And it holds for the build's evaluation:
+   the posture is added to the uncredentialed configuration, never put in its place, so a
+   `fetchTree` on a scheme the lock allows presents no netrc and no access token. Fetching as a separate unprivileged
    user was the alternative; it needs that user admitted to the Nix daemon, which a host restricting
    `allowed-users` would have to arrange by hand.
 3. **Select the mode** from the member's published index — data, signed with the rest of the
