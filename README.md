@@ -79,6 +79,14 @@ succeeding, already following, and one user's publish leaves everybody else wher
 Fetching a private source needs a host credential (a read-only deploy key, say); that part is
 yours. Your `users` pin moves only when an account changes; a home changes when its user publishes.
 
+**A host with an ephemeral root must persist `/var/lib/contract-follow`.** It holds what a follow
+remembers per user: the serial it will not go back past, and the last home it built, rooted against
+garbage collection. When a home has been wiped — a `/home` on tmpfs, after a reboot — the follow
+activates that last rooted home again before it fetches, so an offline boot or an unreachable source
+still gives the user their last home. Without the directory there is nothing to restore: the home
+stays empty and the follow fails until the source is reachable, and an older publish could be
+replayed onto the machine. Persist `/nix` too, or the rooted home goes with it.
+
 The `contract` input pins `main`, which is the recommended pin: your `flake.lock` already holds the exact
 revision, so updates happen when you run `nix flake update` and never behind your back. Tagged
 releases exist alongside it, each carrying a generated `CHANGELOG.md` at the repo root. Releases are

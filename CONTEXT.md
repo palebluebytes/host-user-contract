@@ -272,8 +272,14 @@ provisioned by the user's own home module.
   `contract-follow`. Any reason it declines — unreachable, unsigned, the mode no longer published, a
   failed build — keeps the current home and is a failure, said as one. Also a verb: a host *follows*
   a user's home. A follow is the first caller of the **home-arrival route**.
+- **last rooted home** — the home a follow last built for a name, rooted against garbage collection
+  in the follow's state (`/var/lib/contract-follow/<user>/home`). It is the "last home" a failed
+  follow keeps: a follow that finds nothing activated in the account's home — a `/home` on tmpfs,
+  after a reboot — activates it again before fetching. A host with an ephemeral root must persist
+  the state directory; without it a wiped home stays empty until a follow succeeds.
 - **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
-  arrives by: fetch main's head as data → verify the user's published revision → fetch it and
+  arrives by: [restore the **last rooted home**, for a follow whose home holds nothing activated]
+  → fetch main's head as data → verify the user's published revision → fetch it and
   check its content hash → refuse an older serial than
   the name has had, or a key other than the one it was pinned to → check the index still publishes
   the mode → build under the tier's posture → GC root → activate as the user → program scope →

@@ -42,6 +42,9 @@ let
 
   inherit (posture) nixArgs;
 
+  # Where an activated home links the package it runs, relative to the home (`contract-activate-home`).
+  activeMark = ".local/state/contract/home";
+
   # The attribute a source publishes a home at, for the default builder and the producer's IFD check
   # alike: the source's own contractPackage for the mode, which carries `activate` AND the manifest
   # the mode check reads.
@@ -389,12 +392,16 @@ let
 
       # contract-activate-home <user> <package>: activate a built home AS the user, in a login
       # session (home-manager needs one). A file a settings app replaced is moved aside rather than
-      # failing the activation, and every later one with it.
+      # failing the activation, and every later one with it. Once it is activated, the home says so
+      # at `${activeMark}`, a link to the package: a home without it has nothing activated in it —
+      # wiped, say, on a host whose /home is tmpfs — and the route restores the last home it rooted.
       activate = pkgs.writeShellApplication {
         name = "contract-activate-home";
         runtimeInputs = [ pkgs.util-linux ];
         text = ''
-          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $(printf %q "$2/activate")"
+          pkg=$(printf %q "$2")
+          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $pkg/activate &&
+            mkdir -p \"\$HOME\"/${builtins.dirOf activeMark} && ln -sfn $pkg \"\$HOME\"/${activeMark}"
         '';
       };
     };
@@ -430,7 +437,8 @@ let
   #                   provision <src> <user> <mode>` once the home is built, before it is activated.
   #                   A follow has none: the host's pin realized its account.
   #
-  # The route: resolve (fetch the head → verify the published revision → fetch it → check
+  # The route: [restore the last rooted home, for a follow whose home holds nothing activated] →
+  # resolve (fetch the head → verify the published revision → fetch it → check
   # its content hash) → decide, by the plan (./follow-plan.nix: never an older serial than
   # the name was given, never another key than it was pinned to, edge-triggered, the mode still
   # published) → [admit] → build under the tier's posture → GC root → [provision] → activate as the
@@ -526,6 +534,7 @@ let
         pkgs.coreutils
         pkgs.findutils
         pkgs.util-linux
+        pkgs.getent
         resolve
         (published.mkIndexReader pkgs)
         (followPlan.mkPlanner pkgs)
@@ -569,6 +578,28 @@ let
           fi
           exit 1
         }
+        homeDir=$(getent passwd "$user" | cut -d: -f6 || true)
+        active() { [ -n "$homeDir" ] && [ -L "$homeDir/${activeMark}" ]; }
+
+        # 0. RESTORE, for a follow: an account whose home has nothing activated in it — a /home on
+        #    tmpfs, after a reboot — gets back the home the route last ROOTED for the name, before
+        #    and whatever the fetch below does, so an offline boot or an unreachable source still
+        #    leaves the user their last home. The follow then goes on as ever, and a newer published
+        #    revision replaces it. With no state for the name — the host did not persist the state
+        #    directory — there is nothing to restore, and the home stays empty until a follow
+        #    succeeds. A greeter's walk-up gets no restore: nobody is admitted until the fetched tree
+        #    says who they are, and a seat that greets walk-ups persists their homes.
+        if [ -z "$gate" ] && [ -n "$homeDir" ] && ! active && [ -x "$state/home/activate" ]; then
+          last=$(readlink -f "$state/home")
+          if contract-activate-home "$user" "$last"; then
+            if [ -d "$state/profile" ]; then
+              runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
+            fi
+            say "restored the last rooted home $last"
+          else
+            say "could not restore the last rooted home $last"
+          fi
+        fi
 
         # Everything ON THIS HOST that decides what is built from a verified tree: the build step
         # (which carries the builder), the program-scope policy, and the posture of the tier this
@@ -599,9 +630,11 @@ let
         #    index through its owner (./published.nix) so the version gate a host puts on its
         #    pinned index holds for a fetched one too. An account that does not exist — a walk-up
         #    not provisioned yet, or deleted since — runs no home, whatever was activated for the
-        #    name before; the serial and key it was given stand.
+        #    name before; the serial and key it was given stand. Nor does one whose home has nothing
+        #    activated in it, which no restore above gave back.
         activated=$(cat "$state/activated" 2>/dev/null || true)
         id -u "$user" >/dev/null 2>&1 || activated=
+        active || activated=
         noHome=$(contract-index-publishes "$src/${publishedIndexOf "$user"}" "$system" "$mode" 2>&1) && noHome=
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \

@@ -1,7 +1,7 @@
 # A bind binds an account; the home is followed from the user's signed source
 
-**Status:** Accepted (2026-08-20, revised 2026-12-08 and 2026-12-10). The seam between the two repos
-of [0001](0001-host-user-contract.md).
+**Status:** Accepted (2026-08-20, revised 2026-12-08 and twice 2026-12-10). The seam between the
+two repos of [0001](0001-host-user-contract.md).
 
 Two parties meet at a bound account, and each owns part of it. The **host** decides who may get in
 and what they may do: the identity it realizes, the keys it accepts, the mode a seat runs, the
@@ -70,6 +70,12 @@ The first two designs each got one of these wrong.
   fetched revision whose tree is not the one signed, a revision that no longer publishes the bound
   mode, or a failed build leaves the current home in place. A commit on main that published nothing
   is none of these: the follow succeeds, already following.
+  **The last home is the last *rooted* home**, not whatever the home directory holds. A host whose
+  `/home` is tmpfs has no current home after a reboot, so a follow that finds nothing activated in
+  the account's home first activates again the home it last built and rooted for the name, before
+  it fetches and whatever the fetch does; a newer published revision then replaces it as usual. The
+  host must persist the follow's state directory for that — with it go the GC root and the serial
+  *never goes back* holds to — and one that does not gets the fallback below.
   A machine that has never followed has the account with an empty home until it can. So does a
   home whose package carries no manifest this contract can read, or one for another user or mode:
   without it the mode check and program scope would have nothing to check. Each is a
@@ -154,6 +160,10 @@ repo they control; that adds nothing to what write access already gave them.
     host's credentials, and it tries once, because a person is waiting and can try again.
   - **Its account may be new.** An account that does not exist runs no home, so the route
     activates one for it even when the name's record says the same tree was activated before.
+  - **It restores no last home.** Nobody is admitted until the fetched tree says who they are, so a
+    walk-up whose source is unreachable is refused before a home could matter; and a seat that
+    greets walk-ups persists their homes ([0018](0018-greeter-runtime-flow.md)). A walk-up whose
+    home holds nothing activated gets one activated at their next accepted login.
 
 ## Considered alternatives
 
@@ -165,7 +175,9 @@ repo they control; that adds nothing to what write access already gave them.
   on, and reading it evaluated user Nix inside the system evaluation. Automating the bump fixes
   only the toil.
 - **A pinned home as an opt-out, or as a first-boot floor** — rejected: two meanings for the pin,
-  for a case (a machine that has never reached its source) that is rare and heals itself.
+  for a case (a machine that has never reached its source) that is rare and heals itself. The
+  last rooted home is not that floor: it is a home this machine already followed, kept by the route,
+  and it is never read from the pin.
 - **Don't pin at all; provision accounts at runtime** — rejected. Privilege is build-time-only;
   identity decides who logs in to accounts that may hold `sudo`, so following it would hand the
   publishing key every host's access; and a host whose own account comes from a source it serves
