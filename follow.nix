@@ -517,9 +517,13 @@ let
       # as files.
       fetch = pkgs.writeShellApplication {
         name = "contract-fetch-source";
+        # `openssh`: git runs `ssh` — or the GIT_SSH_COMMAND a host sets, which names it — for a
+        # `git+ssh:` source, and a service's PATH holds none. A walk-up's fetch still never reaches
+        # it: the greeter points GIT_SSH_COMMAND at a refusal, which git takes over any `ssh`.
         runtimeInputs = [
           pkgs.nix
           pkgs.git
+          pkgs.openssh
           pkgs.jq
           pkgs.coreutils
         ];
@@ -584,9 +588,11 @@ let
       # and program scope both, so a missing one is a refusal, not a pass.
       build = pkgs.writeShellApplication {
         name = "contract-build-home";
+        # `openssh`: `flake archive` fetches the inputs the source's lock names, `git+ssh:` ones too.
         runtimeInputs = [
           pkgs.nix
           pkgs.git
+          pkgs.openssh
           pkgs.jq
           pkgs.coreutils
           readManifest

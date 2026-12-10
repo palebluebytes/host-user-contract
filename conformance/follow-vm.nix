@@ -236,6 +236,8 @@ mkSeatVM {
     # A real login path: SSH, with a key the test holds.
     services.openssh.enable = true;
     users.users.testuser.openssh.authorizedKeys.keys = [ loginKeyPub ];
+    # The seat is its own forge for a `git+ssh:` fetch: the forge side of it runs git-upload-pack.
+    environment.systemPackages = [ pkgs.git ];
     # AN IMPERMANENT /home: a reboot wipes every home, while the root — and with it the follow's
     # state directory, which the host must persist — survives. The store's writable layer is on disk
     # too, so the home a follow built and rooted survives the reboot as it would on a real host.
@@ -325,6 +327,20 @@ mkSeatVM {
     )
     machine.succeed(f"systemctl start {otto}")
     assert machine.succeed(otto_activations).strip() == "1"
+
+    # A `git+ssh:` SOURCE, fetched as a fleet host fetches its users repo off a forge: `ssh` named by
+    # GIT_SSH_COMMAND with the host's own key, and a PATH that holds nothing, as systemd's minimal
+    # PATH holds no ssh. The fetch must carry the ssh it calls. The forge is this seat's own sshd.
+    machine.succeed(
+        "install -d -m 700 /root/.ssh",
+        "cat /etc/ssh/ssh_host_ed25519_key.pub >> /root/.ssh/authorized_keys",
+    )
+    machine.wait_for_unit("sshd.service")
+    machine.succeed(
+        "PATH=/var/empty GIT_SSH_COMMAND='ssh -i /etc/ssh/ssh_host_ed25519_key"
+        + " -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'"
+        + " ${fetch} git+ssh://root@localhost${remote} 1"
+    )
 
     # No registry: the URL is fetched, the name the system registry maps to it is not.
     machine.succeed("${fetch} git+file://${remote} 1")
