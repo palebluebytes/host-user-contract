@@ -73,12 +73,27 @@ The first two designs each got one of these wrong.
   committed and pushed to main. Pushing alone publishes nothing: a commit nobody signed
   publishes no revision, so it is never built, and it fails no follow either. One user publishing
   leaves every other user on the revision they published.
+- **A publisher catches up rather than reacting.** `contract-publish` brings every user's published
+  revision up to date with main: it publishes each **changed user** — whose rendered index or home
+  derivations differ from those at their published revision — and nobody else, signing main's
+  head for each and writing every pointer in one commit. A run after any gap catches up, a missed
+  run costs nothing, and a second run publishes nothing. A changed user who fails is left where
+  they were and named, and the others still publish; a push that loses a race is the caller's to
+  retry. Comparing derivations rather than diffing files is what tells "touches nobody's home"
+  from "touches everybody's" when a shared module changes.
 
 ### What a follow promises
 
 - **Edge-triggered on what was signed.** A follow activates only when the signed content hash, the
-  bound mode, or the host's own terms — its builder, posture and program-scope policy — change. A
-  home the user activated by hand stands until they publish again.
+  bound mode, or the host's own terms — its builder, posture and program-scope policy — change. The
+  terms are keyed as **settings**, never as the store paths of the tools that carry them out, so a
+  host that only moves its nixpkgs re-activates no home; its new packages reach the account through
+  program scope. A home the user activated by hand stands until they publish again.
+- **Activates only when the home would change.** When the package a follow builds is already the
+  account's **active home** — the user activated the same content themselves before publishing
+  it — the follow records the publish and its provenance, says it is already following, and
+  activates nothing. The first follow after the upgrade from 0.2.0, whose key spelled the host's
+  terms as store paths, therefore builds each home once more and activates none it already runs.
 - **Never goes back.** A published revision whose serial is older than the publish the account runs
   is refused: a source rolled back, a mirror that kept an old main, or an old publish replayed onto
   a new commit cannot return a home the user has since replaced.
@@ -103,8 +118,9 @@ The first two designs each got one of these wrong.
 - **Records what it did.** The activated revision, mode and package are written beside the follow's
   state: the provenance the host's lock used to carry. A staged home's are written apart from them,
   so a staged home is never mistaken for the one the account runs.
-- **Applies program scope after every activation** ([0016](0016-program-scope.md)). The system
-  fetches and builds, so a daemon-restricted user still receives their home.
+- **Applies program scope on every follow that succeeds** ([0016](0016-program-scope.md)): after
+  an activation, and over the home it already runs. The system fetches and builds, so a
+  daemon-restricted user still receives their home.
 
 ### Builds need no cache
 

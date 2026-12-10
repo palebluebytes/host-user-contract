@@ -6,7 +6,8 @@
 # Five parts, one file, because they must agree byte for byte on what a signature covers and on
 # how a home is built:
 #
-#   mkSourceTools pkgs            the producer's `contract-sign` and the shared `contract-verify`.
+#   mkSourceTools pkgs            the producer's `contract-sign` and `contract-publish`, and the shared
+#                                 `contract-verify`.
 #   mkHomeTools pkgs {builder}    fetch a source, build a home under a posture, activate it — the
 #                                 steps of the home-arrival route.
 #   mkHomeArrival pkgs {…}        the HOME-ARRIVAL ROUTE: the one program that runs those steps in
@@ -70,7 +71,7 @@ let
         pkgs.git
       ];
     in
-    {
+    rec {
       # contract-sign [--unchecked] <user> <private-key> [<revision>]: PUBLISH `user`'s
       # `revision` — a commit of the git repository at $PWD, the head by default — writing beside
       # their index the published revision and the content hash of its tree, a new
@@ -238,6 +239,186 @@ let
           printf '%s %s %s %s %s\n' "$serial" "$rev" "$content" "''${good##* }" "$governed"
         '';
       };
+      # contract-publish <private-key>: bring every user's published revision up to date with
+      # main. Run in a clone of the users repo — the publisher's own, from CI or a service — it
+      # fetches `origin`'s main and publishes each CHANGED USER: one whose rendered index, or the
+      # derivation of any home their index publishes (every system, every mode), differs from
+      # those at their published revision, or who has none. Everyone else is left where they were.
+      # It publishes what main says now rather than what a push said, so a run after any gap
+      # catches up, a missed run costs nothing, and a second run publishes nothing.
+      #
+      # For each changed user it evaluates their homes under the Tier-1 posture (`contract-sign`'s
+      # IFD check), renders their index, and signs the head revision for them; then it commits
+      # every user's pointers at once and pushes to main. A changed user whose home does not
+      # evaluate, or whose signing fails, is left on their last published revision and named; the
+      # others still publish. The publishing happens in a worktree of its own, so the clone's own
+      # checkout is never touched.
+      #
+      # The users repo is read through two flake outputs, the ones `mkContractFleet` emits:
+      # `published.<user>`, a member's rendered index, and
+      # `contractUsers.<system>.<user>.contractPackages.<mode>`, the homes. The members are the names
+      # under `published`.
+      #
+      # Prints one line per member on stdout, `<user> published|unchanged|failed`, and what it did
+      # and why on stderr. Exits:
+      #
+      #   0  every user is up to date with main: some published, or none needed to.
+      #   1  a user failed (named), and every other changed user was published; or main itself
+      #      renders no index, and nobody was.
+      #   2  cannot publish here: a usage error, not a clone of the users repo, or main refused the
+      #      push.
+      #   3  `origin` cannot be reached: nothing was published. Run again when it can be.
+      #   4  main moved while it ran: nothing was published. Run again, from the new head.
+      publish = pkgs.writeShellApplication {
+        name = "contract-publish";
+        runtimeInputs = runtimeInputs ++ [
+          pkgs.nix
+          pkgs.jq
+          sign
+        ];
+        text = ''
+          [ "$#" -eq 1 ] || { echo "usage: contract-publish <private-key>" >&2; exit 2; }
+          say() { echo "contract-publish: $*" >&2; }
+          [ -r "$1" ] || { say "cannot read the publishing key $1"; exit 2; }
+          key=$(readlink -f "$1")
+          materialize() { ${materializeScript} }
+          ${posture.shellFunctions}
+          top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+            say "$PWD is not in a clone of the users repo"
+            exit 2
+          }
+          cd "$top"
+          git fetch -q origin main || {
+            say "cannot reach origin: nothing published; run again when it can be reached"
+            exit 3
+          }
+          base=$(git rev-parse --verify "FETCH_HEAD^{commit}")
+          work=$(mktemp -d)
+          git worktree prune
+          trap 'git worktree remove --force "$work/tree" 2>/dev/null || true; rm -rf "$work"' EXIT
+          git worktree add -q --detach "$work/tree" "$base"
+          mkdir "$work/trees"
+
+          # The tree of a commit as a follower fetches it, written out once per commit.
+          tree_of() {
+            [ -d "$work/trees/$1" ] || { mkdir "$work/trees/$1" && materialize "$1" "$work/trees/$1"; }
+            echo "$work/trees/$1"
+          }
+          # evaluate <tree> <output> [<apply>]: a flake output of `tree` as JSON, evaluated under the
+          # Tier-1 posture a follower evaluates it under. Nix's complaint is left in $work/err.
+          evaluate() {
+            local conf
+            conf=$(posture_config tier1 "$1" 2>"$work/err") || return 1
+            NIX_CONFIG="$conf" nix ${nixArgs} eval --json "path:$1#$2" \
+              ''${3:+--apply "$3"} 2>"$work/err" | jq -S .
+          }
+          # The derivation of every home `user` publishes in `tree`: forcing it forces the whole
+          # home, so an IFD anywhere in it fails here, as in `contract-sign`.
+          homes() { # <tree> <user>
+            evaluate "$1" contractUsers "systems: builtins.mapAttrs (_: users:
+              if users ? \"$2\" then builtins.mapAttrs (_: home: home.drvPath) users.\"$2\".contractPackages
+              else null) systems"
+          }
+          complain() { sed 's/^/    /' "$work/err" | tail -n 15 >&2; }
+
+          head=$(tree_of "$base")
+          members=$(evaluate "$head" published builtins.attrNames | jq -r '.[]') || {
+            say "main ($base) renders no published indexes:"
+            complain
+            exit 1
+          }
+          declare -A status
+          changed=()
+          for u in $members; do
+            case "$u" in "" | *[!a-z0-9_-]*) say "'$u' is not a user name"; status[$u]=failed; continue ;; esac
+            if ! evaluate "$head" "published.$u" > "$work/index-$u"; then
+              say "$u FAILED: their index does not render, so they stay on their published revision:"
+              complain; status[$u]=failed; continue
+            fi
+            if ! homes "$head" "$u" > "$work/homes-$u"; then
+              say "$u FAILED: a home does not evaluate with import-from-derivation off — a follower could not build it — so they stay on their published revision:"
+              complain; status[$u]=failed; continue
+            fi
+            why=
+            if ! pointer=$(git show "$base:${revisionOf "$u"}" 2>/dev/null); then
+              why="they have never published"
+            else
+              read -r old _ <<<"$pointer"
+              if ! git cat-file -e "$old^{commit}" 2>/dev/null; then
+                why="their published revision $old is not in main's history"
+              elif ! git show "$old:${publishedIndexOf "$u"}" 2>/dev/null | jq -S . | cmp -s - "$work/index-$u"; then
+                why="their index changed"
+              elif ! homes "$(tree_of "$old")" "$u" | cmp -s - "$work/homes-$u"; then
+                why="their homes changed"
+              fi
+            fi
+            if [ -n "$why" ]; then
+              say "$u changed since their published revision: $why"
+              changed+=("$u")
+            else
+              status[$u]=unchanged
+            fi
+          done
+
+          cd "$work/tree"
+          commit() {
+            git -c user.name="$(git config user.name || echo contract-publish)" \
+              -c user.email="$(git config user.email || echo contract-publish@localhost)" \
+              commit -q -m "$1"
+          }
+          if [ "''${#changed[@]}" -gt 0 ]; then
+            for u in "''${changed[@]}"; do cp "$work/index-$u" "${publishedIndexOf "$u"}"; done
+            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            git diff --cached --quiet || commit "publish: render the index of ''${changed[*]}"
+            rev=$(git rev-parse HEAD)
+            for u in "''${changed[@]}"; do
+              if contract-sign "$u" "$key" "$rev" 2>"$work/err"; then
+                status[$u]=published
+              else
+                say "$u FAILED: signing $rev failed, so they stay on their published revision:"
+                complain; status[$u]=failed
+                # Their index goes back to what it was, so main does not describe a home they
+                # never published.
+                if git cat-file -e "$base:${publishedIndexOf "$u"}" 2>/dev/null; then
+                  git checkout -q "$base" -- "${publishedIndexOf "$u"}"
+                else
+                  git rm -q -- "${publishedIndexOf "$u"}"
+                fi
+              fi
+            done
+          fi
+          published=()
+          for u in $members; do [ "''${status[$u]}" != published ] || published+=("$u"); done
+          if [ "''${#published[@]}" -gt 0 ]; then
+            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            commit "publish: ''${published[*]}"
+            git push -q origin HEAD:refs/heads/main || {
+              git fetch -q origin main || {
+                say "cannot reach origin to push: nothing published; run again when it can be reached"
+                exit 3
+              }
+              now=$(git rev-parse FETCH_HEAD)
+              if [ "$now" != "$base" ]; then
+                say "main moved to $now while publishing: nothing published; run again from the new head"
+                exit 4
+              fi
+              say "origin refused the push to main: nothing published"
+              exit 2
+            }
+            say "published ''${published[*]} at $rev"
+          fi
+          failed=()
+          for u in $members; do
+            echo "$u ''${status[$u]}"
+            [ "''${status[$u]}" != failed ] || failed+=("$u")
+          done
+          if [ "''${#failed[@]}" -gt 0 ]; then
+            say "failed: ''${failed[*]} — each stays on their last published revision"
+            exit 1
+          fi
+          [ "''${#published[@]}" -gt 0 ] || say "nothing to publish: every user is up to date with main ($base)"
+        '';
+      };
     };
 
   # THE SHARED STEPS of a follow and a greeter login (ADR-0011: "the greeter is the same flow at a
@@ -398,6 +579,27 @@ let
           runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $(printf %q "$2/activate")"
         '';
       };
+
+      # contract-is-active-home <user> <package>: is `package` the account's ACTIVE HOME — the home
+      # it runs now, whoever activated it: a follow, a greeter login, or the user themselves? The
+      # active home is the generation home-manager's activation marks current
+      # (`~/.local/state/home-manager/gcroots/current-home`), and a contractPackage carries its
+      # generation's `activate`, which names that generation — so the package is the active home
+      # when the two `activate`s are the same program. Exit 0 if so, 1 if not or if the account runs
+      # no home.
+      isActive = pkgs.writeShellApplication {
+        name = "contract-is-active-home";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.diffutils
+          pkgs.getent
+        ];
+        text = ''
+          home=$(getent passwd "$1" | cut -d: -f6) || exit 1
+          active=$(readlink -e "$home/.local/state/home-manager/gcroots/current-home") || exit 1
+          cmp -s "$2/activate" "$active/activate"
+        '';
+      };
     };
 
   # Lines of an ssh allowed-signers file: `principal key`, one per key. The one spelling, shared by
@@ -516,20 +718,27 @@ let
             --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
         '';
       };
+      # The programs the host allows that its nixpkgs has a package for: an unknown name is dropped.
+      programs = lib.filter (n: pkgs ? ${n}) allowedPrograms;
       # Program scope's policy, as data the route reads after each build: the host's OWN package
       # for every program it allows. Intersected with the home's manifest at runtime, because the
       # manifest is only known once the home is built.
       policy = pkgs.writeText "contract-policy.json" (
-        builtins.toJSON (
-          lib.listToAttrs (
-            lib.concatMap (n: lib.optional (pkgs ? ${n}) (lib.nameValuePair n "${pkgs.${n}}")) allowedPrograms
-          )
-        )
+        builtins.toJSON (lib.genAttrs programs (n: "${pkgs.${n}}"))
       );
+      # This host's TERMS, as far as they are fixed when the route is built: its builder and the
+      # programs its policy allows, as SETTINGS (./follow-plan.nix, the edge key). The posture joins
+      # them at runtime, once the arrival's tier is known. No store path of the route's own tools
+      # or the policy's packages is among them, so a nixpkgs bump leaves them as they were; a
+      # builder the host supplies is named by its own path, which is the host's to keep still.
+      terms = {
+        builder = if homeBuilder == null then "default" else "${homeBuilder}";
+        inherit programs;
+      };
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
-      passthru = { inherit resolve; };
+      passthru = { inherit resolve terms; };
       runtimeInputs = [
         pkgs.nix
         pkgs.jq
@@ -541,6 +750,7 @@ let
         (followPlan.mkPlanner pkgs)
         home.build
         home.activate
+        home.isActive
       ];
       text = ''
         usage() {
@@ -571,22 +781,15 @@ let
           exit 1
         }
 
-        # ACTIVATE a built home — steps 5 to 7, the same for a home built now and one staged before:
-        # root it as the account's home, activate it as the user, apply program scope, and record
-        # what the account runs. Whatever was staged for the name is spent: the account runs
-        # something at least as new.
-        activate() {
-          local pkg=$1 key=$2 rev=$3 mode=$4
-          mkdir -p "$state"
-          nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
-
-          # 5. ACTIVATE as the user.
-          contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
-
-          # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
-          #    host's own packages for the programs the home declares AND the host allows.
-          scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
-            keep "cannot read the manifest of $pkg"
+        # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
+        #    host's own packages for the programs the home `$1` declares AND the host allows.
+        #    Applied after every activation, and again whenever the account already runs the home:
+        #    the edge key holds the programs the policy allows, not the store paths of the host's
+        #    packages for them, so a host that moved its nixpkgs re-activates nothing, and this is
+        #    where its new packages reach the account.
+        scope_profile() {
+          scope=$(contract-follow-plan scope ${policy} "$1/${manifestFileName}") ||
+            keep "cannot read the manifest of $1"
           if [ "$scope" != null ]; then
             rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
             while read -r p; do
@@ -595,12 +798,38 @@ let
             done < <(jq -r '.[]' <<<"$scope")
             runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
           fi
+        }
+
+        # ACTIVATE a built home — steps 5 to 7, the same for a home built now and one staged before:
+        # root it as the account's home, activate it as the user unless it is the account's active
+        # home already, apply program scope, and record what the account runs. Whatever was staged
+        # for the name is spent: the account runs something at least as new.
+        activate() {
+          local pkg=$1 key=$2 rev=$3 mode=$4 already=
+          mkdir -p "$state"
+          nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
+
+          # 5. ACTIVATE as the user — unless the package is the account's ACTIVE HOME already: the
+          #    user activated the same home themselves before publishing it, or only this host's
+          #    terms or the edge key's spelling moved and the build came out the same. Activating it
+          #    again would change nothing the account runs.
+          if contract-is-active-home "$user" "$pkg"; then
+            already=1
+          else
+            contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
+          fi
+
+          scope_profile "$pkg"
 
           # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
           printf '%s' "$key" > "$state/activated"
           printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
           rm -rf "$state/staged"
-          say "activated $rev ($mode): $pkg"
+          if [ -n "$already" ]; then
+            say "already following $rev ($mode): $pkg is the active home"
+          else
+            say "activated $rev ($mode): $pkg"
+          fi
         }
 
         # --activate-staged <user>: activate the home a login staged for `user`, if there is one —
@@ -646,13 +875,14 @@ let
         # A greeter's arrival never stages: the person is at the prompt, and no session runs yet.
         [ -z "$gate" ] || [ "$stage" = false ] || usage
 
-        # Everything ON THIS HOST that decides what is built from a verified tree: the build step
-        # (which carries the builder), the program-scope policy, and the posture of the tier this
+        # Everything ON THIS HOST that decides what is built from a verified tree, as settings: the
+        # builder, the programs the program-scope policy allows, and the posture of the tier this
         # arrival is given (./posture.nix). Part of the edge key, so a host that changes any of them
-        # rebuilds the home under the new terms rather than keeping one built under the old. A tier
-        # with no posture builds nothing, so it is refused here, before anything is fetched.
+        # rebuilds the home under the new terms rather than keeping one built under the old — and a
+        # host that only moves its nixpkgs does not. A tier with no posture builds nothing, so it
+        # is refused here, before anything is fetched.
         settings=$(posture_settings "$tier") || keep "$tier is not a tier a home is built at"
-        hostTerms=$(printf '%s %s %s' ${home.build} ${policy} "$settings" | sha256sum | cut -d' ' -f1)
+        terms=$(jq -c --arg posture "$settings" '. + { $posture }' <<<${lib.escapeShellArg (builtins.toJSON terms)})
 
         # 1. RESOLVE the user's published revision: fetch main's head as data, verify the user's
         #    published revision against the keys that govern this name, fetch the source at the
@@ -682,14 +912,14 @@ let
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
           --arg signer "$signer" --arg governed "$governed" \
-          --arg hostTerms "$hostTerms" \
+          --argjson terms "$terms" \
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
           --arg activated "$activated" \
           --arg recordedKey "$(cat "$state/key" 2>/dev/null || true)" \
           --arg staged "$(cat "$state/staged/key" 2>/dev/null || true)" \
           --argjson stage "$stage" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $signed, $serial, $signer, $governed, $hostTerms, $stage,
+          '{ $user, $mode, $signed, $serial, $signer, $governed, $terms, $stage,
              recorded: {
                serial: $recordedSerial,
                activated: (if $activated == "" then null else $activated end),
@@ -725,6 +955,7 @@ let
           if [ -n "$gate" ]; then
             "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
           fi
+          if [ -e "$state/home" ]; then scope_profile "$state/home"; fi
           record
           # The account runs the published revision: a home staged before it is stale, never to be
           # activated over it.
@@ -740,7 +971,9 @@ let
         # 4. BUILD under the tier's posture, and root the home against garbage collection: as the
         #    account's home, or — at a login — as its STAGED home, beside the one it runs.
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
-        if [ "$action" = stage ]; then
+        # A home the account already runs is not staged: there is nothing to activate later, and
+        # the activation below records it without activating it.
+        if [ "$action" = stage ] && ! contract-is-active-home "$user" "$pkg"; then
           rm -rf "$state/staged"
           mkdir -p "$state/staged"
           nix-store --realise "$pkg" --add-root "$state/staged/home" >/dev/null

@@ -11,6 +11,8 @@
   followPlan,
   published,
   contractVersion,
+  # The home-arrival route (../follow.nix), for the half of a host's terms it fixes when it is built.
+  mkHomeArrival,
 }:
 let
   inherit (followPlan) decide programScope;
@@ -33,7 +35,13 @@ let
     mode = "cli";
     signed = "d1";
     serial = 20;
-    hostTerms = "h1";
+    # This host's terms, as SETTINGS: its builder, the programs its program-scope policy allows,
+    # and the posture of the tier — never the store paths of the tools that carry them out.
+    terms = {
+      builder = "default";
+      programs = [ "vim" ];
+      posture = "allow-import-from-derivation = false";
+    };
     # The key that signed it, and what governs the name: a key the host pins for this principal,
     # as a follow's always is.
     signer = "SHA256:a";
@@ -58,6 +66,38 @@ let
   };
   # The same follow again, once `ran` has activated: only what a test names has changed since.
   again = ran: changes: ran // { recorded = after ran; } // changes;
+  # The same follow again, under this host's terms changed as `changes` says.
+  againUnder = changes: again fresh { terms = fresh.terms // changes; };
+  # The key a follow that has never run records for `signed`, under the bound mode and these terms.
+  keyOf = signed: (decide (fresh // { inherit signed; })).key;
+
+  # The half of a host's terms the route fixes when it is BUILT from a host's config: its builder
+  # and its program-scope policy. `bump` is the same host on another nixpkgs — every tool the route
+  # runs and every package the policy names is another store path.
+  arrivalOn =
+    pkgs: config:
+    mkHomeArrival pkgs (
+      {
+        homeBuilder = null;
+        allowedPrograms = [ "hello" ];
+        logName = "contract-follow";
+        stateDir = "/var/lib/contract-follow";
+      }
+      // config
+    );
+  rebuilt =
+    drv:
+    drv.overrideAttrs (o: {
+      postInstall = (o.postInstall or "") + "\n# another nixpkgs\n";
+    });
+  bump = pkgs.extend (
+    _: prev: {
+      nix = rebuilt prev.nix;
+      jq = rebuilt prev.jq;
+      coreutils = rebuilt prev.coreutils;
+      hello = rebuilt prev.hello;
+    }
+  );
 
   planner = "${followPlan.mkPlanner pkgs}/bin/contract-follow-plan";
   json = name: value: pkgs.writeText name (builtins.toJSON value);
@@ -86,7 +126,7 @@ let
 
         echo "# a follow that has never run: activate, under the key it will record"
         got=$(${planner} decide < ${json "fresh.json" fresh})
-        [ "$(jq -r '.action + "|" + .key' <<<"$got")" = "activate|d1 cli h1" ] || { echo "$got" >&2; exit 1; }
+        [ "$(jq -r '.action + "|" + .key' <<<"$got")" = "activate|${keyOf "d1"}" ] || { echo "$got" >&2; exit 1; }
 
         echo "# an older publish: keep, saying why"
         got=$(${planner} decide < ${
@@ -140,15 +180,80 @@ in
         ) == {
           action = "keep";
           reason = "is publish 15, older than publish 20 that testuser runs";
-          key = "d0 cli h1";
+          key = keyOf "d0";
           pin = null;
         };
     }
     {
       # Nothing new signed, but this host now builds differently — another builder, posture or
       # program-scope policy: the home is rebuilt under the new terms.
-      name = "follow plan: changed host terms activate the same signed content again";
-      ok = (decide (again fresh { hostTerms = "h2"; })).action == "activate";
+      name = "follow plan: another builder, policy or posture activates the same signed content again";
+      ok =
+        map (changes: (decide (againUnder changes)).action) [
+          { builder = "/nix/store/host-builder"; }
+          {
+            programs = [
+              "vim"
+              "git"
+            ];
+          }
+          { posture = "allow-import-from-derivation = true"; }
+        ] == [
+          "activate"
+          "activate"
+          "activate"
+        ];
+    }
+    {
+      # The same terms, spelled out afresh rather than carried over, are the same edge.
+      name = "follow plan: the same builder, policy and posture again is already following";
+      ok =
+        (decide (againUnder {
+          builder = "default";
+          programs = [ "vim" ];
+          posture = "allow-import-from-derivation = false";
+        })).action == "following";
+    }
+    {
+      # 0.2.0 keyed the edge on a hash of the store paths of the host's tools. A key spelled that
+      # way is not this one, so a home followed under 0.2.0 is built once more after the upgrade —
+      # and activated only if what is built is not the home the account already runs.
+      name = "follow plan: a home last activated under the 0.2.0 key spelling is built once more";
+      ok =
+        (decide (
+          fresh
+          // {
+            recorded = after fresh // {
+              activated = "d1 cli 6f3c9e0d5b7a41c2e8f0a9b3d4c5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7";
+            };
+          }
+        )).action == "activate";
+    }
+    # ── A host's terms are its settings, not its store paths ─────────────────────────────────────
+    {
+      # The route's own tools and the policy's packages all move with a nixpkgs bump; the terms a
+      # followed home is keyed on do not, so the bump re-activates no home.
+      name = "follow terms: the same host on another nixpkgs has the same terms";
+      ok =
+        (arrivalOn bump { }).terms == (arrivalOn pkgs { }).terms
+        # …and the bump did move the route and the policy's package, so the claim is not vacuous.
+        && (arrivalOn bump { }).outPath != (arrivalOn pkgs { }).outPath
+        && bump.hello.outPath != pkgs.hello.outPath;
+    }
+    {
+      name = "follow terms: another builder or another program-scope policy is other terms";
+      ok =
+        let
+          base = (arrivalOn pkgs { }).terms;
+        in
+        (arrivalOn pkgs { homeBuilder = pkgs.writeShellScript "host-builder" "exit 1"; }).terms != base
+        &&
+          (arrivalOn pkgs {
+            allowedPrograms = [
+              "hello"
+              "jq"
+            ];
+          }).terms != base;
     }
     {
       name = "follow plan: a changed bound mode activates the same signed content again";
@@ -168,7 +273,7 @@ in
         ) == {
           action = "keep";
           reason = "publishes no cli home for x86_64-linux";
-          key = "d2 cli h1";
+          key = keyOf "d2";
           pin = null;
         };
     }
@@ -254,7 +359,7 @@ in
         decide walkUp == {
           action = "activate";
           reason = null;
-          key = "d1 cli h1";
+          key = keyOf "d1";
           pin = "SHA256:a";
         };
     }
@@ -269,7 +374,7 @@ in
         ) == {
           action = "activate";
           reason = null;
-          key = "d2 cli h1";
+          key = keyOf "d2";
           pin = "SHA256:a";
         };
     }
@@ -288,7 +393,7 @@ in
           (signed: {
             action = "keep";
             reason = "is signed by a different key than dana was first published with here — ask this machine's operator";
-            key = "${signed} cli h1";
+            key = keyOf signed;
             pin = "SHA256:a";
           })
           [
@@ -322,7 +427,7 @@ in
         ) == {
           action = "activate";
           reason = null;
-          key = "d2 cli h1";
+          key = keyOf "d2";
           pin = "SHA256:a";
         };
     }

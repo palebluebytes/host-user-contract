@@ -6,11 +6,21 @@
 { lib }:
 let
   # The edge key: what was signed — the content hash of the published revision's tree — the bound
-  # mode, and this host's terms. A follow activates only when it changes, so a commit nobody
-  # signed, or another user's publish, activates nothing. Spelled as 0.2.0 wrote it to `activated`;
-  # what was signed is now a content hash rather than 0.2.0's digest, so each home activates once
-  # more on the first follow after the upgrade, and is edge-triggered from then on.
-  keyOf = facts: "${facts.signed} ${facts.mode} ${facts.hostTerms}";
+  # mode, and this host's TERMS. A follow activates only when it changes, so a commit nobody
+  # signed, or another user's publish, activates nothing.
+  #
+  # The terms are what decides how a verified tree is built here, as SETTINGS: `builder` (the
+  # host's `contract.homeBuilder`, or "default"), `programs` (the programs its program-scope policy
+  # allows) and `posture` (the rendered eval posture of the tier). Never the store paths of the
+  # tools that carry them out — the route's nix, jq or coreutils, or the policy's packages — so a
+  # host that only moves its nixpkgs re-activates no home, and undoes no home its user activated.
+  #
+  # 0.2.0 hashed those store paths, and signed a digest rather than a content hash; a key it
+  # recorded is never this spelling. So each home is BUILT once more on the first follow after the
+  # upgrade — and activated only if what is built is not already the account's active home.
+  keyOf =
+    facts:
+    "${facts.signed} ${facts.mode} ${builtins.hashString "sha256" (builtins.toJSON facts.terms)}";
 
   # decide facts → { action; reason; key; pin; }
   #
@@ -18,7 +28,7 @@ let
   #            staged), "following" (already following), or "keep" (a failed follow).
   #   reason   for "keep", why — phrased as a predicate of the fetched revision, so the script says
   #            "<rev> <reason> — keeping the current home". Null otherwise.
-  #   key      the edge key the script records once it has activated.
+  #   key      the edge key the script records once the account runs the home.
   #   pin      the key fingerprint the name is pinned to once this arrival succeeds, or null.
   #
   # Two facts say who signed: `signer`, the fingerprint of the key that did, and `governed`, what

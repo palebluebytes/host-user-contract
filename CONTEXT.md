@@ -259,7 +259,23 @@ provisioned by the user's own home module.
 - **publish** — the user's act of committing their published index, signing that commit as their
   **published revision** with a new serial (`contract-sign`), and pushing that to main. Each
   user publishes alone. Pushing a commit is not publishing: only a published revision is followed,
-  and a commit nobody signed fails no follow.
+  and a commit nobody signed fails no follow. Usually done by the **publisher**, not by hand.
+- **publisher** — whoever runs `contract-publish` over a users repo — CI, or a service on a host
+  that holds the publishing key — and the only party besides humans that may push to its main. A
+  run brings every user's published revision up to date with main: it publishes each **changed
+  user** and nobody else, so a run after any gap catches up, a missed run costs nothing, and a
+  second run publishes nothing. A changed user who fails stays on their published revision and is
+  named; the others still publish.
+- **changed user** — a user whose rendered index, or the derivation of any home their index
+  publishes (every system, every mode), differs on main's head from those at their published
+  revision — or who has none. What the publisher publishes. A commit that changes no user's homes
+  or index changes no user, so it publishes nobody. _Avoid_: "dirty user", "affected user".
+- **local activation** — a user activating a home by hand on one machine, before it is pushed or
+  published (`home-manager switch`, say). It stands on that machine until a follow activates a home
+  over it, which it does for the user's next publish: a follow is edge-triggered on what was
+  signed, not on what the account runs now. So a user who changes a home and then pushes it sees
+  it at once where they activated it, and everywhere else once it is published. _Avoid_: "hot
+  reload", "live home".
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.
@@ -268,7 +284,8 @@ provisioned by the user's own home module.
 - **follow** — the act that brings a bound account's home up to date: fetch main's head at the
   source's `url`, verify the user's **published revision** on it against keys the host pins,
   fetch that revision and check its content hash, build the home for the bound mode under the pinned
-  posture, activate it as the user. It runs at boot, at login and on
+  posture, activate it as the user — when the **edge key** moved and the package is not already the
+  **active home**. It runs at boot, at login and on
   `contract-follow`; at login it **stages** the home rather than activating it, and at boot it
   activates only with no session open. Any reason it declines — unreachable, unsigned, the mode no
   longer published, a failed build — keeps the current home and is a failure, said as one. Also a
@@ -276,18 +293,29 @@ provisioned by the user's own home module.
 - **staged home** — a home a follow has fetched, verified, built and GC-rooted for a bound account
   but not activated, because a session is using the home: what a login's follow leaves. It is
   recorded under the follow's state (`/var/lib/contract-follow/<user>/staged/`) with its own
-  provenance, apart from the **active home**'s, and activated at a moment no session uses the home —
-  when the user's last session closes, or at boot with nobody logged in — or at once by
-  `contract-follow`, which the user asked for. A follow that finds the account already running the
-  published revision discards it. _Avoid_: "pending home".
-- **active home** — the home the account runs: the last one activated, whose provenance is
-  `/var/lib/contract-follow/<user>/provenance`.
+  provenance, apart from the **active home**'s (`/var/lib/contract-follow/<user>/provenance`), and
+  activated at a moment no session uses the home — when the user's last session closes, or at boot
+  with nobody logged in — or at once by `contract-follow`, which the user asked for. A follow that
+  finds the account already running the published revision discards it. _Avoid_: "pending home".
+- **edge key** — what a follow records once the account runs a home, and activates only when it
+  changes: what was signed (the **content hash**), the bound mode, and this host's **terms** — its
+  builder, the programs its program-scope policy allows and the tier's posture, as SETTINGS, never
+  the store paths of the tools that carry them out. So a commit nobody signed, another user's
+  publish, or a host that only moved its nixpkgs activates nothing, and a home the user activated
+  themselves stands. _Avoid_: keying on the commit, or on the host's build step as a store path
+  (0.2.0).
+- **active home** — the home an account runs now, whoever activated it: a follow, a greeter login,
+  or the user themselves (a **local activation**). It is the generation home-manager marks current
+  (`~/.local/state/home-manager/gcroots/current-home`), and a contractPackage is it when the two
+  carry the same `activate`. A follow whose built package is already the active home records the
+  publish and its provenance, says it is already following, and activates nothing.
 - **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
   arrives by: fetch main's head as data → verify the user's published revision → fetch it and
   check its content hash → refuse an older serial than
   the name has had, or a key other than the one it was pinned to → check the index still publishes
-  the mode → build under the tier's posture → GC root → activate as the user → program scope →
-  provenance — or, asked to stage, GC root as the **staged home** and stop. Its callers hand it only what differs between them: the source, the user, the mode
+  the mode → build under the tier's posture → GC root → activate as the user, unless the package is
+  the active home already → program scope → provenance — or, asked to stage, GC root as the
+  **staged home** and stop. Its callers hand it only what differs between them: the source, the user, the mode
   somebody else decided, the signers, the tier, the fetch attempts and — for a greeter, whose
   account does not exist in advance — a **gate** that admits the person (a walk-up's name, then
   their password) before anything is built or written for the name, and provisions the account
