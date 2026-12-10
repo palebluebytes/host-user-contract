@@ -5,9 +5,11 @@
 # (./greeter/mode-select-eval.nix).
 { lib }:
 let
-  # The edge key: what was signed, the bound mode, and this host's terms. A follow activates only
-  # when it changes. Spelled as 0.2.0 wrote it to `activated`, so a machine already following keeps
-  # following across the upgrade instead of activating every home once more.
+  # The edge key: what was signed — the content hash of the published revision's tree — the bound
+  # mode, and this host's terms. A follow activates only when it changes, so a commit nobody
+  # signed, or another user's publish, activates nothing. Spelled as 0.2.0 wrote it to `activated`;
+  # what was signed is now a content hash rather than 0.2.0's digest, so each home activates once
+  # more on the first follow after the upgrade, and is edge-triggered from then on.
   keyOf = facts: "${facts.signed} ${facts.mode} ${facts.hostTerms}";
 
   # decide facts → { action; reason; key; pin; }
@@ -44,12 +46,12 @@ let
           ;
       };
     in
-    # REPLAY first: a signature never expires, so an older signed tree verifies as well as the
+    # REPLAY first: a signature never expires, so an older publish verifies as well as the
     # newest. A follow never goes back past the publish the account already runs.
     if facts.serial < facts.recorded.serial then
       answer "keep" "is publish ${toString facts.serial}, older than publish ${toString facts.recorded.serial} that ${facts.user} runs"
     # TAKEOVER next, before the edge: a key trusted for any name may publish a name once per host,
-    # and a digest does not say who signed it, so the very set the name runs is refused too.
+    # and a digest does not say who signed it, so the very content the name runs is refused too.
     else if facts.governed == "any" && pin != facts.signer then
       answer "keep" "is signed by a different key than ${facts.user} was first published with here — ask this machine's operator"
     # Edge-triggered on what was signed, the mode and this host's terms — not on the commit: a home

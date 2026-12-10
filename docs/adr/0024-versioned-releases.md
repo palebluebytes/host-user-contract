@@ -24,8 +24,8 @@ So the deliverable is the **CHANGELOG**, and the tag is a cheap by-product of pr
 Conventional Commits on `main` drive [release-please](https://github.com/googleapis/release-please),
 which keeps a standing release PR carrying the computed bump and the generated changelog, and cuts
 the tag and GitHub Release when that PR merges. Configuration is `release-please-config.json` +
-`.release-please-manifest.json` at the root; the job is
-[`.github/workflows/release-please.yml`](../../.github/workflows/release-please.yml). The version
+`.release-please-manifest.json` at the root. Releases are cut by the release job on the
+forge runner (#139), and until then by hand. The version
 itself lives in [`version.nix`](../../version.nix) — one annotated line release-please rewrites.
 
 ### The version's compatibility digit means "breaking", and nothing else

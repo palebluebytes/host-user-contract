@@ -106,7 +106,7 @@ let
   # folding them in would make that file's own header false (issues #87, #91).
   claimReport = import ./claim-report.nix { inherit lib diag; };
 
-  # The PUBLISHED INDEX and the signed set (./published.nix), and FOLLOWING (./follow.nix).
+  # The PUBLISHED INDEX and the published revision (./published.nix), and FOLLOWING (./follow.nix).
   published = import ./published.nix {
     inherit lib manifest modeRegistry;
     inherit (identityJson) identityFile;
@@ -163,8 +163,9 @@ let
       ;
     inherit (posture) tier1EvalConfig;
     inherit (identityJson) identityFields;
-    # The member layout, the signed set's verifier, the lock's schemes and the default builder —
-    # shared with following, so a walk-up login and a followed home agree on all four (ADR-0011).
+    # The member layout, the published revision's verifier, the lock's schemes and the default
+    # builder — shared with following, so a walk-up login and a followed home agree on all four
+    # (ADR-0011).
     inherit published follow;
   };
 in
@@ -306,9 +307,9 @@ in
     # signatures, and why they are one file).
     inherit (claimReport) mkClaimReport mkProofPrelude;
 
-    # mkSourceTools `pkgs` → `{ sign; verify; }`: the producer's `contract-sign <user> <key>`, which
-    # signs a member's published directory, and the `contract-verify` a follower runs. One file
-    # owns both, so they cannot hash different sets (ADR-0011).
+    # mkSourceTools `pkgs` → `{ sign; verify; }`: the producer's `contract-sign <user> <key>
+    # [<rev>]`, which signs a member's published revision, and the `contract-verify` a follower
+    # runs. One file owns both, so they cannot hash a tree differently (ADR-0011).
     inherit (follow) mkSourceTools;
   };
 

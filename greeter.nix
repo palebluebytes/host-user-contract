@@ -19,13 +19,13 @@
 # steps that touch the store or the account database run as root in a helper reached over a socket
 # only that user can open; and the session is greetd's own, opened through PAM:
 #   1. prompt (username; for a walk-up, also flake URL; password) — replaceable UI, ./greeter/ui.nix
-#   2. fetch the SOURCE as data, as a follow does        — no user Nix yet    } ./greeter/bind.nix
+#   2. resolve the member's PUBLISHED REVISION, as a follow does — no user Nix } ./greeter/bind.nix
 #   3. SELECT THE MODE: read the member's published index (data) and intersect  } (the root helper,
 #      it with what this seat runs — the same selection a declarative bind      }  one instance per
 #      makes, over the same file, once its signature verifies                  }  connection on
 #   then the HOME-ARRIVAL ROUTE (../follow.nix), the program a follow runs:     }  the bind socket)
-#   4. verify the Tier-1 signature over the member's signed set, and hold the name to the seat's
-#      walk-up record (ADR-0031): no older serial, no other first-use key
+#   4. verify the Tier-1 signature over the member's published revision, and hold the name to
+#      the seat's walk-up record (ADR-0031): no older serial, no other first-use key
 #   5. its gate ADMITS: authenticate EVAL-FREE (jq users/<u>/identity.json + crypt) — ./greeter/auth.nix
 #   6. build the home under the tier's PINNED restricted-eval posture — `contract.homeBuilder`, by
 #      default the source's own contractPackage — and root it against garbage collection
@@ -258,8 +258,8 @@ in
       default = [ ];
       description = ''
         Tier-1 allowed signers for ANY principal: SSH public keys whose signature over a member's
-        signed set (their `users/<u>/` directory plus the root `flake.nix` and `flake.lock`) marks
-        that member published and semi-trusted, whatever their name — the walk-up case. Keys pinned
+        published revision (the commit named in their directory on main, and the content hash of its
+        whole tree) marks that member published and semi-trusted, whatever their name — the walk-up case. Keys pinned
         for one principal belong in `contract.trustedSigners.<user>`, which this seat also honours —
         and which govern that name alone: a key listed here does not reach a name the host pins.
         For any other name, the seat remembers which of these keys first published it and refuses

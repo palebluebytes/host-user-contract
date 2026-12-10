@@ -10,8 +10,10 @@ declare anything in advance. Everything else is the build-time version of that s
 
 Two repos meet here. A **users repo** declares each user's homes and *publishes* them: an index of
 what it builds, signed per user. A **host repo** binds the **account** — who may get in, and what
-they may do — from a pinned copy of that index, and *follows* the home: the newest tree the user
-signed, fetched and built at boot, at login, or whenever the user runs `contract-follow`. Neither
+they may do — from a pinned copy of that index, and *follows* the home from the users repo's main:
+the user's **published revision** — the commit they last signed — fetched and built at boot, at
+login, or whenever the user runs `contract-follow`. Each user publishes alone, and a commit nobody
+signed changes nobody's home. Neither
 knows the other's internals, and a home change never touches the host
 ([ADR-0011](docs/adr/0011-prebuilt-binding-mode.md)).
 
@@ -19,9 +21,10 @@ knows the other's internals, and a home change never touches the host
 users repo                            the contract                     host repo
   users/<u>/user.nix        ──bake──▶  mkContractFleet
   users/<u>/identity.json                 │ published
-  users/<u>/published.json  ◀─────────────┘           ──pin──▶  bindContractUser  (the account)
-  users/<u>/contract.serial ◀── contract-sign                     contract-follow   (the home)
-  users/<u>/contract.sig    ◀──┘
+  users/<u>/published.json   ◀────────────┘           ──pin──▶  bindContractUser  (the account)
+  users/<u>/contract.revision ◀── contract-sign                   contract-follow   (the home,
+  users/<u>/contract.serial   ◀──┤                                  from main)
+  users/<u>/contract.sig      ◀──┘
 ```
 
 ---
@@ -58,7 +61,7 @@ inputs.users = {                                # a users repo, below — PINNED
 
     (inputs.contract.lib.bindContractUsers {
       source = inputs.users;                       # the pin: decides the ACCOUNTS
-      url = "git+ssh://forge.example/you/users.git";  # where each HOME is followed from
+      url = "git+ssh://forge.example/you/users.git";  # each HOME is followed from its main
       users = {
         ada   = { };                 # nothing afforded — the MACHINE gives her the desktop
         cleo.containers = true;
@@ -70,14 +73,16 @@ inputs.users = {                                # a users repo, below — PINNED
 ```
 
 Pin the key that publishes each user's home — `contract.trustedSigners.ada = [ "ssh-ed25519 …" ];`.
-A home is built only from a tree one of those keys signed, so a source can never vouch for itself.
+A home is built only from a revision one of those keys published, so a source can never vouch for
+itself. The host follows the source's `main`: a push that publishes nothing leaves every follow
+succeeding, already following, and one user's publish leaves everybody else where they were.
 Fetching a private source needs a host credential (a read-only deploy key, say); that part is
 yours. Your `users` pin moves only when an account changes; a home changes when its user publishes.
 
 The `contract` input pins `main`, which is the recommended pin: your `flake.lock` already holds the exact
 revision, so updates happen when you run `nix flake update` and never behind your back. Tagged
-releases exist alongside it, each carrying a generated `CHANGELOG.md` (written at the repo root by
-release-please when the first release cuts).
+releases exist alongside it, each carrying a generated `CHANGELOG.md` at the repo root. Releases are
+cut by the release job on the forge runner (#139), and until then by hand.
 
 **Compatibility is by major version.** An index your users repo published keeps binding on a host
 that has moved on — until a major release, which is refused by name. Pre-1.0 the minor plays the
@@ -135,11 +140,14 @@ users/
 
 Which sessions this user runs in, the home to build for each, and that session's own parameters.
 To ship a change, **publish**: render the index (`nix eval --json .#published.<u>` into
-`users/<u>/published.json`), sign the member with `contract-sign <u> <key>` (from
-`contract.lib.mkSourceTools`), commit and push. Pushing alone publishes nothing — a host never
-builds an unsigned tree. A published home must build with import-from-derivation off, and
-`contract-sign` checks that before it signs: it evaluates every home the index publishes with IFD
-off, and refuses to sign one that needs it.
+`users/<u>/published.json`) and commit it; sign that commit as the user's **published revision**
+with `contract-sign <u> <key>` (from `contract.lib.mkSourceTools`; it signs the head, or a
+revision you name), which writes `contract.revision`, `contract.serial` and `contract.sig` beside
+the index; then commit those and push to main. Each user publishes alone, from any work tree of the
+repo — a linked worktree included — and nothing untracked or ignored is signed. Pushing alone
+publishes nothing — a host never builds a revision nobody signed. A published home must build with
+import-from-derivation off, and `contract-sign` checks that before it signs: it evaluates every home
+the index publishes with IFD off, and refuses to sign one that needs it.
 
 Nothing else — in particular a user does **not** ask for features. The one refusal a user actually
 needs, *never give me a desktop*, is already here: don't enable the gui mode, and no host can select
@@ -222,7 +230,8 @@ Each word means one thing, everywhere.
 | **home** | one built home, identified by its mode: `homes.<system>.<user>.<mode>` |
 | **contractPackage** | what a home builds to (activation script + a manifest sidecar) — built by the host that follows it |
 | **published index** | `users/<u>/published.json`: per system, the modes a user runs in and the homes the source publishes. Data; what a bind reads |
-| **followed home** | a home as its source's newest signed tree describes it. Every home is one: a bind binds an account, never a home |
+| **published revision** | the commit a user signed, named in `users/<u>/` on main: what a host builds for them |
+| **followed home** | a home as its user's published revision describes it. Every home is one: a bind binds an account, never a home |
 | **member** | one user in a users repo: `{ name; dir; identity; declaration; }` |
 
 **The two registries touch nowhere.** `modes.nix` answers *what session shapes exist* — asked from
@@ -256,7 +265,7 @@ the claim stays the caller's to write.
 | --- | --- | --- |
 | `bindContractUsers` | `{ source; url; users; all ? false }` | a NixOS module — **a host's whole user list**, accounts bound and homes followed |
 | `bindContractUser` | `{ source; url; username; affordances ? {} }` | the singular underneath |
-| `mkSourceTools` | `pkgs` | `{ sign; verify; }` — `contract-sign [--unchecked] <u> <key>` and `contract-verify <src> <u> <signers>` |
+| `mkSourceTools` | `pkgs` | `{ sign; verify; }` — `contract-sign [--unchecked] <u> <key> [<rev>]` and `contract-verify <src> <u> <signers> [<tree>]` |
 | `mkMembers` | `{ usersDir }` | `{ <name> = { name; dir; identity; declaration; }; }` |
 | `mkHomeMatrix` | `{ systems }` | `{ <system> = [ <mode> ]; }` — the modes each system bakes |
 | `mkContractFleet` | `{ members; homeMatrix; pkgsFor; buildHome; defaultSystem ? null }` | `{ homes; homeConfigurations; packages; contractUsers; published; systems; pkgsBySystem; }` |
@@ -378,7 +387,13 @@ nix flake check examples/users # the reference users repo
 nix flake check examples/fleet # the reference host repo
 ```
 
+CI walks the same three targets on the GitHub mirror (`palebluebytes/host-user-contract`), as a
+read-only check of what the forge pushed; its results live there until a forge runner exists.
+
 ## Design
 
 Every decision, with its rationale and what was rejected, is in [`docs/adr/`](docs/adr/).
 [`CONTEXT.md`](CONTEXT.md) is the glossary — the index of *language*, not decisions.
+Issues live on the forge, [`inkpotmonkey/host-user-contract`](https://forge.palebluebytes.space/inkpotmonkey/host-user-contract/issues),
+the source of truth for code and issues; GitHub is its push mirror, so a `#NNN` in an ADR or commit
+names a forge issue.

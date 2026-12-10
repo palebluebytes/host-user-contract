@@ -2,12 +2,20 @@
 # synthetic conformance oracle + its VMs) and the two reference fleets (docs/adr/0022). The fleet
 # checks cannot live under the contract flake's checks — they need home-manager, which the contract
 # does not input (ADR-0002) — so nothing but this matrix catches drift between the three.
+#
+# This runs on the GitHub MIRROR. The forge (inkpotmonkey/host-user-contract) is the source of truth
+# for code and issues and push-mirrors here, so this is a read-only check of what the forge pushed;
+# its results live on GitHub until a forge runner exists. It needs no write scopes and must stay that
+# way: a mirror never originates branches, tags or PRs (the next mirror push would delete them).
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   flake-check:

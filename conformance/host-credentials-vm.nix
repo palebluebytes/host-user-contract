@@ -25,6 +25,8 @@
   # The producer's `contract-sign`, so the tree is PUBLISHED exactly as a users repo publishes.
   mkSourceTools,
   contractVersion,
+  # The published source's owner (./published.nix), for the fixture repository.
+  published,
 }:
 let
   inherit (pkgs) lib;
@@ -141,24 +143,26 @@ let
       };
     }
   );
+  # The walk-up's source, published as a users repo publishes and served bare from the store.
+  repo = import ./published-repo.nix { inherit pkgs mkSourceTools published; };
   tree =
-    pkgs.runCommand "host-credentials-tree"
+    pkgs.runCommand "host-credentials-tree.git"
       {
-        nativeBuildInputs = [
-          pkgs.perl
-          (mkSourceTools pkgs).sign
-        ];
+        nativeBuildInputs = repo.nativeBuildInputs ++ [ pkgs.perl ];
       }
       ''
-        mkdir -p $out/users/${username}
-        cp ${flake} $out/flake.nix
-        cp ${lock} $out/flake.lock
-        cp ${index} $out/users/${username}/published.json
+        ${repo.functions}
+        w=$TMPDIR/work
+        mkdir -p $w/users/${username}
+        cp ${flake} $w/flake.nix
+        cp ${lock} $w/flake.lock
+        cp ${index} $w/users/${username}/published.json
         hash=$(perl -e 'print crypt($ARGV[0], $ARGV[1])' ${password} '$6$credsalt$')
         printf '{"username":"%s","name":"Erin","email":"erin@example.invalid","hashedPassword":"%s"}\n' \
-          ${username} "$hash" > $out/users/${username}/identity.json
+          ${username} "$hash" > $w/users/${username}/identity.json
         install -m600 ${keys}/signer "$TMPDIR/key"
-        (cd $out && contract-sign --unchecked ${username} "$TMPDIR/key")
+        repo_publish $w ${username} "$TMPDIR/key"
+        repo_serve $w $out
       '';
   socat = "${pkgs.socat}/bin/socat";
 in
@@ -222,7 +226,7 @@ mkSeatVM {
 
     # The walk-up, asked over the helper's socket as the UI asks it.
     out = machine.execute(
-        "printf 'path:${tree}\\n${username}\\n${password}\\n' "
+        "printf 'git+file://${tree}\\n${username}\\n${password}\\n' "
         + "| runuser -u greeter -- ${socat} -t 300 - UNIX-CONNECT:/run/contract-greeter/bind.sock"
     )[1]
     machine.fail(f"test -e {leaked}")

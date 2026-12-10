@@ -148,7 +148,6 @@
           inherit system;
           inherit (self.lib) mkSourceTools;
           inherit (kit.internal) contractVersion published;
-          inherit (kit.internal.published) signedSetScript;
         };
 
         # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed
@@ -161,7 +160,7 @@
           greeterModule = self.nixosModules.greeter;
           inherit system;
           inherit (self.lib) mkSourceTools;
-          inherit (kit.internal) contractVersion;
+          inherit (kit.internal) contractVersion published;
         };
 
         # A walk-up's source never fetches with the host's credentials (ADR-0011, ADR-0018): a tree
@@ -173,7 +172,7 @@
           greeterModule = self.nixosModules.greeter;
           inherit system;
           inherit (self.lib) mkSourceTools;
-          inherit (kit.internal) contractVersion;
+          inherit (kit.internal) contractVersion published;
         };
 
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
@@ -281,7 +280,7 @@
 
       # Dev shell: the project's tools (`nix develop`). Formatting (treefmt + the per-language
       # formatters) and linting (statix/deadnix for Nix, ruff for Python, shellcheck for shell), plus
-      # gh for the issue tracker. The shellHook points git at the committed pre-commit hook.
+      # tea for the forge issue tracker. The shellHook points git at the committed pre-commit hook.
       devShells = forAllSystems (
         system:
         let
@@ -290,7 +289,7 @@
         {
           default = p.mkShellNoCC {
             packages = [
-              p.gh
+              p.tea
               p.treefmt
               p.nixfmt
               p.ruff
