@@ -6,7 +6,8 @@
 # Four parts, one file, because they must agree byte for byte on what a signature covers and on
 # how a home is built:
 #
-#   mkSourceTools pkgs            the producer's `contract-sign` and the shared `contract-verify`.
+#   mkSourceTools pkgs            the producer's `contract-sign` and `contract-publish`, and the shared
+#                                 `contract-verify`.
 #   mkHomeTools pkgs {builder}    fetch a source, build a home under a posture, activate it — the
 #                                 steps of the home-arrival route.
 #   mkHomeArrival pkgs {…}        the HOME-ARRIVAL ROUTE: the one program that runs those steps in
@@ -69,7 +70,7 @@ let
         pkgs.git
       ];
     in
-    {
+    rec {
       # contract-sign [--unchecked] <user> <private-key> [<revision>]: PUBLISH `user`'s
       # `revision` — a commit of the git repository at $PWD, the head by default — writing beside
       # their index the published revision and the content hash of its tree, a new
@@ -235,6 +236,186 @@ let
             }
           fi
           printf '%s %s %s %s %s\n' "$serial" "$rev" "$content" "''${good##* }" "$governed"
+        '';
+      };
+      # contract-publish <private-key>: bring every user's published revision up to date with
+      # main. Run in a clone of the users repo — the publisher's own, from CI or a service — it
+      # fetches `origin`'s main and publishes each CHANGED USER: one whose rendered index, or the
+      # derivation of any home their index publishes (every system, every mode), differs from
+      # those at their published revision, or who has none. Everyone else is left where they were.
+      # It publishes what main says now rather than what a push said, so a run after any gap
+      # catches up, a missed run costs nothing, and a second run publishes nothing.
+      #
+      # For each changed user it evaluates their homes under the Tier-1 posture (`contract-sign`'s
+      # IFD check), renders their index, and signs the head revision for them; then it commits
+      # every user's pointers at once and pushes to main. A changed user whose home does not
+      # evaluate, or whose signing fails, is left on their last published revision and named; the
+      # others still publish. The publishing happens in a worktree of its own, so the clone's own
+      # checkout is never touched.
+      #
+      # The users repo is read through two flake outputs, the ones `mkContractFleet` emits:
+      # `published.<user>`, a member's rendered index, and
+      # `contractUsers.<system>.<user>.contractPackages.<mode>`, the homes. The members are the names
+      # under `published`.
+      #
+      # Prints one line per member on stdout, `<user> published|unchanged|failed`, and what it did
+      # and why on stderr. Exits:
+      #
+      #   0  every user is up to date with main: some published, or none needed to.
+      #   1  a user failed (named), and every other changed user was published; or main itself
+      #      renders no index, and nobody was.
+      #   2  cannot publish here: a usage error, not a clone of the users repo, or main refused the
+      #      push.
+      #   3  `origin` cannot be reached: nothing was published. Run again when it can be.
+      #   4  main moved while it ran: nothing was published. Run again, from the new head.
+      publish = pkgs.writeShellApplication {
+        name = "contract-publish";
+        runtimeInputs = runtimeInputs ++ [
+          pkgs.nix
+          pkgs.jq
+          sign
+        ];
+        text = ''
+          [ "$#" -eq 1 ] || { echo "usage: contract-publish <private-key>" >&2; exit 2; }
+          say() { echo "contract-publish: $*" >&2; }
+          [ -r "$1" ] || { say "cannot read the publishing key $1"; exit 2; }
+          key=$(readlink -f "$1")
+          materialize() { ${materializeScript} }
+          ${posture.shellFunctions}
+          top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+            say "$PWD is not in a clone of the users repo"
+            exit 2
+          }
+          cd "$top"
+          git fetch -q origin main || {
+            say "cannot reach origin: nothing published; run again when it can be reached"
+            exit 3
+          }
+          base=$(git rev-parse --verify "FETCH_HEAD^{commit}")
+          work=$(mktemp -d)
+          git worktree prune
+          trap 'git worktree remove --force "$work/tree" 2>/dev/null || true; rm -rf "$work"' EXIT
+          git worktree add -q --detach "$work/tree" "$base"
+          mkdir "$work/trees"
+
+          # The tree of a commit as a follower fetches it, written out once per commit.
+          tree_of() {
+            [ -d "$work/trees/$1" ] || { mkdir "$work/trees/$1" && materialize "$1" "$work/trees/$1"; }
+            echo "$work/trees/$1"
+          }
+          # evaluate <tree> <output> [<apply>]: a flake output of `tree` as JSON, evaluated under the
+          # Tier-1 posture a follower evaluates it under. Nix's complaint is left in $work/err.
+          evaluate() {
+            local conf
+            conf=$(posture_config tier1 "$1" 2>"$work/err") || return 1
+            NIX_CONFIG="$conf" nix ${nixArgs} eval --json "path:$1#$2" \
+              ''${3:+--apply "$3"} 2>"$work/err" | jq -S .
+          }
+          # The derivation of every home `user` publishes in `tree`: forcing it forces the whole
+          # home, so an IFD anywhere in it fails here, as in `contract-sign`.
+          homes() { # <tree> <user>
+            evaluate "$1" contractUsers "systems: builtins.mapAttrs (_: users:
+              if users ? \"$2\" then builtins.mapAttrs (_: home: home.drvPath) users.\"$2\".contractPackages
+              else null) systems"
+          }
+          complain() { sed 's/^/    /' "$work/err" | tail -n 15 >&2; }
+
+          head=$(tree_of "$base")
+          members=$(evaluate "$head" published builtins.attrNames | jq -r '.[]') || {
+            say "main ($base) renders no published indexes:"
+            complain
+            exit 1
+          }
+          declare -A status
+          changed=()
+          for u in $members; do
+            case "$u" in "" | *[!a-z0-9_-]*) say "'$u' is not a user name"; status[$u]=failed; continue ;; esac
+            if ! evaluate "$head" "published.$u" > "$work/index-$u"; then
+              say "$u FAILED: their index does not render, so they stay on their published revision:"
+              complain; status[$u]=failed; continue
+            fi
+            if ! homes "$head" "$u" > "$work/homes-$u"; then
+              say "$u FAILED: a home does not evaluate with import-from-derivation off — a follower could not build it — so they stay on their published revision:"
+              complain; status[$u]=failed; continue
+            fi
+            why=
+            if ! pointer=$(git show "$base:${revisionOf "$u"}" 2>/dev/null); then
+              why="they have never published"
+            else
+              read -r old _ <<<"$pointer"
+              if ! git cat-file -e "$old^{commit}" 2>/dev/null; then
+                why="their published revision $old is not in main's history"
+              elif ! git show "$old:${publishedIndexOf "$u"}" 2>/dev/null | jq -S . | cmp -s - "$work/index-$u"; then
+                why="their index changed"
+              elif ! homes "$(tree_of "$old")" "$u" | cmp -s - "$work/homes-$u"; then
+                why="their homes changed"
+              fi
+            fi
+            if [ -n "$why" ]; then
+              say "$u changed since their published revision: $why"
+              changed+=("$u")
+            else
+              status[$u]=unchanged
+            fi
+          done
+
+          cd "$work/tree"
+          commit() {
+            git -c user.name="$(git config user.name || echo contract-publish)" \
+              -c user.email="$(git config user.email || echo contract-publish@localhost)" \
+              commit -q -m "$1"
+          }
+          if [ "''${#changed[@]}" -gt 0 ]; then
+            for u in "''${changed[@]}"; do cp "$work/index-$u" "${publishedIndexOf "$u"}"; done
+            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            git diff --cached --quiet || commit "publish: render the index of ''${changed[*]}"
+            rev=$(git rev-parse HEAD)
+            for u in "''${changed[@]}"; do
+              if contract-sign "$u" "$key" "$rev" 2>"$work/err"; then
+                status[$u]=published
+              else
+                say "$u FAILED: signing $rev failed, so they stay on their published revision:"
+                complain; status[$u]=failed
+                # Their index goes back to what it was, so main does not describe a home they
+                # never published.
+                if git cat-file -e "$base:${publishedIndexOf "$u"}" 2>/dev/null; then
+                  git checkout -q "$base" -- "${publishedIndexOf "$u"}"
+                else
+                  git rm -q -- "${publishedIndexOf "$u"}"
+                fi
+              fi
+            done
+          fi
+          published=()
+          for u in $members; do [ "''${status[$u]}" != published ] || published+=("$u"); done
+          if [ "''${#published[@]}" -gt 0 ]; then
+            git add -- "''${changed[@]/#/${memberDirOf ""}}"
+            commit "publish: ''${published[*]}"
+            git push -q origin HEAD:refs/heads/main || {
+              git fetch -q origin main || {
+                say "cannot reach origin to push: nothing published; run again when it can be reached"
+                exit 3
+              }
+              now=$(git rev-parse FETCH_HEAD)
+              if [ "$now" != "$base" ]; then
+                say "main moved to $now while publishing: nothing published; run again from the new head"
+                exit 4
+              fi
+              say "origin refused the push to main: nothing published"
+              exit 2
+            }
+            say "published ''${published[*]} at $rev"
+          fi
+          failed=()
+          for u in $members; do
+            echo "$u ''${status[$u]}"
+            [ "''${status[$u]}" != failed ] || failed+=("$u")
+          done
+          if [ "''${#failed[@]}" -gt 0 ]; then
+            say "failed: ''${failed[*]} — each stays on their last published revision"
+            exit 1
+          fi
+          [ "''${#published[@]}" -gt 0 ] || say "nothing to publish: every user is up to date with main ($base)"
         '';
       };
     };

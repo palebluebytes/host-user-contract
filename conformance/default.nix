@@ -291,6 +291,10 @@ let
     (import ./published-revision.nix {
       inherit pkgs mkSourceTools published;
     })
+    # A publisher publishes exactly the changed users, and catches up after any gap.
+    (import ./contract-publish.nix {
+      inherit pkgs mkSourceTools published;
+    })
     # A follow's decision, as the pure plan its script carries out.
     (import ./follow-plan.nix {
       inherit pkgs;

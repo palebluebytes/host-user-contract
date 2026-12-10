@@ -172,6 +172,8 @@
       # ONCE, so the published names, the binding artifacts and the checks share one evaluation of
       # each home.
       inherit (fleet) systems homes;
+      # `contract-publish`, from the contract this repo locks, over a system's nixpkgs.
+      publisher = sys: (contract.lib.mkSourceTools fleet.pkgsBySystem.${sys}).publish;
 
     in
     {
@@ -214,6 +216,21 @@
       # committed file is still what the fleet renders.
       inherit (fleet) published;
 
+      # `nix run .#publish -- <key>` — the PUBLISHER (ADR-0011): `contract-publish`, run from CI or
+      # a service in a clone of this repo, publishes every changed user on main — renders their
+      # index from `published` above, checks their homes in `contractUsers` evaluate with IFD off,
+      # and signs main's head for them — and leaves everyone else where they were. It reads the
+      # repo through exactly those two outputs, so the index it commits is the one the stale-index
+      # check below compares against. The reference fleet is never published (nothing follows it);
+      # the app is here because a real users repo copies this file.
+      apps = lib.genAttrs systems (sys: {
+        publish = {
+          type = "app";
+          program = lib.getExe (publisher sys);
+          meta.description = "Publish every user whose homes or index changed on main";
+        };
+      });
+
       # ── Checks ──────────────────────────────────────────────────────────────────────────────
       # `checks = fleet.packages`, plus everything ./checks.nix claims about this fleet — the
       # contract's consumer check kit folded over the derived members, and the teaching extras a
@@ -226,6 +243,10 @@
       checks = lib.genAttrs systems (
         sys:
         fleet.packages.${sys}
+        // {
+          # The publisher the `publish` app runs, built against this fleet's own nixpkgs.
+          contract-publish = publisher sys;
+        }
         // lib.optionalAttrs (sys == system) (
           # A committed index the fleet no longer renders would bind accounts from stale data.
           lib.mapAttrs' (
@@ -236,7 +257,7 @@
                   "touch $out"
                 else
                   ''
-                    echo "users/${u}/published.json is stale; regenerate it from \`nix eval --json .#published.${u}\`" >&2
+                    echo "users/${u}/published.json is stale; regenerate it from \`nix eval --json .#published.${u}\` (a real users repo's \`nix run .#publish\` commits it when it publishes ${u})" >&2
                     exit 1
                   ''
               )
