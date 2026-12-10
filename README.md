@@ -76,8 +76,8 @@ yours. Your `users` pin moves only when an account changes; a home changes when 
 
 The `contract` input pins `main`, which is the recommended pin: your `flake.lock` already holds the exact
 revision, so updates happen when you run `nix flake update` and never behind your back. Tagged
-releases exist alongside it, each carrying a generated `CHANGELOG.md` (written at the repo root by
-release-please when the first release cuts).
+releases exist alongside it, each carrying a generated `CHANGELOG.md` at the repo root. Releases are
+cut by the release job on the forge runner (#139), and until then by hand.
 
 **Compatibility is by major version.** An index your users repo published keeps binding on a host
 that has moved on — until a major release, which is refused by name. Pre-1.0 the minor plays the
@@ -378,7 +378,13 @@ nix flake check examples/users # the reference users repo
 nix flake check examples/fleet # the reference host repo
 ```
 
+CI walks the same three targets on the GitHub mirror (`palebluebytes/host-user-contract`), as a
+read-only check of what the forge pushed; its results live there until a forge runner exists.
+
 ## Design
 
 Every decision, with its rationale and what was rejected, is in [`docs/adr/`](docs/adr/).
 [`CONTEXT.md`](CONTEXT.md) is the glossary — the index of *language*, not decisions.
+Issues live on the forge, [`inkpotmonkey/host-user-contract`](https://forge.palebluebytes.space/inkpotmonkey/host-user-contract/issues),
+the source of truth for code and issues; GitHub is its push mirror, so a `#NNN` in an ADR or commit
+names a forge issue.
