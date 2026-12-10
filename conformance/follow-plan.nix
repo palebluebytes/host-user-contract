@@ -33,7 +33,7 @@ let
   fresh = {
     user = "testuser";
     mode = "cli";
-    signed = "d1";
+    content = "d1";
     serial = 20;
     # This host's terms, as SETTINGS: its builder, the programs its program-scope policy allows,
     # and the posture of the tier — never the store paths of the tools that carry them out.
@@ -68,8 +68,8 @@ let
   again = ran: changes: ran // { recorded = after ran; } // changes;
   # The same follow again, under this host's terms changed as `changes` says.
   againUnder = changes: again fresh { terms = fresh.terms // changes; };
-  # The key a follow that has never run records for `signed`, under the bound mode and these terms.
-  keyOf = signed: (decide (fresh // { inherit signed; })).key;
+  # The key a follow that has never run records for `content`, under the bound mode and these terms.
+  keyOf = content: (decide (fresh // { inherit content; })).key;
 
   # The half of a host's terms the route fixes when it is BUILT from a host's config: its builder
   # and its program-scope policy. `bump` is the same host on another nixpkgs — every tool the route
@@ -132,7 +132,7 @@ let
         got=$(${planner} decide < ${
           json "older.json" (
             again fresh {
-              signed = "d0";
+              content = "d0";
               serial = 15;
             }
           )
@@ -174,7 +174,7 @@ in
       ok =
         decide (
           again fresh {
-            signed = "d0";
+            content = "d0";
             serial = 15;
           }
         ) == {
@@ -266,7 +266,7 @@ in
       ok =
         decide (
           again fresh {
-            signed = "d2";
+            content = "d2";
             serial = 30;
             noHome = published.whyNoHome noCliHome "x86_64-linux" "cli";
           }
@@ -331,7 +331,7 @@ in
           }
           // {
             recorded = (after fresh) // {
-              staged = (decide (fresh // { signed = "d0"; })).key;
+              staged = (decide (fresh // { content = "d0"; })).key;
             };
           }
         )).action == "following";
@@ -342,7 +342,7 @@ in
         (decide (
           again fresh {
             stage = true;
-            signed = "d0";
+            content = "d0";
             serial = 15;
           }
         )).action == "keep";
@@ -368,7 +368,7 @@ in
       ok =
         decide (
           again walkUp {
-            signed = "d2";
+            content = "d2";
             serial = 30;
           }
         ) == {
@@ -386,14 +386,14 @@ in
         map (changes: decide (again walkUp ({ signer = "SHA256:b"; } // changes))) [
           { }
           {
-            signed = "d2";
+            content = "d2";
             serial = 30;
           }
         ] == map
-          (signed: {
+          (content: {
             action = "keep";
             reason = "is signed by a different key than dana was first published with here — ask this machine's operator";
-            key = keyOf signed;
+            key = keyOf content;
             pin = "SHA256:a";
           })
           [
@@ -408,7 +408,7 @@ in
         (decide (
           again walkUp {
             signer = "SHA256:b";
-            signed = "d0";
+            content = "d0";
             serial = 15;
           }
         )).reason == "is publish 15, older than publish 20 that dana runs";
@@ -421,7 +421,7 @@ in
           again walkUp {
             governed = "principal";
             signer = "SHA256:b";
-            signed = "d2";
+            content = "d2";
             serial = 30;
           }
         ) == {

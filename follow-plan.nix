@@ -20,7 +20,7 @@ let
   # upgrade — and activated only if what is built is not already the account's active home.
   keyOf =
     facts:
-    "${facts.signed} ${facts.mode} ${builtins.hashString "sha256" (builtins.toJSON facts.terms)}";
+    "${facts.content} ${facts.mode} ${builtins.hashString "sha256" (builtins.toJSON facts.terms)}";
 
   # decide facts → { action; reason; key; pin; }
   #

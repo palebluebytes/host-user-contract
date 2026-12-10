@@ -177,6 +177,14 @@ in
     done
   '';
 
+  # A REVISION, as the shell function body `is_revision <rev>`: a full git commit id — 40 hex digits
+  # (SHA-1) or 64 (SHA-256) — and nothing else. The one test of what may name a published revision,
+  # for the verifier reading `contract.revision` and the fetcher handed one alike.
+  isRevisionScript = ''
+    case "$1" in "" | *[!0-9a-f]*) return 1 ;; esac
+    [ "''${#1}" -eq 40 ] || [ "''${#1}" -eq 64 ]
+  '';
+
   # THE SIGNED PAYLOAD, as the shell function body `payload <user> <serial> <rev> <content>`: what
   # a signature covers. The user, so a signature copied into another member's directory signs
   # nothing there; the serial, so an older publish is told apart; the published revision and the

@@ -42,10 +42,21 @@ let
     revisionOf
     contentHashScript
     materializeScript
+    isRevisionScript
     payloadScript
     ;
 
   inherit (posture) nixArgs;
+
+  # The follow's units, one per moment it is asked at (`followConfig`): `<prefix>-<user>`. One
+  # spelling, for the units themselves, the login hook that starts them and the user's
+  # `contract-follow`.
+  unitPrefix = {
+    stage = "contract-follow";
+    now = "contract-follow-now";
+    logout = "contract-follow-logout";
+  };
+  unitOf = moment: user: "${unitPrefix.${moment}}-${user}";
 
   # Where an activated home links the package it runs, relative to the home (`contract-activate-home`).
   activeMark = ".local/state/contract/home";
@@ -214,6 +225,7 @@ let
           tree=''${4:+$(readlink -f "$4")}
           content_hash() { ${contentHashScript} }
           payload() { ${payloadScript} }
+          is_revision() { ${isRevisionScript} }
           unsigned() { echo "contract-verify: $*" >&2; exit 1; }
           signers=$(mktemp)
           trap 'rm -f "$signers"' EXIT
@@ -231,8 +243,7 @@ let
           serial=$(cat "${serialOf "$user"}")
           read -r rev content _ < "${revisionOf "$user"}" || true
           case "$serial" in "" | *[!0-9]*) unsigned "${serialOf "$user"} is not a serial" ;; esac
-          case "$rev" in *[!0-9a-f]* | "") unsigned "${revisionOf "$user"} names no revision" ;; esac
-          [ "''${#rev}" -eq 40 ] || [ "''${#rev}" -eq 64 ] || unsigned "${revisionOf "$user"} names no revision"
+          is_revision "$rev" || unsigned "${revisionOf "$user"} names no revision"
           case "$content" in *[!0-9a-f]* | "") unsigned "${revisionOf "$user"} carries no content hash" ;; esac
           # ssh-keygen says which key it accepted: `Good "contract" signature for <user> with <type>
           # key <fingerprint>`.
@@ -513,6 +524,7 @@ let
           url=$1
           attempts=$2
           rev=''${3:-}
+          is_revision() { ${isRevisionScript} }
           # An INDIRECT reference is a registry name, and a source is never one. Refused here as well
           # as by `use-registries = false`, because `nix flake prefetch` does not honour that setting
           # (Nix 2.34) and would resolve the name through the system registry.
@@ -527,7 +539,7 @@ let
             exit 1
           fi
           if [ -n "$rev" ]; then
-            case "$rev" in *[!0-9a-f]* | "") echo "'$rev' is not a revision" >&2; exit 1 ;; esac
+            is_revision "$rev" || { echo "'$rev' is not a revision" >&2; exit 1; }
             # The same source, at the commit: Nix's own reading of the URL, so a query it carries
             # (`dir=`, say) survives, and a branch it names gives way to the commit.
             url=$(CONTRACT_URL=$url CONTRACT_REV=$rev nix ${nixArgs} eval --impure --raw --expr '
@@ -791,6 +803,9 @@ let
         name = "contract-resolve-published";
         runtimeInputs = [
           pkgs.jq
+          pkgs.coreutils
+          pkgs.findutils
+          pkgs.gnused
           tools.verify
           home.fetch
         ];
@@ -812,13 +827,13 @@ let
             exit 1
           }
           path=$(jq -r .path <<<"$tree")
-          status=0
-          contract-verify "$headPath" "$user" "$signers" "$path" >/dev/null || status=$?
-          case "$status" in
-            0) ;;
-            3) echo "$user's published revision $rev is not the tree $user signed"; exit 1 ;;
-            *) echo "$headRev carries no signature by a key trusted for $user"; exit 1 ;;
-          esac
+          # The signature was verified above, over this content hash; the tree fetched at the
+          # revision is checked against it by the hash's one owner, rather than by verifying again.
+          content_hash() { ${contentHashScript} }
+          [ "$(cd "$path" && content_hash)" = "$content" ] || {
+            echo "$user's published revision $rev is not the tree $user signed"
+            exit 1
+          }
           jq -nc --arg path "$path" --arg rev "$rev" --argjson serial "$serial" --arg content "$content" \
             --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
         '';
@@ -876,6 +891,22 @@ let
           esac
           state=${lib.escapeShellArg stateDir}/$user
         }
+        # PROVENANCE: what a home is, one record per home — the active home's at `$state/provenance`,
+        # a staged home's at `$state/staged/provenance` — as `rev=`, `mode=` and `package=` lines.
+        # One writer and one reader, so the two cannot disagree on the format.
+        write_provenance() { # <file> <rev> <mode> <package>
+          printf 'rev=%s\nmode=%s\npackage=%s\n' "$2" "$3" "$4" > "$1"
+        }
+        read_provenance() { # <file>: sets rev, mode and pkg
+          local field value
+          while IFS='=' read -r field value; do
+            case "$field" in
+              rev) rev=$value ;;
+              mode) mode=$value ;;
+              package) pkg=$value ;;
+            esac
+          done < "$1"
+        }
         # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
         # was checked, provisioned or built.
         admitted=
@@ -931,7 +962,7 @@ let
 
           # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
           printf '%s' "$key" > "$state/activated"
-          printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
+          write_provenance "$state/provenance" "$rev" "$mode" "$pkg"
           rm -rf "$state/staged"
           if [ -n "$already" ]; then
             say "already following $rev ($mode): $pkg is the active home"
@@ -951,9 +982,7 @@ let
             say "nothing staged"
             exit 0
           fi
-          pkg=$(sed -n 's/^package=//p' "$state/staged/provenance")
-          rev=$(sed -n 's/^rev=//p' "$state/staged/provenance")
-          mode=$(sed -n 's/^mode=//p' "$state/staged/provenance")
+          read_provenance "$state/staged/provenance"
           activate "$pkg" "$(cat "$state/staged/key")" "$rev" "$mode"
           exit 0
         fi
@@ -1028,7 +1057,7 @@ let
         src=$(jq -r .path <<<"$resolved")
         rev=$(jq -r .rev <<<"$resolved")
         serial=$(jq -r .serial <<<"$resolved")
-        signed=$(jq -r .content <<<"$resolved")
+        content=$(jq -r .content <<<"$resolved")
         signer=$(jq -r .signer <<<"$resolved")
         governed=$(jq -r .governed <<<"$resolved")
 
@@ -1046,7 +1075,7 @@ let
         active || activated=
         noHome=$(contract-index-publishes "$src/${publishedIndexOf "$user"}" "$system" "$mode" 2>&1) && noHome=
         plan=$(jq -n \
-          --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
+          --arg user "$user" --arg mode "$mode" --arg content "$content" --argjson serial "$serial" \
           --arg signer "$signer" --arg governed "$governed" \
           --argjson terms "$terms" \
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
@@ -1055,7 +1084,7 @@ let
           --arg staged "$(cat "$state/staged/key" 2>/dev/null || true)" \
           --argjson stage "$stage" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $signed, $serial, $signer, $governed, $terms, $stage,
+          '{ $user, $mode, $content, $serial, $signer, $governed, $terms, $stage,
              recorded: {
                serial: $recordedSerial,
                activated: (if $activated == "" then null else $activated end),
@@ -1114,7 +1143,7 @@ let
           mkdir -p "$state/staged"
           nix-store --realise "$pkg" --add-root "$state/staged/home" >/dev/null
           # The staged home's own provenance, where the active home's is not: staged is not active.
-          printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/staged/provenance"
+          write_provenance "$state/staged/provenance" "$rev" "$mode" "$pkg"
           # Last, so a staged home is never half-recorded: this is what says one is staged.
           printf '%s' "$key" > "$state/staged/key"
           record
@@ -1149,10 +1178,10 @@ let
       allowedPrograms,
     }:
     let
-      unit = "contract-follow-${username}";
+      unit = unitOf "stage" username;
       # The other two moments' units: the user's own `contract-follow`, and the last logout.
-      nowUnit = "contract-follow-now-${username}";
-      logoutUnit = "contract-follow-logout-${username}";
+      nowUnit = unitOf "now" username;
+      logoutUnit = unitOf "logout" username;
       # How many times a follow tries an unreachable source: long enough to outlast a boot whose
       # network is "online" before its names resolve, short enough that an offline machine says so.
       fetchAttempts = 6;
@@ -1262,7 +1291,7 @@ let
           pkgs.coreutils
         ];
         text = ''
-          exec systemctl start "contract-follow-now-''${1:-$(id -un)}.service"
+          exec systemctl start "${unitPrefix.now}-''${1:-$(id -un)}.service"
         '';
       };
     in
@@ -1322,28 +1351,30 @@ let
       (
         { config, pkgs, ... }:
         let
-          unitOf = user: "contract-follow-${user}";
           # The followed accounts: the bound ones `followConfig` gave a follow unit.
-          followed = lib.filter (u: config.systemd.services ? ${unitOf u}) (
+          followed = lib.filter (u: config.systemd.services ? ${unitOf "stage" u}) (
             lib.attrNames config.contract.users
           );
           pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
           # ask <unit prefix>: enqueue `<prefix>-$PAM_USER` for a followed account.
-          ask = pkgs.writeShellScript "contract-follow-session" ''
-            case "''${PAM_USER:-}" in
-              ${lib.concatMapStringsSep "|" lib.escapeShellArg followed}) ;;
-              *) exit 0 ;;
-            esac
-            exec ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block \
-              "$1-$PAM_USER.service"
-          '';
+          ask = pkgs.writeShellApplication {
+            name = "contract-follow-session";
+            runtimeInputs = [ pkgs.systemd ];
+            text = ''
+              case "''${PAM_USER:-}" in
+                ${lib.concatMapStringsSep " | " lib.escapeShellArg followed}) ;;
+                *) exit 0 ;;
+              esac
+              exec systemctl --no-ask-password start --no-block "$1-$PAM_USER.service"
+            '';
+          };
           rule = config: type: prefix: offset: {
             control = "optional";
             modulePath = pamExec;
             args = [
               "quiet"
               "type=${type}"
-              "${ask}"
+              (lib.getExe ask)
               prefix
             ];
             # Once the session is registered with logind, and once it is released.
@@ -1357,8 +1388,8 @@ let
                 { config, ... }:
                 {
                   config.rules.session = lib.mkIf (config.startSession && followed != [ ]) {
-                    contract-follow = rule config "open_session" "contract-follow" 10;
-                    contract-follow-logout = rule config "close_session" "contract-follow-logout" 11;
+                    contract-follow = rule config "open_session" unitPrefix.stage 10;
+                    contract-follow-logout = rule config "close_session" unitPrefix.logout 11;
                   };
                 }
               )
