@@ -12,13 +12,16 @@
 #   - a change pushed without signing is never built — outside the member's directory as well as
 #     inside it, since the whole tree is signed: the follow FAILS, and the last home stands;
 #   - signing that change publishes it, and the user may follow on demand, unprivileged;
-#   - the user's own manager asks for a follow at login;
+#   - a real login (SSH) asks for a follow, though the lingering account's manager is up from boot
+#     and the login never touches it;
 #   - a rolled-back remote serving an older signed tree is a failed follow: the serial a follow
 #     records reaches the plan;
 #   - a signed tree that stops publishing the bound mode is a failed follow, and the home stands —
 #     the plan's "keep", carried out;
 #   - a source that has vanished since is a failed follow, never "already following" off the cached
-#     clone Nix keeps of a git remote — and the home stands.
+#     clone Nix keeps of a git remote — and the home stands;
+#   - a follow that hangs is killed at its start timeout and is a failed follow, and a login meanwhile
+#     is not held by it.
 #
 # What a follow DECIDES — edge-triggering, never going back, which reason keeps a home, program
 # scope — is the follow plan's, proven with no machine (./follow-plan.nix); an index on another
@@ -161,12 +164,21 @@ let
   fetch = "${(mkHomeTools pkgs { homeBuilder = null; }).fetch}/bin/contract-fetch-source";
   sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign";
   remote = "/srv/users.git";
+  # The key a real login over SSH presents.
+  loginKey = pkgs.runCommand "follow-vm-login-key" { nativeBuildInputs = [ pkgs.openssh ]; } ''
+    mkdir -p $out
+    ssh-keygen -q -t ed25519 -N "" -C follow-vm-login -f $out/key
+  '';
+  loginKeyPub = lib.removeSuffix "\n" (builtins.readFile "${loginKey}/key.pub");
 in
 mkSeatVM {
   name = "contract-follow";
   greeter = false;
   seat = {
     imports = [ followSeat.seat ];
+    # A real login path: SSH, with a key the test holds.
+    services.openssh.enable = true;
+    users.users.testuser.openssh.authorizedKeys.keys = [ loginKeyPub ];
     # A name the SYSTEM registry maps to the source. A follow consults no registry, this one
     # included, so fetching the name must fail while fetching the URL succeeds.
     nix.registry.followalias.to = {
@@ -178,6 +190,11 @@ mkSeatVM {
   testScript = ''
     activations = "wc -l < /home/testuser/.contract-activated"
     unit = "contract-follow-testuser.service"
+    # A real login as the user: SSH, which opens a PAM session like any login does.
+    login = (
+        "ssh -i /root/login-key -o BatchMode=yes -o StrictHostKeyChecking=no "
+        + "-o UserKnownHostsFile=/dev/null testuser@localhost"
+    )
 
     def follow_fails(why):
         machine.fail(f"systemctl start {unit}")
@@ -252,12 +269,20 @@ mkSeatVM {
     machine.succeed("runuser -u testuser -- contract-follow")
     assert machine.succeed(activations).strip() == "2"
 
-    # LOGIN: the user's own manager asks for a follow when it starts, and does not wait for it.
+    # LOGIN: a real login — over SSH, a session PAM opens — asks for a follow. The account lingers,
+    # so its manager has been up since boot and a login does not start it: the trigger is the
+    # session, not the manager, and the manager is left exactly as it was.
+    machine.succeed("loginctl show-user testuser -p Linger --value | grep -qx yes")
+    uid = machine.succeed("id -u testuser").strip()
+    manager = machine.succeed(f"systemctl show -p InvocationID --value user@{uid}.service").strip()
+    assert manager != "", "the lingering account's manager is not running"
     machine.succeed("echo again > ${served}/users/testuser/unsigned-change")
     ${followSeat.signServed}
-    uid = machine.succeed("id -u testuser").strip()
-    machine.succeed(f"systemctl restart user@{uid}.service")
+    machine.succeed("install -m600 ${loginKey}/key /root/login-key")
+    machine.wait_for_unit("sshd.service")
+    machine.succeed(f"{login} true")
     machine.wait_until_succeeds(activations + " | grep -qx 3")
+    assert machine.succeed(f"systemctl show -p InvocationID --value user@{uid}.service").strip() == manager
 
     # NEVER GOES BACK: the serial the follow recorded reaches the plan. The remote is rolled back to
     # an older SIGNED tree — it verifies, and what it signed differs from what the account runs, so
@@ -281,6 +306,27 @@ mkSeatVM {
     ${followSeat.vanish}
     follow_fails("cannot reach")
     machine.fail(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -q 'already following'")
+    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
+
+    # A FOLLOW CANNOT HANG. It runs under a start timeout generous enough for a first build…
+    assert machine.succeed(f"systemctl show -p TimeoutStartUSec --value {unit}").strip() == "2h"
+    # …which this test shortens, and a remote that never answers: its HEAD is a pipe nobody writes,
+    # so the fetch blocks on it forever.
+    machine.succeed(
+        f"mkdir -p /run/systemd/system/{unit}.d",
+        f"printf '[Service]\\nTimeoutStartSec=20s\\n' > /run/systemd/system/{unit}.d/timeout.conf",
+        "systemctl daemon-reload",
+        "mv ${remote}.gone ${remote} && rm ${remote}/HEAD && mkfifo ${remote}/HEAD",
+    )
+    machine.succeed(f"systemctl start --no-block {unit}")
+    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx activating")
+    # A login while the follow hangs is not held by it: the session opens and closes at once.
+    machine.succeed(f"timeout 15 {login} true")
+    machine.succeed(f"systemctl show -p ActiveState --value {unit} | grep -qx activating")
+    # The hung follow is killed at its timeout and is a FAILED follow; the home stands.
+    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed", timeout=60)
+    machine.succeed(f"systemctl show -p Result --value {unit} | grep -qx timeout")
     assert machine.succeed(activations).strip() == "3"
     assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
   '';

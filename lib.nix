@@ -1530,47 +1530,52 @@ let
           published = entry.homes;
         };
     in
-    assert diag.must {
-      ok = url != null;
-      who = "bindContractUser";
-      problem = "${showName username} is bound with no `url` to follow";
-      why = "Every bound home is a followed home; the pin decides the account and nothing else.";
-      fix = "Pass the source's flake URL — `url = \"git+ssh://…\";` — beside `source`.";
-    };
-    lib.mkMerge [
-      {
-        # Forcing the MODE first means any read of the account runs the bind's refusals: a bind
-        # that refuses cannot half-realize an account whose grant still reads fine.
-        contract.users.${username} = builtins.seq mode (
-          assert lib.assertMsg (signers != [ ]) (
-            "contract: bindContractUser: ${username}'s home is followed, but this host pins no "
-            + "signer for that principal. Set `contract.trustedSigners.${username} = [ \"ssh-ed25519 …\" ];` — "
-            + "a source cannot vouch for itself (ADR-0019)."
-          );
-          (mkUserAccount {
-            inherit identity mode;
-            grants = grantsOf affordedNames;
-          })
-          // {
-            # The selected mode's PARAMETERS, projected onto the registry's own parameter set so a
-            # parameter the index does not carry takes the registry's default (ADR-0030). Read
-            # through the index's owner, which the greeter's login reads them through too.
-            modeParams = published.modeParamsIn index system mode;
+    {
+      # LOGIN asks for a follow (ADR-0011): a PAM hook, which only a module can declare.
+      imports = [ (follow.loginTrigger username) ];
+      config =
+        assert diag.must {
+          ok = url != null;
+          who = "bindContractUser";
+          problem = "${showName username} is bound with no `url` to follow";
+          why = "Every bound home is a followed home; the pin decides the account and nothing else.";
+          fix = "Pass the source's flake URL — `url = \"git+ssh://…\";` — beside `source`.";
+        };
+        lib.mkMerge [
+          {
+            # Forcing the MODE first means any read of the account runs the bind's refusals: a bind
+            # that refuses cannot half-realize an account whose grant still reads fine.
+            contract.users.${username} = builtins.seq mode (
+              assert lib.assertMsg (signers != [ ]) (
+                "contract: bindContractUser: ${username}'s home is followed, but this host pins no "
+                + "signer for that principal. Set `contract.trustedSigners.${username} = [ \"ssh-ed25519 …\" ];` — "
+                + "a source cannot vouch for itself (ADR-0019)."
+              );
+              (mkUserAccount {
+                inherit identity mode;
+                grants = grantsOf affordedNames;
+              })
+              // {
+                # The selected mode's PARAMETERS, projected onto the registry's own parameter set so a
+                # parameter the index does not carry takes the registry's default (ADR-0030). Read
+                # through the index's owner, which the greeter's login reads them through too.
+                modeParams = published.modeParamsIn index system mode;
+              }
+            );
           }
-        );
-      }
-      (follow.followConfig {
-        inherit
-          pkgs
-          username
-          url
-          mode
-          signers
-          ;
-        homeBuilder = config.contract.homeBuilder;
-        inherit (config.contract.packagePolicy) allowedPrograms;
-      })
-    ];
+          (follow.followConfig {
+            inherit
+              pkgs
+              username
+              url
+              mode
+              signers
+              ;
+            homeBuilder = config.contract.homeBuilder;
+            inherit (config.contract.packagePolicy) allowedPrograms;
+          })
+        ];
+    };
 
   # THE BIND'S OWN REFUSALS, as data — what a bind (declarative, or the greeter's) checks BEFORE it
   # selects. SPLIT (see `diagnostics.nix`), and this is the split's sharpest case in the repo: the

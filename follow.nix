@@ -2,7 +2,7 @@
 # host's pin; the HOME is the source's newest signed tree, fetched, verified and built by the
 # host, then activated as the user. The pin never names a home.
 #
-# Four parts, one file, because they must agree byte for byte on what a signature covers and on
+# Five parts, one file, because they must agree byte for byte on what a signature covers and on
 # how a home is built:
 #
 #   mkSourceTools pkgs            the producer's `contract-sign` and the shared `contract-verify`.
@@ -12,6 +12,7 @@
 #                                 order, which a follow and a greeter login both call (ADR-0011).
 #   followConfig {…}              the NixOS config a bind splices in for one account — the route's
 #                                 first caller.
+#   loginTrigger username         the module a bind imports so that a login asks for a follow.
 #
 # THE ORDER IS THE ROUTE'S, and the greeter's (ADR-0018): fetch as data → verify against
 # host-pinned signers → build under the pinned posture → activate. The difference is only what is
@@ -596,6 +597,8 @@ let
       # How many times a follow tries an unreachable source: long enough to outlast a boot whose
       # network is "online" before its names resolve, short enough that an offline machine says so.
       fetchAttempts = 6;
+      # How long a follow may run before it is killed and failed (see TimeoutStartSec below).
+      followTimeout = "2h";
       signersFile = pkgs.writeText "contract-signers-${username}" (
         lib.concatStringsSep "\n" (signerLinesFor username signers) + "\n"
       );
@@ -652,19 +655,16 @@ let
         serviceConfig = {
           Type = "oneshot";
           ExecStart = lib.getExe follow;
+          # A follow CANNOT HANG: a start joins the one running, so a fetch that never answers or
+          # an evaluation that never ends would hold every later follow — at login, at boot, on
+          # `contract-follow` — behind it. Long enough for a first build of a whole home from
+          # source; past it the follow is killed and is a failed follow, like any other.
+          TimeoutStartSec = followTimeout;
         };
       };
-      # LOGIN is the second: the user's own manager asks for a follow and does not wait for it.
-      systemd.user.services."${unit}-login" = {
-        description = "Ask for a follow of ${username}'s home at login";
-        wantedBy = [ "default.target" ];
-        unitConfig.ConditionUser = username;
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block ${unit}.service";
-        };
-      };
-      # …and ON DEMAND is the third, which a user may do for themselves and nobody else. polkit is
+      # LOGIN is the second, and its trigger is `loginTrigger` below, a PAM session hook: the
+      # lingering manager is up from boot, so nothing about the user's own manager marks a login.
+      # ON DEMAND is the third, which a user may do for themselves and nobody else. polkit is
       # what lets an unprivileged user start one unit and no other (ADR-0011).
       security.polkit.enable = lib.mkDefault true;
       security.polkit.extraConfig = ''
@@ -682,6 +682,49 @@ let
       # opens with nobody logged in (ADR-0011).
       users.users.${username}.linger = true;
     };
+
+  # LOGIN, the follow's second moment (ADR-0011): a NixOS module that asks for `username`'s follow
+  # each time a session opens for them. A module rather than part of `followConfig` because it
+  # extends every PAM service's options — which only a module can declare — so that it reaches
+  # whatever opens a session: SSH, a console login, a display manager.
+  #
+  # The hook is a PAM session rule on every service that opens a systemd session (`startSession`),
+  # `optional` so it can never refuse a login, and it only ENQUEUES the follow (`--no-block`): a
+  # session never waits on a fetch or a build. Not the user's own manager: the account lingers
+  # (`followConfig`), so its manager is up from boot and a later login never starts it.
+  loginTrigger =
+    username:
+    { config, pkgs, ... }:
+    let
+      pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
+      ask = pkgs.writeShellScript "contract-follow-${username}-login" ''
+        [ "''${PAM_USER:-}" = ${lib.escapeShellArg username} ] || exit 0
+        exec ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block \
+          ${lib.escapeShellArg "contract-follow-${username}.service"}
+      '';
+    in
+    {
+      options.security.pam.services = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule (
+            { config, ... }:
+            {
+              config.rules.session."contract-follow-${username}" = lib.mkIf config.startSession {
+                control = "optional";
+                modulePath = pamExec;
+                args = [
+                  "quiet"
+                  "type=open_session"
+                  "${ask}"
+                ];
+                # Once the session is registered with logind.
+                order = config.rules.session.systemd.order + 10;
+              };
+            }
+          )
+        );
+      };
+    };
 in
 {
   inherit
@@ -689,6 +732,7 @@ in
     mkHomeTools
     mkHomeArrival
     followConfig
+    loginTrigger
     signerLinesFor
     ;
 }
