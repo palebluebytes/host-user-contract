@@ -78,6 +78,10 @@ let
       ];
     in
     rec {
+      # contract-activate-local <package>: a user's LOCAL ACTIVATION of a contractPackage they built,
+      # leaving the contract's mark so a follow of the same home does not activate it again — the
+      # home tools' own program (`mkHomeTools`), here because a users repo is where it is run from.
+      inherit (mkHomeTools pkgs { homeBuilder = null; }) activateLocal;
       # contract-sign [--unchecked] <user> <private-key> [<revision>]: PUBLISH `user`'s
       # `revision` — a commit of the git repository at $PWD, the head by default — writing beside
       # their index the published revision and the content hash of its tree, a new
@@ -598,10 +602,12 @@ let
         '';
       };
 
-      # contract-activate-home <user> <package>: activate a built home AS the user, in a login
-      # session (home-manager needs one). A file a settings app replaced is moved aside rather than
-      # failing the activation, and every later one with it. Once it is activated, the home is
-      # marked as running it (`contract-mark-home`).
+      # contract-activate-home [<user>] <package>: activate a built home and mark the home as
+      # running it (`contract-mark-home`) — as the CALLER, or, given a `user`, as that user in a
+      # login session (home-manager needs one), which only root can ask. A file a settings app
+      # replaced is moved aside rather than failing the activation, and every later one with it.
+      # One program for the route's activation and a user's own (`contract-activate-local`), so the
+      # two cannot differ in what they run or in the mark they leave.
       activate = pkgs.writeShellApplication {
         name = "contract-activate-home";
         runtimeInputs = [
@@ -609,30 +615,46 @@ let
           mark
         ];
         text = ''
-          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $(printf %q "$2/activate")"
-          contract-mark-home "$1" "$2"
+          case "$#" in
+            2) exec runuser -l "$1" -c "$(printf %q "$0") $(printf %q "$2")" ;;
+            1) ;;
+            *) echo "usage: contract-activate-home [<user>] <package>" >&2; exit 2 ;;
+          esac
+          HOME_MANAGER_BACKUP_EXT=contract-backup "$1/activate"
+          contract-mark-home "$1"
         '';
       };
 
-      # contract-mark-home <user> <package>: say, in the account's home, that it runs `package` —
-      # a link at `~/${activeMark}`, made as the user. The route leaves it whenever the account runs
-      # a home it built, activated now or already. A home without it has nothing activated in it —
-      # wiped, say, on a host whose /home is tmpfs — and a follow restores the last home it rooted.
+      # contract-mark-home [<user>] <package>: say, in the account's home, that it runs `package` —
+      # a link at `~/${activeMark}`, made as the caller or, given a `user`, as that user. It is the
+      # ACTIVE HOME's one signal, the contract's own: whoever activates a contractPackage through
+      # the contract leaves it — the route, activating a home or finding it active already, and a
+      # user's local activation (`contract-activate-local`). A home without it has nothing
+      # activated in it — wiped, say, on a host whose /home is tmpfs — and a follow restores the
+      # last home it rooted.
       mark = pkgs.writeShellApplication {
         name = "contract-mark-home";
-        runtimeInputs = [ pkgs.util-linux ];
+        runtimeInputs = [
+          pkgs.util-linux
+          pkgs.coreutils
+        ];
         text = ''
-          runuser -l "$1" -c "mkdir -p ~/${builtins.dirOf activeMark} && ln -sfn $(printf %q "$2") ~/${activeMark}"
+          case "$#" in
+            2) exec runuser -l "$1" -c "$(printf %q "$0") $(printf %q "$2")" ;;
+            1) ;;
+            *) echo "usage: contract-mark-home [<user>] <package>" >&2; exit 2 ;;
+          esac
+          mkdir -p "$HOME/${builtins.dirOf activeMark}"
+          ln -sfn "$1" "$HOME/${activeMark}"
         '';
       };
 
       # contract-is-active-home <user> <package>: is `package` the account's ACTIVE HOME — the home
-      # it runs now, whoever activated it: a follow, a greeter login, or the user themselves? The
-      # active home is the generation home-manager's activation marks current
-      # (`~/.local/state/home-manager/gcroots/current-home`), and a contractPackage carries its
-      # generation's `activate`, which names that generation — so the package is the active home
-      # when the two `activate`s are the same program. Exit 0 if so, 1 if not or if the account runs
-      # no home.
+      # it runs now, whoever activated it: a follow, a greeter login, or the user themselves through
+      # `contract-activate-local`? The active home is the package the contract's mark names
+      # (`~/${activeMark}`), and two builds of one home carry the same `activate`, which names its
+      # generation — so the package is the active home when the two `activate`s are the same
+      # program. Exit 0 if so, 1 if not, or if nothing activated through the contract runs there.
       isActive = pkgs.writeShellApplication {
         name = "contract-is-active-home";
         runtimeInputs = [
@@ -642,8 +664,39 @@ let
         ];
         text = ''
           home=$(getent passwd "$1" | cut -d: -f6) || exit 1
-          active=$(readlink -e "$home/.local/state/home-manager/gcroots/current-home") || exit 1
+          active=$(readlink -e "$home/${activeMark}") || exit 1
           cmp -s "$2/activate" "$active/activate"
+        '';
+      };
+
+      # contract-activate-local <package>: a LOCAL ACTIVATION — the calling user activates a
+      # contractPackage they built themselves (`nix build .#contractUsers.<system>.<user>
+      # .contractPackages.<mode>`, say, from a users repo's `just live`), before it is published.
+      # It runs the package's activation as them and leaves the contract's mark, so a follow that
+      # later builds the same home from their publish finds it active already and activates
+      # nothing over it. A package whose manifest names another user is refused.
+      activateLocal = pkgs.writeShellApplication {
+        name = "contract-activate-local";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.jq
+          readManifest
+          activate
+        ];
+        text = ''
+          [ "$#" -eq 1 ] || { echo "usage: contract-activate-local <package>" >&2; exit 2; }
+          pkg=$(readlink -f "$1")
+          me=$(id -un)
+          [ "$(id -u)" != 0 ] || { echo "contract-activate-local: run it as the user whose home it is, not root" >&2; exit 2; }
+          [ -x "$pkg/activate" ] || { echo "contract-activate-local: $1 is not a contractPackage: it has no activate" >&2; exit 1; }
+          manifest=$(contract-read-manifest "$pkg/${manifestFileName}") || {
+            echo "contract-activate-local: $1 carries no manifest this contract can read" >&2
+            exit 1
+          }
+          owner=$(jq -r .username <<<"$manifest")
+          [ "$owner" = "$me" ] || { echo "contract-activate-local: $1 is $owner's home, not $me's" >&2; exit 1; }
+          contract-activate-home "$pkg"
+          echo "contract-activate-local: $me runs $pkg — a follow of the same home will not activate it again" >&2
         '';
       };
     };
@@ -928,10 +981,11 @@ let
         homeDir=$(getent passwd "$user" | cut -d: -f6 || true)
         active() { [ -n "$homeDir" ] && [ -L "$homeDir/${activeMark}" ]; }
 
-        # 0. RESTORE, for a follow: an account whose home has nothing activated in it — a /home on
-        #    tmpfs, after a reboot — gets back the home the route last ROOTED for the name, before
-        #    and whatever the fetch below does, so an offline boot or an unreachable source still
-        #    leaves the user their last home. The follow then goes on as ever, and a newer published
+        # 0. RESTORE, for a follow: an account whose home has no active-home mark — nothing
+        #    activated in it: a /home on tmpfs, after a reboot — gets back the home the route last
+        #    ROOTED for the name, before and whatever the fetch below does, so an offline boot or an
+        #    unreachable source still leaves the user their last home. The follow then goes on as
+        #    ever, and a newer published
         #    revision replaces it. With no state for the name — the host did not persist the state
         #    directory — there is nothing to restore, and the home stays empty until a follow
         #    succeeds. A greeter's walk-up gets no restore: nobody is admitted until the fetched tree

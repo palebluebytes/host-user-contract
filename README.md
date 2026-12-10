@@ -189,9 +189,12 @@ The setup this implies:
 - **Protect main** so that only humans and the publisher may push to it.
 - **The publisher holds the publishing key**, and every host pins it in `contract.trustedSigners`
   for the users it publishes. Keep that host free of agents (ADR-0011).
-- **A local activation stands until the next publish.** A user who activates a home by hand on one
-  machine before pushing (`home-manager switch`) keeps it there until the publisher publishes them
-  and that machine follows.
+- **A local activation stands.** A user who builds their contractPackage and activates it on one
+  machine before pushing — `contract-activate-local <package>` (`mkSourceTools`; `nix run
+  .#activate-local` in examples/users, which a `just live` recipe calls) — keeps it there. The tool
+  leaves the contract's active-home mark, so when the publisher publishes that home, the machine's
+  follow finds it already active and activates nothing; a different publish replaces it. A home
+  activated with `home-manager switch` leaves no mark and is replaced at the next follow.
 
 Nothing else — in particular a user does **not** ask for features. The one refusal a user actually
 needs, *never give me a desktop*, is already here: don't enable the gui mode, and no host can select

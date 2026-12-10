@@ -95,12 +95,25 @@ The first two designs each got one of these wrong.
   bound mode, or the host's own terms — its builder, posture and program-scope policy — change. The
   terms are keyed as **settings**, never as the store paths of the tools that carry them out, so a
   host that only moves its nixpkgs re-activates no home; its new packages reach the account through
-  program scope. A home the user activated by hand stands until they publish again.
+  program scope. A home the user activated themselves stands until they publish again.
 - **Activates only when the home would change.** When the package a follow builds is already the
-  account's **active home** — the user activated the same content themselves before publishing
-  it — the follow records the publish and its provenance, says it is already following, and
-  activates nothing. The first follow after the upgrade from 0.2.0, whose key spelled the host's
-  terms as store paths, therefore builds each home once more and activates none it already runs.
+  account's **active home**, the follow records the publish and its provenance, says it is already
+  following, and activates nothing. The active home has ONE signal, and it is the contract's own:
+  the mark `~/.local/state/contract/home`, a link to the contractPackage the account runs, left by
+  whoever activated it through the contract — the route, and a user's **local activation** through
+  `contract-activate-local <package>` (from `mkSourceTools`; a users repo's `just live` runs it).
+  A package is the active home when its `activate` is the marked package's. Not home-manager's
+  `current-home` generation: the contract depends on no home-manager, so it reads none of its
+  state, and two signals could disagree. So a home the user activated themselves through the tool, then published,
+  stands — at the follow of that publish, and at the activation of a home a login staged before
+  they activated the same one. A home activated by other means (`home-manager switch`) leaves no
+  mark: the next publish's follow activates over it.
+  **The upgrade from 0.2.0 re-activates each followed home once.** 0.2.0 left no mark, and its edge
+  key spelled the host's terms as store paths, so the first follow after the upgrade finds nothing
+  activated, restores the last rooted home (below), and then builds the published home again,
+  activating it only if it is not that one. A home the user activated by hand on 0.2.0 is replaced
+  at that follow. Chosen over carrying the old spelling forward: it happens once, and the account
+  ends on its published home.
 - **Never goes back.** A published revision whose serial is older than the publish the account runs
   is refused: a source rolled back, a mirror that kept an old main, or an old publish replayed onto
   a new commit cannot return a home the user has since replaced.

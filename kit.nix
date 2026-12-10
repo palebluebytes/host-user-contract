@@ -307,10 +307,12 @@ in
     # signatures, and why they are one file).
     inherit (claimReport) mkClaimReport mkProofPrelude;
 
-    # mkSourceTools `pkgs` → `{ sign; verify; publish; }`: the producer's `contract-sign <user>
-    # <key> [<rev>]`, which signs a member's published revision; the publisher's `contract-publish
-    # <key>`, which publishes every changed user on main; and the `contract-verify` a follower runs.
-    # One file owns all three, so they cannot hash a tree differently (ADR-0011).
+    # mkSourceTools `pkgs` → `{ sign; verify; publish; activateLocal; }`: the producer's
+    # `contract-sign <user> <key> [<rev>]`, which signs a member's published revision; the
+    # publisher's `contract-publish <key>`, which publishes every changed user on main; the
+    # `contract-verify` a follower runs; and `contract-activate-local <package>`, a user's local
+    # activation, which a follow of the same home recognises. One file owns them all, so they cannot
+    # hash a tree, or mark a home, differently (ADR-0011).
     inherit (follow) mkSourceTools;
   };
 

@@ -9,8 +9,10 @@
 #   - a published revision is fetched, verified, built by the contract's DEFAULT builder under the
 #     pinned posture — a locked input readable only because the lock's scheme is allowed — and
 #     activated as the user with a backup extension, with provenance;
-#   - a publish of the home the user already runs, activated by themselves, is recorded and not
-#     activated again;
+#   - a LOCAL ACTIVATION — the user activating a home through `contract-activate-local`, which leaves
+#     the contract's mark — stands: a follow of a publish of that home records it and activates
+#     nothing, and so does the last logout's activation of a home staged before the user activated
+#     it themselves;
 #   - following again with nothing new published activates nothing (edge-triggered on what was
 #     signed);
 #   - a commit pushed to main without publishing — outside a member's directory or inside one —
@@ -77,17 +79,24 @@ let
     "otto"
   ];
 
-  # THE HOME of each user, as the source publishes it: a store path the source LOCKS as an input and
+  # THE HOMES of each user, as the source publishes them: store paths the source LOCKS as inputs and
   # publishes as its contractPackage, so the default builder's real `nix build` has nothing to
   # build — a nested test VM cannot run a fresh sandboxed build — yet evaluates the source's own
   # flake under the pinned posture to find it. Pre-seeded into the VM. Its activate records the
   # backup extension it was run with; its manifest, read through the contract's `readManifest`, is
   # this user's on this contract's line, frozen to the cli mode.
+  #
+  # One per GENERATION, each with an `activate` of its own: the account's active home is the package
+  # whose `activate` the contract's mark names, so a publish that should activate must publish a
+  # home the account does not run. The source publishes the generation its member's `generation`
+  # file names (the first, with none), so the test moves a home by editing that file.
+  generations = 9;
   homeOf =
-    username:
-    pkgs.runCommand "follow-vm-home-${username}" { } ''
+    username: generation:
+    pkgs.runCommand "follow-vm-home-${username}-${toString generation}" { } ''
       mkdir $out
-      cp ${./fixtures/follow-home/activate} $out/activate
+      { cat ${./fixtures/follow-home/activate}; echo "# generation ${toString generation}"; } > $out/activate
+      chmod +x $out/activate
       cp ${
         pkgs.writeText "contract-manifest.json" (
           builtins.toJSON {
@@ -99,8 +108,10 @@ let
         )
       } $out/contract-manifest.json
     '';
-  homes = lib.genAttrs members homeOf;
-  home = homes.testuser;
+  homes = lib.genAttrs members (u: lib.genAttrs (map toString (lib.range 1 generations)) (homeOf u));
+  # The home of testuser's `generation`.
+  homeAt = generation: homes.testuser.${toString generation};
+  home = homeAt 1;
 
   # A LOCKED INPUT the home's evaluation reads. Restricted evaluation refuses it unless the lock's
   # own scheme (`path:`) is in `allowed-uris`, which is what the follow derives from the lock — so a
@@ -135,14 +146,24 @@ let
           url = "path:${input}";
           flake = false;
         };
-        ${lib.concatMapStrings (u: ''
-          inputs.home-${u} = {
-            url = "path:${homes.${u}}";
-            flake = false;
-          };
-        '') members}
+        ${lib.concatStrings (
+          lib.concatLists (
+            lib.mapAttrsToList (
+              u: gs:
+              lib.mapAttrsToList (g: h: ''
+                inputs.home-${u}-${g} = {
+                  url = "path:${h}";
+                  flake = false;
+                };
+              '') gs
+            ) homes
+          )
+        )}
         outputs = inputs:
           let
+            generation = user:
+              let f = ./users + "/''${user}/generation"; in
+              if builtins.pathExists f then builtins.replaceStrings [ "\n" ] [ "" ] (builtins.readFile f) else "1";
             homeOf = system: user:
               assert builtins.readFile "''${inputs.dep}/marker" == "follow-vm locked input\n";
               ${
@@ -156,7 +177,7 @@ let
                       outputHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
                     })''
                 else
-                  ''"''${inputs."home-''${user}"}"''
+                  ''"''${inputs."home-''${user}-''${generation user}"}"''
               };
           in
           {
@@ -172,7 +193,10 @@ let
     '';
   inherit (pkgs) lib;
   lock = import ./path-lock.nix { inherit pkgs; } (
-    { dep = input; } // lib.mapAttrs' (u: lib.nameValuePair "home-${u}") homes
+    {
+      dep = input;
+    }
+    // lib.concatMapAttrs (u: gs: lib.mapAttrs' (g: lib.nameValuePair "home-${u}-${g}") gs) homes
   );
 
   followSeat = import ./follow-seat.nix {
@@ -187,12 +211,15 @@ let
     source = {
       flake = flakeWith { };
       inherit lock;
-      seed = [ input ] ++ lib.attrValues homes;
+      seed = [ input ] ++ lib.concatMap lib.attrValues (lib.attrValues homes);
     };
   };
   inherit (followSeat) served push git;
   fetch = "${(mkHomeTools pkgs { homeBuilder = null; }).fetch}/bin/contract-fetch-source";
   sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign";
+  activateLocal = "${(mkSourceTools pkgs).activateLocal}/bin/contract-activate-local";
+  # Where the contract marks the home an account runs (CONTEXT.md, active home).
+  activeMark = ".local/state/contract/home";
   remote = "/srv/users.git";
   # The key a real login over SSH presents.
   loginKey = pkgs.runCommand "follow-vm-login-key" { nativeBuildInputs = [ pkgs.openssh ]; } ''
@@ -323,6 +350,7 @@ mkSeatVM {
 
     # testuser PUBLISHES, alone: the USER follows on demand, unprivileged, and the new revision
     # activates…
+    machine.succeed("echo 2 > ${served}/users/testuser/generation")
     ${followSeat.signServed}
     # Kept, to replay once a newer publish has been followed.
     older = machine.succeed("${git} rev-parse HEAD").strip()
@@ -339,7 +367,10 @@ mkSeatVM {
     uid = machine.succeed("id -u testuser").strip()
     manager = machine.succeed(f"systemctl show -p InvocationID --value user@{uid}.service").strip()
     assert manager != "", "the lingering account's manager is not running"
-    machine.succeed("echo again > ${served}/users/testuser/unsigned-change")
+    machine.succeed(
+        "echo again > ${served}/users/testuser/unsigned-change",
+        "echo 3 > ${served}/users/testuser/generation",
+    )
     ${followSeat.signServed}
     machine.succeed("install -m600 ${loginKey}/key /root/login-key")
     machine.wait_for_unit("sshd.service")
@@ -347,24 +378,66 @@ mkSeatVM {
     machine.wait_until_succeeds(activations + " | grep -qx 3")
     assert machine.succeed(f"systemctl show -p InvocationID --value user@{uid}.service").strip() == manager
 
-    # The user ACTIVATED the home THEMSELVES — the active home home-manager marks names a
-    # generation whose activate is the package's — and then publishes that content. The follow
-    # builds the package it already runs: it records the publish and its provenance, says it is
-    # already following, and activates nothing.
-    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
-    package = machine.succeed("sed -n 's/^package=//p' /var/lib/contract-follow/testuser/provenance").strip()
-    machine.succeed(
-        "runuser -u testuser -- sh -c '"
-        + "mkdir -p /home/testuser/generation /home/testuser/.local/state/home-manager/gcroots"
-        + f" && cp {package}/activate /home/testuser/generation/activate"
-        + " && ln -sfn /home/testuser/generation /home/testuser/.local/state/home-manager/gcroots/current-home'"
-    )
-    machine.succeed("echo local > ${served}/users/testuser/unsigned-change")
-    ${followSeat.signServed}
+    homes_at = ${builtins.toJSON (lib.mapAttrs (_: h: "${h}") homes.testuser)}
+    staged = "/var/lib/contract-follow/testuser/staged/provenance"
+    active = "/var/lib/contract-follow/testuser/provenance"
+
+    def published_now():
+        return machine.succeed("cut -d' ' -f1 ${served}/users/testuser/contract.revision").strip()
+
+    def hold_session():
+        # A session that stays open until the test ends it: a login running a command that waits.
+        machine.succeed(f"{login} 'exec sleep 600' </dev/null >/dev/null 2>&1 &")
+        machine.wait_until_succeeds("pgrep -u testuser -x sleep")
+
+    def end_session():
+        machine.succeed("pkill -u testuser -x sleep")
+
+    def follow_done():
+        machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
+
+    def publish_generation(g, why):
+        machine.succeed(
+            f"echo {g} > ${served}/users/testuser/generation",
+            f"echo {why} > ${served}/users/testuser/unsigned-change",
+        )
+        ${followSeat.signServed}
+
+    def activate_locally(g):
+        machine.succeed(f"runuser -l testuser -c '${activateLocal} {homes_at[str(g)]}'")
+
+    # A LOCAL ACTIVATION: the user activates a home they built themselves through the contract's
+    # own tool, which leaves the contract's mark — then publishes that home. The follow builds the
+    # package the account already runs: it records the publish and its provenance, says it is
+    # already following, and activates nothing over the user's own activation.
+    follow_done()
+    activate_locally(4)
+    assert machine.succeed(activations).strip() == "4"
+    machine.succeed("runuser -u testuser -- readlink /home/testuser/${activeMark} | grep -qx ${homeAt 4}")
+    publish_generation(4, "local")
     already_following(unit)
-    assert machine.succeed(activations).strip() == "3"
-    local_rev = machine.succeed("cut -d' ' -f1 ${served}/users/testuser/contract.revision").strip()
-    machine.succeed(f"grep -qx 'rev={local_rev}' /var/lib/contract-follow/testuser/provenance")
+    assert machine.succeed(activations).strip() == "4"
+    machine.succeed(f"grep -qx 'rev={published_now()}' {active}")
+
+    # STAGE, THEN ACTIVATE, THE SAME PACKAGE: a login stages a publish, the user activates that very
+    # home themselves while the session is open, and the last logout's activation finds it already
+    # the active home — it records it, and activates nothing.
+    publish_generation(5, "staged-local")
+    rev = published_now()
+    hold_session()
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
+    follow_done()
+    assert machine.succeed(activations).strip() == "4"
+    activate_locally(5)
+    assert machine.succeed(activations).strip() == "5"
+    end_session()
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {active}")
+    machine.succeed(f"test ! -e {staged}")
+    machine.wait_until_succeeds(
+        "journalctl -u contract-follow-logout-testuser -b --no-pager"
+        + f" | grep -qF 'already following {rev} (cli)'"
+    )
+    assert machine.succeed(activations).strip() == "5"
 
     # NEVER GOES BACK: the serial the follow recorded reaches the plan. The remote is rolled back to
     # an older publish — it verifies, and what it signed differs from what the account runs, so
@@ -374,7 +447,7 @@ mkSeatVM {
     machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
     machine.succeed(f"${git} push -q -f origin {older}:main")
     follow_fails("older than publish")
-    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(activations).strip() == "5"
     machine.succeed("${git} push -q -f origin HEAD:main")
 
     # A published revision whose content hash is not the tree at it — signed by the user's own key,
@@ -389,14 +462,14 @@ mkSeatVM {
         + " && ${push}"
     )
     follow_fails("is not the tree testuser signed")
-    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(activations).strip() == "5"
 
     # A published revision that no longer publishes the bound mode here: a failed follow, the home
     # stands.
     machine.succeed("cp ${noHomeHere} ${served}/users/testuser/published.json")
     ${followSeat.signServed}
     follow_fails("publishes no cli home")
-    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(activations).strip() == "5"
     provenance = machine.succeed("cat /var/lib/contract-follow/testuser/provenance")
 
     # The remote VANISHES, as a forge that cannot be reached. Nix holds a cached clone of it and
@@ -404,7 +477,7 @@ mkSeatVM {
     ${followSeat.vanish}
     follow_fails("cannot reach")
     machine.fail(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -q 'already following'")
-    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(activations).strip() == "5"
     assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
 
     # A FOLLOW CANNOT HANG. It runs under a start timeout generous enough for a first build…
@@ -425,37 +498,17 @@ mkSeatVM {
     # The hung follow is killed at its timeout and is a FAILED follow; the home stands.
     machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed", timeout=60)
     machine.succeed(f"systemctl show -p Result --value {unit} | grep -qx timeout")
-    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(activations).strip() == "5"
     assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
 
     # A LOGIN STAGES THE HOME. The remote answers again, with the timeout as shipped, and a
-    # revision that publishes the bound mode again. The generation the user activated themselves
-    # above is gone, as the next real activation would replace it: every home this test publishes
-    # carries the same `activate`, so it would otherwise be the active home already.
+    # revision that publishes the bound mode again, with a home the account does not run.
     machine.succeed(
-        "rm /home/testuser/.local/state/home-manager/gcroots/current-home",
         f"rm /run/systemd/system/{unit}.d/timeout.conf && systemctl daemon-reload",
         "rm ${remote}/HEAD && echo 'ref: refs/heads/main' > ${remote}/HEAD",
         "cp ${./fixtures/sources/follow-seat}/users/testuser/published.json ${served}/users/testuser/",
-        "echo staged > ${served}/users/testuser/unsigned-change",
     )
-    ${followSeat.signServed}
-    staged = "/var/lib/contract-follow/testuser/staged/provenance"
-    active = "/var/lib/contract-follow/testuser/provenance"
-
-    def published_now():
-        return machine.succeed("cut -d' ' -f1 ${served}/users/testuser/contract.revision").strip()
-
-    def hold_session():
-        # A session that stays open until the test ends it: a login running a command that waits.
-        machine.succeed(f"{login} 'exec sleep 600' </dev/null >/dev/null 2>&1 &")
-        machine.wait_until_succeeds("pgrep -u testuser -x sleep")
-
-    def end_session():
-        machine.succeed("pkill -u testuser -x sleep")
-
-    def follow_done():
-        machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
+    publish_generation(6, "staged")
 
     # The login's follow builds, roots and STAGES the published revision — and does not activate it
     # while the session is open. The provenance tells the staged home apart from the active one.
@@ -465,30 +518,29 @@ mkSeatVM {
     follow_done()
     machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -qF 'contract-follow[testuser]: staged {rev}'")
     machine.succeed(f"test -e $(sed -n 's/^package=//p' {staged})/activate")
-    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(activations).strip() == "5"
     assert machine.succeed(f"cat {active}") == provenance
     # Logging in again while it is staged builds nothing more: already staged.
     machine.succeed(f"{login} true")
     machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'already staged {rev}'")
     follow_done()
-    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(activations).strip() == "5"
 
     # The LAST session closes — the one held open, after the one above — and the staged home
     # activates: it is the active home now, and nothing is staged.
     end_session()
-    machine.wait_until_succeeds(activations + " | grep -qx 4")
+    machine.wait_until_succeeds(activations + " | grep -qx 6")
     machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {active}")
     machine.succeed(f"test ! -e {staged}")
 
     # contract-follow, run by the user in a session, activates NOW: the user asked.
-    machine.succeed("echo now > ${served}/users/testuser/unsigned-change")
-    ${followSeat.signServed}
+    publish_generation(7, "now")
     rev = published_now()
     hold_session()
     machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
-    assert machine.succeed(activations).strip() == "4"
+    assert machine.succeed(activations).strip() == "6"
     machine.succeed(f"{login} contract-follow")
-    assert machine.succeed(activations).strip() == "5"
+    assert machine.succeed(activations).strip() == "7"
     machine.succeed(f"grep -qx 'rev={rev}' {active}")
     machine.succeed(f"test ! -e {staged}")
     end_session()
@@ -496,13 +548,12 @@ mkSeatVM {
     # A STAGED HOME IS ACTIVATED AT THE NEXT BOOT. Staged during a session, and the machine goes down
     # hard, so no logout activates it — and the source is gone by the time it is back, so the boot's
     # follow fails, and still activates the home it had staged.
-    machine.succeed("echo boot > ${served}/users/testuser/unsigned-change")
-    ${followSeat.signServed}
+    publish_generation(8, "boot")
     rev = published_now()
     hold_session()
     machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
     follow_done()
-    assert machine.succeed(activations).strip() == "5"
+    assert machine.succeed(activations).strip() == "7"
     ${followSeat.vanish}
     machine.succeed("sync")
     machine.crash()
