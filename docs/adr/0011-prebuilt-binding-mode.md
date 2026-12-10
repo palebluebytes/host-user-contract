@@ -46,14 +46,27 @@ The first two designs each got one of these wrong.
   fetches main's head as data, verifies the published revision named there, fetches the source at
   it, checks its content hash, and builds exactly that tree: the user's
   contractPackage for the bound mode with the host's `contract.homeBuilder` under the pinned
-  posture ([0019](0019-host-is-the-trust-anchor.md)), and activates it as the user. It runs at boot,
-  at login, and on `contract-follow`, which a user may run for themselves without privilege — a
-  polkit rule lets each user start their own follow and no other. **Login** is a PAM session hook
-  on every service that opens a systemd session — SSH, a console, a display manager — which
-  enqueues the account's follow and returns: a session never waits on it, and the hook cannot
-  refuse a login. The account lingers, so the user services a home starts outlive the session
-  its activation ran in, including at boot with nobody logged in — and so its manager is up from
-  boot, and a later login never starts it: a login is seen by the session, not the manager.
+  posture ([0019](0019-host-is-the-trust-anchor.md)), and activates it as the user — **at a moment
+  no session is using the home**. Activating under a running session rewrites the home beneath it,
+  and for a graphical user that is a running desktop. A follow runs at three moments:
+  - **Login stages.** A PAM session hook on every service that opens a systemd session — SSH, a
+    console, a display manager — enqueues the account's follow and returns: a session never waits
+    on it, and the hook cannot refuse a login. The follow fetches, verifies, builds and roots the
+    home, and records it as the account's **staged home**, with provenance of its own; it does not
+    activate it. **The last logout activates it**: the same hook, at every session close, asks for
+    the staged home to be activated, which happens once no session of the user's is open. A follow
+    that finishes after the last session has already closed activates at once.
+  - **Boot activates.** With nobody logged in, the boot's follow activates the newest published
+    home, or — when it cannot reach or verify one — the home staged before it, verified when it was
+    staged. A session open by the time the build is done makes it stage instead.
+  - **`contract-follow` activates now**, session or not, because the user asked. A user may run it
+    for themselves without privilege — a polkit rule lets each user start their own follow and no
+    other.
+
+  The moments share the account's follow state, so they run one at a time. The account lingers, so
+  the user services a home starts outlive the session its activation ran in, including at boot with
+  nobody logged in — and so its manager is up from boot, and a later login never starts it: a login
+  and a logout are seen by the session, not the manager.
 - **Publishing is the user's act of acceptance, and each user's alone.** The user commits their
   index, `contract-sign` signs a revision (the head by default) with a new serial and writes what
   names it — `contract.revision`, `contract.serial`, `contract.sig` in `users/<user>/` — which is
@@ -103,7 +116,8 @@ The first two designs each got one of these wrong.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
   settings app rewrote does not make every later follow fail.
 - **Records what it did.** The activated revision, mode and package are written beside the follow's
-  state: the provenance the host's lock used to carry.
+  state: the provenance the host's lock used to carry. A staged home's are written apart from them,
+  so a staged home is never mistaken for the one the account runs.
 - **Applies program scope on every follow that succeeds** ([0016](0016-program-scope.md)): after
   an activation, and over the home it already runs. The system fetches and builds, so a
   daemon-restricted user still receives their home.
@@ -203,6 +217,10 @@ repo they control; that adds nothing to what write access already gave them.
   would lock itself out whenever that source is down.
 - **A periodic timer** — rejected: it swaps homes mid-session for no reason the handshake has.
   Boot, login and on demand are the three moments.
+- **Activate at login** — the first login moment, revised 2026-12-10: the follow a login asked for
+  activated as soon as it had built, under the session that was starting — the same mid-session
+  swap the timer was rejected for. A login now stages, and the last logout or the next boot
+  activates.
 - **Ask for a follow from the user's own manager at login** — the first login trigger, replaced:
   the account lingers, so its manager starts once at boot and no later login reaches it. Login was
   boot-only in practice, and only a PAM session hook sees every session open.

@@ -140,6 +140,10 @@ let
         [ "$(jq -r '.action + "|" + .reason' <<<"$got")" = "keep|is publish 15, older than publish 20 that testuser runs" ] ||
           { echo "$got" >&2; exit 1; }
 
+        echo "# a login's follow: stage, under the key it will record"
+        got=$(${planner} decide < ${json "stage.json" (fresh // { stage = true; })})
+        [ "$(jq -r .action <<<"$got")" = stage ] || { echo "$got" >&2; exit 1; }
+
         echo "# program scope over a built home's manifest: the host's packages for both"
         got=$(${planner} scope ${hostPolicy} ${manifestOn contractVersion})
         [ "$got" = '["/nix/store/host-vim"]' ] || { echo "$got" >&2; exit 1; }
@@ -279,6 +283,69 @@ in
       name = "follow plan: unchanged signed content is already following before the index is asked";
       ok =
         (decide (again fresh { noHome = "publishes no cli home for x86_64-linux"; })).action == "following";
+    }
+    # ── A login stages the home (ADR-0011): built and rooted, activated when no session uses it ─────
+    {
+      name = "follow plan: a login's follow stages a new publish rather than activating it";
+      ok =
+        decide (fresh // { stage = true; }) == {
+          action = "stage";
+          reason = null;
+          inherit (decide fresh) key;
+          pin = null;
+        };
+    }
+    {
+      name = "follow plan: a login's follow of the home already staged is already staged";
+      ok =
+        (decide (
+          fresh
+          // {
+            stage = true;
+            recorded = fresh.recorded // {
+              staged = (decide fresh).key;
+            };
+          }
+        )).action == "staged";
+    }
+    {
+      # contract-follow, run by the user: the staged home is the one asked for, so it activates now.
+      name = "follow plan: a follow that activates now activates the home already staged";
+      ok =
+        (decide (
+          fresh
+          // {
+            recorded = fresh.recorded // {
+              staged = (decide fresh).key;
+            };
+          }
+        )).action == "activate";
+    }
+    {
+      # The account runs this publish: whatever was staged before it is stale, and is not activated.
+      name = "follow plan: the home the account runs is already following, whatever is staged";
+      ok =
+        (decide (
+          again fresh {
+            stage = true;
+          }
+          // {
+            recorded = (after fresh) // {
+              staged = (decide (fresh // { signed = "d0"; })).key;
+            };
+          }
+        )).action == "following";
+    }
+    {
+      name = "follow plan: an older publish is kept at login too, never staged";
+      ok =
+        (decide (
+          again fresh {
+            stage = true;
+            signed = "d0";
+            serial = 15;
+          }
+        )).action == "keep";
     }
     # ── A seat remembers its walk-ups (ADR-0031): the same plan, with the first-use key pin ─────────
     {

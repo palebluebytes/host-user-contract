@@ -27,7 +27,13 @@
 #   - a source that has vanished since is a failed follow, never "already following" off the cached
 #     clone Nix keeps of a git remote — and the home stands;
 #   - a follow that hangs is killed at its start timeout and is a failed follow, and a login meanwhile
-#     is not held by it.
+#     is not held by it;
+#   - a login STAGES the home: built, rooted and recorded with provenance of its own, and not
+#     activated while the session is open; a second login builds nothing more; the last session
+#     closing activates it;
+#   - `contract-follow`, run by the user in a session, activates at once;
+#   - a home staged before the machine went down is activated at the next boot, though the source
+#     is gone by then.
 #
 # What a follow DECIDES — edge-triggering, never going back, which reason keeps a home, program
 # scope — is the follow plan's, proven with no machine (./follow-plan.nix); an index on another
@@ -198,6 +204,9 @@ mkSeatVM {
     # A real login path: SSH, with a key the test holds.
     services.openssh.enable = true;
     users.users.testuser.openssh.authorizedKeys.keys = [ loginKeyPub ];
+    # The store survives a reboot, as a host's does: a home staged before it is still there after.
+    # (The root, and the follow's state on it, already does.)
+    virtualisation.writableStoreUseTmpfs = false;
     # A name the SYSTEM registry maps to the source. A follow consults no registry, this one
     # included, so fetching the name must fail while fetching the URL succeeds.
     nix.registry.followalias.to = {
@@ -406,5 +415,90 @@ mkSeatVM {
     machine.succeed(f"systemctl show -p Result --value {unit} | grep -qx timeout")
     assert machine.succeed(activations).strip() == "3"
     assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
+
+    # A LOGIN STAGES THE HOME. The remote answers again, with the timeout as shipped, and a
+    # revision that publishes the bound mode again. The generation the user activated themselves
+    # above is gone, as the next real activation would replace it: every home this test publishes
+    # carries the same `activate`, so it would otherwise be the active home already.
+    machine.succeed(
+        "rm /home/testuser/.local/state/home-manager/gcroots/current-home",
+        f"rm /run/systemd/system/{unit}.d/timeout.conf && systemctl daemon-reload",
+        "rm ${remote}/HEAD && echo 'ref: refs/heads/main' > ${remote}/HEAD",
+        "cp ${./fixtures/sources/follow-seat}/users/testuser/published.json ${served}/users/testuser/",
+        "echo staged > ${served}/users/testuser/unsigned-change",
+    )
+    ${followSeat.signServed}
+    staged = "/var/lib/contract-follow/testuser/staged/provenance"
+    active = "/var/lib/contract-follow/testuser/provenance"
+
+    def published_now():
+        return machine.succeed("cut -d' ' -f1 ${served}/users/testuser/contract.revision").strip()
+
+    def hold_session():
+        # A session that stays open until the test ends it: a login running a command that waits.
+        machine.succeed(f"{login} 'exec sleep 600' </dev/null >/dev/null 2>&1 &")
+        machine.wait_until_succeeds("pgrep -u testuser -x sleep")
+
+    def end_session():
+        machine.succeed("pkill -u testuser -x sleep")
+
+    def follow_done():
+        machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
+
+    # The login's follow builds, roots and STAGES the published revision — and does not activate it
+    # while the session is open. The provenance tells the staged home apart from the active one.
+    rev = published_now()
+    hold_session()
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
+    follow_done()
+    machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -qF 'contract-follow[testuser]: staged {rev}'")
+    machine.succeed(f"test -e $(sed -n 's/^package=//p' {staged})/activate")
+    assert machine.succeed(activations).strip() == "3"
+    assert machine.succeed(f"cat {active}") == provenance
+    # Logging in again while it is staged builds nothing more: already staged.
+    machine.succeed(f"{login} true")
+    machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'already staged {rev}'")
+    follow_done()
+    assert machine.succeed(activations).strip() == "3"
+
+    # The LAST session closes — the one held open, after the one above — and the staged home
+    # activates: it is the active home now, and nothing is staged.
+    end_session()
+    machine.wait_until_succeeds(activations + " | grep -qx 4")
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {active}")
+    machine.succeed(f"test ! -e {staged}")
+
+    # contract-follow, run by the user in a session, activates NOW: the user asked.
+    machine.succeed("echo now > ${served}/users/testuser/unsigned-change")
+    ${followSeat.signServed}
+    rev = published_now()
+    hold_session()
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
+    assert machine.succeed(activations).strip() == "4"
+    machine.succeed(f"{login} contract-follow")
+    assert machine.succeed(activations).strip() == "5"
+    machine.succeed(f"grep -qx 'rev={rev}' {active}")
+    machine.succeed(f"test ! -e {staged}")
+    end_session()
+
+    # A STAGED HOME IS ACTIVATED AT THE NEXT BOOT. Staged during a session, and the machine goes down
+    # hard, so no logout activates it — and the source is gone by the time it is back, so the boot's
+    # follow fails, and still activates the home it had staged.
+    machine.succeed("echo boot > ${served}/users/testuser/unsigned-change")
+    ${followSeat.signServed}
+    rev = published_now()
+    hold_session()
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
+    follow_done()
+    assert machine.succeed(activations).strip() == "5"
+    ${followSeat.vanish}
+    machine.succeed("sync")
+    machine.crash()
+    machine.start()
+    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed", timeout=180)
+    machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -q 'cannot reach'")
+    assert machine.succeed(activations).strip() == "6"
+    machine.succeed(f"grep -qx 'rev={rev}' {active}")
+    machine.succeed(f"test ! -e {staged}")
   '';
 }

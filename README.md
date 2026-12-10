@@ -12,7 +12,9 @@ Two repos meet here. A **users repo** declares each user's homes and *publishes*
 what it builds, signed per user. A **host repo** binds the **account** — who may get in, and what
 they may do — from a pinned copy of that index, and *follows* the home from the users repo's main:
 the user's **published revision** — the commit they last signed — fetched and built at boot, at
-login, or whenever the user runs `contract-follow`. Each user publishes alone, and a commit nobody
+login, or whenever the user runs `contract-follow`, and activated when no session is using the home:
+a login stages it, and the last logout or the next boot activates it — `contract-follow` at once.
+Each user publishes alone, and a commit nobody
 signed changes nobody's home. Neither
 knows the other's internals, and a home change never touches the host
 ([ADR-0011](docs/adr/0011-prebuilt-binding-mode.md)).
