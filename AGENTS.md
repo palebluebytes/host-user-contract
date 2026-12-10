@@ -29,7 +29,8 @@ nix flake check ./examples/fleet # the reference host fleet
 
 The two fleets carry their own checks because they need home-manager, which the contract does
 not input — so nothing but running all three catches drift between them.
-`.github/workflows/ci.yml` walks the same matrix.
+`.github/workflows/ci.yml` walks the same matrix on the **GitHub mirror**, as a read-only check of
+what the forge pushed — CI results live there until a forge runner exists.
 
 The **`./` prefix is required** on the fleet targets: without it Nix reads `examples/fleet` as a
 registry lookup and fails with `cannot find flake 'flake:examples/fleet' in the flake registries`,
@@ -40,8 +41,10 @@ tracked tree.
 
 ## Commits are the changelog
 
-Commit subjects are **load-bearing**, not housekeeping: release-please reads Conventional Commits
-on `main` to compute the version bump and generate `CHANGELOG.md` (ADR-0024).
+Commit subjects are **load-bearing**, not housekeeping: the release job reads Conventional Commits
+on `main` to compute the version bump and generate `CHANGELOG.md` (ADR-0024). It runs release-please
+from `release-please-config.json` + `.release-please-manifest.json`. It no longer runs on GitHub — a
+mirror must not originate branches — and moves to a forge runner (#139).
 
 - **`type(scope): subject`** — a subject that doesn't parse is silently dropped from the changelog.
 - **Mark breaks** with `!` or a `BREAKING CHANGE:` footer. This is load-bearing beyond the
@@ -55,17 +58,17 @@ on `main` to compute the version bump and generate `CHANGELOG.md` (ADR-0024).
   `chore`, `ci`, `build`, `style`.
 - **Never hand-edit** `CHANGELOG.md`, `.release-please-manifest.json`, `version.nix`, or the
   `version` field in `conformance/fixtures/*/contract-manifest.json` and in every committed
-  `published.json` (`conformance/fixtures/sources/`, `examples/users/users/`) — release-please owns
+  `published.json` (`conformance/fixtures/sources/`, `examples/users/users/`) — the release job owns
   them all and moves them together. The fixtures must track the version because `readManifest` and
   `readPublished` gate on it; if they ever fall behind, the equality checks fail on `main` and one
   regeneration fixes it.
 - **A new committed `published.json` goes in `release-please-config.json`'s `extra-files`**, or
-  release-please leaves it behind at the next version.
+  the release job leaves it behind at the next version.
 
 ## Agent skills
 
-- **Issue tracker** — issues and PRDs live in this repo's GitHub Issues
-  (`palebluebytes/host-user-contract`), via the `gh` CLI.
+- **Issue tracker** — issues and PRDs live on the forge (`inkpotmonkey/host-user-contract`), via the
+  `tea` CLI. GitHub `palebluebytes/host-user-contract` is a push mirror; do not file issues there.
   See [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 - **Triage labels** — `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
   `wontfix`. Each canonical role maps to a label of the same name.
