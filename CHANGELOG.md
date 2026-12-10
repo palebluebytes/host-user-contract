@@ -36,6 +36,46 @@
 
 * **research:** survey eval-free parsers for contract.identity.* ([#75](https://github.com/palebluebytes/host-user-contract/issues/75)) ([f129bb8](https://github.com/palebluebytes/host-user-contract/commit/f129bb8e01f64fae0f451894be9e0c4fb259fefb))
 
+## 0.3.0 (2026-12-10)
+
+### Breaking Changes
+
+- `contract-greeter-auth` now takes `<src> <username>` and `contract-greeter-provision` takes `<username> <identity.json> <mode>`; a host greeter UI calling the old arities must be updated.
+- for a name the host pins keys for (`contract.trustedSigners.<user>`), a greeter wildcard key (`contract.greeter.trustedSigners`) no longer signs for it; only the pinned keys do.
+- `contract-verify` prints `<serial> <digest> <key-fingerprint> <governed>` instead of `<serial> <digest>`.
+- `contract-sign` refuses an index with no version or on another compatibility line, evaluates its IFD check under the full Tier-1 posture (restricted evaluation), and refuses a source that locks inputs on the host's own filesystem.
+- `contract-build-home` takes a tier instead of a posture string, and every followed home is re-activated once after upgrade because the host's terms hash changes.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- the signed payload and the published files change. A signature now covers
+`contract-user`, `contract-serial`, `contract-revision` and `contract-content`, and a publish
+adds users/<u>/contract.revision; a source signed by an earlier contract-sign does not verify
+and must be republished. contract-sign must run inside the users repo's git work tree.
+contract-verify answers `<serial> <revision> <content> <key> <governed>`. A greeter no longer
+accepts https://, tarball+https://, file+https:// or path: sources. Each followed home
+activates once more on its first follow after the upgrade.
+
+### Features
+
+- one home-arrival route for the follow and the greeter, and a seat that remembers its walk-ups (#128)
+- a publish points at a revision, so each user publishes alone and hosts follow main
+- contract-publish publishes exactly the changed users, and catches up after any gap
+- a follow activates only when the home would change
+- a wiped home comes back from the last rooted home
+- a login stages the home; the last logout, boot or contract-follow activates it
+- the contract's own mark is the active home; the upgrade from 0.2.0 re-activates each followed home once
+
+### Fixes
+
+- a real login triggers a follow, and a follow cannot hang
+- one login hook per host, carried through bindContractUsers
+- a walk-up's lock inputs never fetch with root's SSH identity
+- a publish alone never makes a changed user
+- a walk-up's home evaluates with none of the host's credentials
+- contract-publish carries the cmp it judges changes with
+- provision carries the getent and grep it calls
+- the fetch and the build carry the ssh a git+ssh source needs
+
 ## 0.1.0 (2026-08-24)
 
 
