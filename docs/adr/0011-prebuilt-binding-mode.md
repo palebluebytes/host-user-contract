@@ -1,7 +1,7 @@
 # A bind binds an account; the home is followed from the user's signed source
 
-**Status:** Accepted (2026-08-20, revised 2026-12-08). The seam between the two repos of
-[0001](0001-host-user-contract.md).
+**Status:** Accepted (2026-08-20, revised 2026-12-08 and 2026-12-10). The seam between the two repos
+of [0001](0001-host-user-contract.md).
 
 Two parties meet at a bound account, and each owns part of it. The **host** decides who may get in
 and what they may do: the identity it realizes, the keys it accepts, the mode a seat runs, the
@@ -39,39 +39,46 @@ The first two designs each got one of these wrong.
   what the host afforded and realizes the account. The host's system evaluation runs none of the
   user's Nix and imports no derivation. A missing index is a named error: a host commits to an
   account in advance only for a user who has published.
-- **The home is followed.** It is the source's newest tree signed, by a key the host pins for that
-  user (`contract.trustedSigners.<user>`), over the **whole tree** and the user's publish serial
-  ([0019](0019-host-is-the-trust-anchor.md)). A follow fetches the tree as the system, verifies the signature, builds the user's
+- **The home is followed from main.** It is the user's **published revision**: the commit named in
+  their directory on the source's main, signed by a key the host pins for that user
+  (`contract.trustedSigners.<user>`) over the user, their publish serial, the revision and the
+  content hash of the **whole tree** at it ([0019](0019-host-is-the-trust-anchor.md)). A follow
+  fetches main's head as data, verifies the published revision named there, fetches the source at
+  it, checks its content hash, and builds exactly that tree: the user's
   contractPackage for the bound mode with the host's `contract.homeBuilder` under the pinned
   posture ([0019](0019-host-is-the-trust-anchor.md)), and activates it as the user. It runs at boot,
   at login, and on `contract-follow`, which a user may run for themselves without privilege — a
   polkit rule lets each user start their own follow and no other. The account lingers, so the user
   services a home starts outlive the session its activation ran in, including at boot with nobody
   logged in.
-- **Publishing is the user's act of acceptance.** It renders the index, signs the tree with a new
-  serial and pushes. Pushing alone publishes nothing: an unsigned tree is never built. Any commit
-  changes every member's signed set, so a repo with several members signs each of them on every
-  publish.
+- **Publishing is the user's act of acceptance, and each user's alone.** The user commits their
+  index, `contract-sign` signs a revision (the head by default) with a new serial and writes what
+  names it — `contract.revision`, `contract.serial`, `contract.sig` in `users/<user>/` — which is
+  committed and pushed to main. Pushing alone publishes nothing: a commit nobody signed
+  publishes no revision, so it is never built, and it fails no follow either. One user publishing
+  leaves every other user on the revision they published.
 
 ### What a follow promises
 
-- **Edge-triggered on what was signed.** A follow activates only when what was signed, the bound
-  mode, or the host's own terms — its builder, posture and program-scope policy — change. A home
-  the user activated by hand stands until they publish again.
-- **Never goes back.** A signed tree whose serial is older than the publish the account runs is
-  refused: a source rolled back, or a mirror that kept an old tree, cannot return a home the user
-  has since replaced.
-- **Fails closed and keeps the last home.** An unreachable source, an unverifiable signature, a
-  tree that no longer publishes the bound mode, or a failed build leaves the current home in place.
+- **Edge-triggered on what was signed.** A follow activates only when the signed content hash, the
+  bound mode, or the host's own terms — its builder, posture and program-scope policy — change. A
+  home the user activated by hand stands until they publish again.
+- **Never goes back.** A published revision whose serial is older than the publish the account runs
+  is refused: a source rolled back, a mirror that kept an old main, or an old publish replayed onto
+  a new commit cannot return a home the user has since replaced.
+- **Fails closed and keeps the last home.** An unreachable source, an unverifiable publish, a
+  fetched revision whose tree is not the one signed, a revision that no longer publishes the bound
+  mode, or a failed build leaves the current home in place. A commit on main that published nothing
+  is none of these: the follow succeeds, already following.
   A machine that has never followed has the account with an empty home until it can. So does a
   home whose package carries no manifest this contract can read, or one for another user or mode:
   without it the mode check and program scope would have nothing to check. Each is a
   **failed follow**, said as one — the follow's unit fails — so a follow that reports success means
-  the account runs the newest signed tree. An unreachable source fails only after retries that
-  outlast a boot whose names resolve late, and a follow fetches with no cache to answer from, so it
-  never reports a stale tree as current.
-- **Never touches the account.** A newer tree's identity or modes reach the account only through
-  the pin. Following can change what a home contains, never who gets in or what they may do.
+  the account runs the user's published revision. An unreachable source fails only after retries
+  that outlast a boot whose names resolve late, and a follow fetches with no cache to answer from,
+  so it never reports a stale publish as current.
+- **Never touches the account.** A newer revision's identity or modes reach the account only
+  through the pin. Following can change what a home contains, never who gets in or what they may do.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
   settings app rewrote does not make every later follow fail.
 - **Records what it did.** The activated revision, mode and package are written beside the follow's
@@ -95,8 +102,9 @@ anything is fetched: the fetch runs as root, and the source's author chose the p
 
 ### Who may publish
 
-A host pins keys per principal and a signature covers one user's directory, so in a repo with
-several members each publishes for themselves. One person may hold the key for every member of a
+A host pins keys per principal and a signature names one user and lives in that user's
+directory, so in a repo with several members each publishes for themselves, and alone: their
+published revision moves, nobody else's does. One person may hold the key for every member of a
 repo they control; that adds nothing to what write access already gave them.
 
 ## Trade-offs accepted
@@ -106,7 +114,8 @@ repo they control; that adds nothing to what write access already gave them.
   but where the account holds passwordless `sudo`, the key is as sensitive as that root. Keep it
   dedicated, off any host that runs agents, and ideally hardware-backed.
 - **A host's lock no longer reproduces the machine as the user sees it.** Rebuilding from the lock
-  gives the same accounts and the newest signed home. Rollback is the user's: publish an older tree.
+  gives the same accounts and the newest signed home. Rollback is the user's: publish an older
+  revision (`contract-sign <user> <key> <rev>`), which a new serial carries forward.
 - **Following needs the source reachable.** A private source needs a host credential to fetch — a
   read-only deploy key, say — and how a host gets read access is the host's business.
 - **A host cannot force a security patch onto a user's packages.** A nixpkgs CVE is fixed by the
@@ -140,7 +149,8 @@ repo they control; that adds nothing to what write access already gave them.
     follow has no gate and never touches the account.
   - **It may trust keys for any name**, and the route then pins a name to the first such key that
     publishes it; a follow verifies only keys the host pins for that principal.
-  - **It fetches what a stranger typed**: only a source anyone could reach, with none of the
+  - **It fetches what a stranger typed**: only a git source anyone could reach — a publish points
+    at a revision, so a tarball or a `path:` has nothing to publish — with none of the
     host's credentials, and it tries once, because a person is waiting and can try again.
   - **Its account may be new.** An account that does not exist runs no home, so the route
     activates one for it even when the name's record says the same tree was activated before.
@@ -168,6 +178,14 @@ repo they control; that adds nothing to what write access already gave them.
   address, and the index travels with what it describes.
 - **Git commit signatures** — rejected: a second trust mechanism beside the tree signature a greeter
   already verifies against host-pinned signers.
+- **Sign the whole working tree, and follow the newest signed one** — the 2026-12-08 decision,
+  revised 2026-12-10. Any commit, one user's publish included, invalidated every other member's
+  signature, so publishing was always for everyone; every unsigned push to main failed every
+  host's follow until somebody published, so a failed follow meant nothing; and the signer listed
+  the working tree, so signing from a git worktree signed files no follower would fetch. A
+  published revision keeps the whole tree signed, at a fixed commit.
+- **Follow a separate branch per user** — rejected: the URL a user hands a greeter would then
+  name one branch per person, and a directory on main costs nothing a branch would save.
 - **Build the home from source inside the host's system evaluation** — rejected: that is inline
   evaluation again. A follow builds in an evaluation of its own, after verifying the tree, under the
   pinned posture.

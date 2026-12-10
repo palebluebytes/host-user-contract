@@ -286,6 +286,11 @@ let
         contractVersion
         ;
     })
+    # A publish points at a revision: the signer and the verifier, run as a producer and a follower
+    # run them.
+    (import ./published-revision.nix {
+      inherit pkgs mkSourceTools published;
+    })
     # A follow's decision, as the pure plan its script carries out.
     (import ./follow-plan.nix {
       inherit pkgs;

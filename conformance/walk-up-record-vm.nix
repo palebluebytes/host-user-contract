@@ -11,8 +11,8 @@
 # password, with the account's password, keys, groups and home untouched. A first login that fails
 # once its account is provisioned still leaves the name held to its key (`broken`, whose home does
 # not activate). A name the seat's own config declares is no walk-up: refused before the route
-# writes any state for it (`declared`). A tree whose signature does not cover its index is refused
-# before a mode is selected off it (`forged`). Then the record's
+# writes any state for it (`declared`). A published revision renamed by hand to one nobody signed is
+# refused before a mode is selected off its index (`forged`). Then the record's
 # lifecycle: a walk-up with no record (provisioned before seats kept them) is a first login;
 # deleting the account keeps the record, so the name stays pinned — and its own walk-up's next
 # login activates a home again; removing the record is what frees it.
@@ -27,6 +27,8 @@
   # The producer's `contract-sign`, so every tree is PUBLISHED exactly as a users repo publishes.
   mkSourceTools,
   contractVersion,
+  # The published source's owner (./published.nix), for the fixture repositories.
+  published,
 }:
 let
   inherit (pkgs) lib;
@@ -147,19 +149,18 @@ let
   # An index that says nothing about this seat's system: selecting over it is refused by name.
   elsewhereIndex = indexOn "elsewhere-linux";
 
-  # The three trees, signed in order so `older`'s serial is below `newer`'s (contract-sign only ever
-  # grows a serial). Each carries its own password and login key, so the account shows which tree it
-  # was last provisioned from.
+  # The trees, each a repository published in order so `older`'s serial is below `newer`'s
+  # (contract-sign only ever grows a serial). Each carries its own password and login key, so the
+  # account shows which tree it was last provisioned from. Served from the store as bare
+  # repositories (`<tree>.git`), with each one's published serial beside it (`<tree>.serial`).
+  repo = import ./published-repo.nix { inherit pkgs mkSourceTools published; };
   trees =
     pkgs.runCommand "walk-up-record-trees"
       {
-        nativeBuildInputs = [
-          pkgs.coreutils
-          pkgs.perl
-          (mkSourceTools pkgs).sign
-        ];
+        nativeBuildInputs = repo.nativeBuildInputs ++ [ pkgs.perl ];
       }
       ''
+        ${repo.functions}
         tree() { # <dir> <password> <login key comment> [<user>] [<root>]
           u=''${4:-${username}}
           mkdir -p "$1/users/$u"
@@ -171,27 +172,36 @@ let
         }
         sign() { # <dir> <key> [<user>]
           install -m600 ${keys}/$2 "$TMPDIR/key"
-          (cd "$1" && contract-sign --unchecked "''${3:-${username}}" "$TMPDIR/key")
+          repo_publish "$1" "''${3:-${username}}" "$TMPDIR/key"
         }
+        w=$TMPDIR/work
+        tree $w/older older-pw older
+        sign $w/older a
+        tree $w/broken broken-pw broken ${username} ${brokenRoot}
+        cp $w/older/users/${username}/contract.serial $w/broken/users/${username}/
+        sign $w/broken a
+        tree $w/newer newer-pw newer
+        cp $w/broken/users/${username}/contract.serial $w/newer/users/${username}/
+        sign $w/newer a
+        # `newer`, with a commit on top that swaps its index for one about another system, and what
+        # names its published revision renamed to that commit by hand: nobody signed the revision it
+        # now names.
+        cp -r $w/newer $w/forged
+        install -m644 ${elsewhereIndex} $w/forged/users/${username}/published.json
+        repo_commit $w/forged "another index"
+        read -r _ content < $w/forged/users/${username}/contract.revision
+        echo "$(git -C $w/forged rev-parse HEAD) $content" > $w/forged/users/${username}/contract.revision
+        repo_commit $w/forged "rename the published revision"
+        tree $w/declared declared-pw declared ${declared}
+        sign $w/declared a ${declared}
+        tree $w/other other-pw other
+        cp $w/newer/users/${username}/contract.serial $w/other/users/${username}/
+        sign $w/other b
         mkdir $out
-        tree $out/older older-pw older
-        sign $out/older a
-        tree $out/broken broken-pw broken ${username} ${brokenRoot}
-        cp $out/older/users/${username}/contract.serial $out/broken/users/${username}/
-        sign $out/broken a
-        tree $out/newer newer-pw newer
-        cp $out/broken/users/${username}/contract.serial $out/newer/users/${username}/
-        sign $out/newer a
-        # `newer`, its index swapped for one about another system after signing: the signature no
-        # longer covers what the tree carries.
-        cp -r $out/newer $out/forged
-        chmod -R u+w $out/forged
-        cp ${elsewhereIndex} $out/forged/users/${username}/published.json
-        tree $out/declared declared-pw declared ${declared}
-        sign $out/declared a ${declared}
-        tree $out/other other-pw other
-        cp $out/newer/users/${username}/contract.serial $out/other/users/${username}/
-        sign $out/other b
+        for t in older broken newer forged declared other; do
+          repo_serve $w/$t $out/$t.git
+          cp $w/$t/users/${username}/contract.serial $out/$t.serial 2>/dev/null || true
+        done
       '';
 in
 mkSeatVM {
@@ -228,11 +238,11 @@ mkSeatVM {
     def login(tree, password, user="${username}"):
         """One walk-up login through the root bind helper, as the socket hands it over."""
         return machine.execute(
-            f"printf 'path:${trees}/{tree}\\n{user}\\n{password}\\n' | contract-greeter-bind 2>&1"
+            f"printf 'git+file://${trees}/{tree}.git\\n{user}\\n{password}\\n' | contract-greeter-bind 2>&1"
         )
 
     def serial(tree):
-        return int(machine.succeed(f"cat ${trees}/{tree}/users/${username}/contract.serial"))
+        return int(machine.succeed(f"cat ${trees}/{tree}.serial"))
 
     def record():
         """The name's walk-up record: the route's own state for it."""
@@ -272,8 +282,8 @@ mkSeatVM {
     machine.fail("test -e ${records}/${declared}")
     machine.fail("test -e /var/lib/contract-follow/${declared}")
 
-    # A tree whose signature does not cover the index it carries is refused as unsigned: no mode is
-    # selected off an index nobody published.
+    # A published revision renamed by hand to one nobody signed — one carrying another index — is
+    # refused as unsigned: no mode is selected off an index nobody published.
     status, out = login("forged", "newer-pw")
     assert status != 0 and "ok " not in out, out
     assert "carries no signature" in out and "says nothing about" not in out, out
