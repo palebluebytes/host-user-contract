@@ -60,6 +60,14 @@ The first two designs each got one of these wrong.
   committed and pushed to main. Pushing alone publishes nothing: a commit nobody signed
   publishes no revision, so it is never built, and it fails no follow either. One user publishing
   leaves every other user on the revision they published.
+- **A publisher catches up rather than reacting.** `contract-publish` brings every user's published
+  revision up to date with main: it publishes each **changed user** — whose rendered index or home
+  derivations differ from those at their published revision — and nobody else, signing main's
+  head for each and writing every pointer in one commit. A run after any gap catches up, a missed
+  run costs nothing, and a second run publishes nothing. A changed user who fails is left where
+  they were and named, and the others still publish; a push that loses a race is the caller's to
+  retry. Comparing derivations rather than diffing files is what tells "touches nobody's home"
+  from "touches everybody's" when a shared module changes.
 
 ### What a follow promises
 

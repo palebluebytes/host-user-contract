@@ -259,7 +259,23 @@ provisioned by the user's own home module.
 - **publish** — the user's act of committing their published index, signing that commit as their
   **published revision** with a new serial (`contract-sign`), and pushing that to main. Each
   user publishes alone. Pushing a commit is not publishing: only a published revision is followed,
-  and a commit nobody signed fails no follow.
+  and a commit nobody signed fails no follow. Usually done by the **publisher**, not by hand.
+- **publisher** — whoever runs `contract-publish` over a users repo — CI, or a service on a host
+  that holds the publishing key — and the only party besides humans that may push to its main. A
+  run brings every user's published revision up to date with main: it publishes each **changed
+  user** and nobody else, so a run after any gap catches up, a missed run costs nothing, and a
+  second run publishes nothing. A changed user who fails stays on their published revision and is
+  named; the others still publish.
+- **changed user** — a user whose rendered index, or the derivation of any home their index
+  publishes (every system, every mode), differs on main's head from those at their published
+  revision — or who has none. What the publisher publishes. A commit that changes no user's homes
+  or index changes no user, so it publishes nobody. _Avoid_: "dirty user", "affected user".
+- **local activation** — a user activating a home by hand on one machine, before it is pushed or
+  published (`home-manager switch`, say). It stands on that machine until a follow activates a home
+  over it, which it does for the user's next publish: a follow is edge-triggered on what was
+  signed, not on what the account runs now. So a user who changes a home and then pushes it sees
+  it at once where they activated it, and everywhere else once it is published. _Avoid_: "hot
+  reload", "live home".
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.

@@ -149,6 +149,33 @@ publishes nothing — a host never builds a revision nobody signed. A published 
 import-from-derivation off, and `contract-sign` checks that before it signs: it evaluates every home
 the index publishes with IFD off, and refuses to sign one that needs it.
 
+Usually a **publisher** does all of that for you. `contract-publish <key>` (also from
+`mkSourceTools`; `nix run .#publish -- <key>` in [`examples/users`](examples/users/flake.nix)), run
+in a clone of the users repo, fetches main and publishes every **changed user** — one whose rendered
+index or any home their index publishes differs from those at their published revision — and
+nobody else: it renders their index, checks their homes with IFD off, signs main's head for each,
+commits the pointers in one commit and pushes it. It publishes what main says rather than what a
+push said, so a run after hours offline catches up and a second run publishes nothing. It reads the
+repo through the `published` and `contractUsers` outputs `mkContractFleet` emits. It prints
+`<user> published|unchanged|failed` per user and exits:
+
+| exit | meaning |
+| --- | --- |
+| 0 | every user is up to date with main |
+| 1 | a user failed — named, and left on their last published revision; the others published |
+| 2 | cannot publish here: usage, not a clone, or main refused the push |
+| 3 | `origin` unreachable: nothing published; run again later |
+| 4 | main moved during the run: nothing published; run again from the new head |
+
+The setup this implies:
+
+- **Protect main** so that only humans and the publisher may push to it.
+- **The publisher holds the publishing key**, and every host pins it in `contract.trustedSigners`
+  for the users it publishes. Keep that host free of agents (ADR-0011).
+- **A local activation stands until the next publish.** A user who activates a home by hand on one
+  machine before pushing (`home-manager switch`) keeps it there until the publisher publishes them
+  and that machine follows.
+
 Nothing else — in particular a user does **not** ask for features. The one refusal a user actually
 needs, *never give me a desktop*, is already here: don't enable the gui mode, and no host can select
 a gui home that was never built.
