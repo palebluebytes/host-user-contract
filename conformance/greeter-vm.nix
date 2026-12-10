@@ -137,12 +137,15 @@ mkSeatVM {
 
     # The enabled greeter ships the privileged helpers.
     machine.succeed("command -v contract-greeter-provision contract-greeter-session")
+    # Provision runs from the bind helper's unit, whose PATH is not a login shell's: driven here with
+    # a PATH that holds nothing, so every tool it calls must be its own.
+    provision = "PATH=/var/empty /run/current-system/sw/bin/contract-greeter-provision"
 
     # The external user does NOT exist at build time — NixOS users are declarative.
     machine.fail("getent passwd example")
 
     # RUNTIME provision: the shell-side realization (ADR-0020).
-    machine.succeed("contract-greeter-provision example ${identityJson} ${seatMode}")
+    machine.succeed(provision + " example ${identityJson} ${seatMode}")
     machine.succeed("getent passwd example")
 
     # Account fully realized by RENDERING the record the shared accountPlan evaluates for this
@@ -167,11 +170,11 @@ mkSeatVM {
     machine.fail("test -e /home/example/.contract-home-activated")
 
     # A RETURNING walk-up is provisioned again (it carries the seat's marker group)…
-    machine.succeed("contract-greeter-provision example ${identityJson} ${seatMode}")
+    machine.succeed(provision + " example ${identityJson} ${seatMode}")
     # …but an account this seat did not provision is never rewritten from a repo, whatever name the
     # repo claims: root here, which a stranger's identity.json must not hand a new password.
     shadow = machine.succeed("getent shadow root")
-    machine.fail("contract-greeter-provision root ${identityJson} ${seatMode} 2> /tmp/foreign.err")
+    machine.fail(provision + " root ${identityJson} ${seatMode} 2> /tmp/foreign.err")
     machine.succeed("grep -q \"'root' is an account this seat did not provision\" /tmp/foreign.err")
     assert machine.succeed("getent shadow root") == shadow
 

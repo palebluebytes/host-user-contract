@@ -36,6 +36,10 @@ pkgs.writeShellApplication {
     pkgs.shadow
     pkgs.coreutils
     pkgs.util-linux
+    # `getent`, which asks whether a group exists before enrolling into it, and the `grep` that
+    # reads the marker group: neither is in the bind helper unit's PATH.
+    pkgs.getent
+    pkgs.gnugrep
     accountPlanEval
   ];
   text = ''
