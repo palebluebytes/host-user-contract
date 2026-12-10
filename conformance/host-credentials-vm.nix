@@ -17,6 +17,12 @@
 # refused the fetch only because its PATH happened to hold no `ssh`; given one, root's key logged
 # in at the forge and `nix flake archive` copied the repository into the store. The seat here gives
 # the unit `ssh`, so the refusal it checks is the greeter's own.
+#
+# A second walk-up proves the same for the home's EVALUATION, which runs `contract-build-home`'s
+# posture: the seat's netrc reads a private HTTP tarball, the walk-up's lock makes `http:` an
+# allowed scheme, and her home `fetchTree`s the tarball. Before the fix the posture replaced the
+# greeter's uncredentialed NIX_CONFIG, so the evaluation presented the netrc, fetched it and logged
+# her in; now the fetch is refused and nothing of it reaches the store.
 {
   pkgs,
   system,
@@ -83,22 +89,26 @@ let
 
   # The walk-up's home: one mode, a home that activates to a marker.
   mode = "gui";
-  home = pkgs.runCommand "host-credentials-home" { } ''
-    mkdir $out
-    cp ${pkgs.writeScript "host-credentials-activate" ''
-      #!${pkgs.runtimeShell}
-      echo ${mode} > "$HOME/.walk-up-home"
-    ''} $out/activate
-    cp ${
-      pkgs.writeText "contract-manifest.json" (
-        builtins.toJSON {
-          version = contractVersion;
-          inherit username mode;
-          packages = [ ];
-        }
-      )
-    } $out/contract-manifest.json
-  '';
+  homeFor =
+    user:
+    pkgs.runCommand "host-credentials-home-${user}" { } ''
+      mkdir $out
+      cp ${pkgs.writeScript "host-credentials-activate" ''
+        #!${pkgs.runtimeShell}
+        echo ${mode} > "$HOME/.walk-up-home"
+      ''} $out/activate
+      cp ${
+        pkgs.writeText "contract-manifest.json" (
+          builtins.toJSON {
+            version = contractVersion;
+            username = user;
+            inherit mode;
+            packages = [ ];
+          }
+        )
+      } $out/contract-manifest.json
+    '';
+  home = homeFor username;
   flake = pkgs.writeText "flake.nix" ''
     {
       inputs = {
@@ -145,25 +155,107 @@ let
   );
   # The walk-up's source, published as a users repo publishes and served bare from the store.
   repo = import ./published-repo.nix { inherit pkgs mkSourceTools published; };
-  tree =
-    pkgs.runCommand "host-credentials-tree.git"
+  treeOf =
+    {
+      user,
+      flake,
+      lock,
+    }:
+    pkgs.runCommand "host-credentials-tree-${user}.git"
       {
         nativeBuildInputs = repo.nativeBuildInputs ++ [ pkgs.perl ];
       }
       ''
         ${repo.functions}
         w=$TMPDIR/work
-        mkdir -p $w/users/${username}
+        mkdir -p $w/users/${user}
         cp ${flake} $w/flake.nix
         cp ${lock} $w/flake.lock
-        cp ${index} $w/users/${username}/published.json
+        cp ${index} $w/users/${user}/published.json
         hash=$(perl -e 'print crypt($ARGV[0], $ARGV[1])' ${password} '$6$credsalt$')
         printf '{"username":"%s","name":"Erin","email":"erin@example.invalid","hashedPassword":"%s"}\n' \
-          ${username} "$hash" > $w/users/${username}/identity.json
+          ${user} "$hash" > $w/users/${user}/identity.json
         install -m600 ${keys}/signer "$TMPDIR/key"
-        repo_publish $w ${username} "$TMPDIR/key"
+        repo_publish $w ${user} "$TMPDIR/key"
         repo_serve $w $out
       '';
+  tree = treeOf {
+    user = username;
+    inherit flake lock;
+  };
+
+  # A SECOND CREDENTIAL, read at EVALUATION rather than at a lock fetch: the seat's netrc
+  # (`/etc/nix/netrc`, Nix's default `netrc-file`) holds a login for an HTTP forge on localhost,
+  # whose `/private/` needs it. A second walk-up, fay, locks a PUBLIC tarball there — so `http:` is
+  # a scheme the build's restricted evaluation allows — and her home's evaluation fetches the
+  # PRIVATE tarball with `fetchTree`, locked by its NAR hash so pure evaluation admits it. The
+  # build's posture is added to Nix's configuration, never in place of it, so a walk-up's build
+  # must still run with none of the host's credentials: no netrc and no access tokens.
+  netrcUser = "fay";
+  netrcSecret = "a-secret-only-the-netrc-may-read";
+  tarballs =
+    pkgs.runCommand "host-credentials-tarballs"
+      {
+        nativeBuildInputs = [
+          pkgs.gnutar
+          pkgs.gzip
+          pkgs.nix
+        ];
+      }
+      ''
+        export HOME=$TMPDIR
+        mkdir -p $out/public $out/private work/public work/secret
+        echo public > work/public/readme
+        echo ${netrcSecret} > work/secret/secret.txt
+        tar -C work --sort=name --mtime=@1700000000 --owner=0 --group=0 -czf $out/public/public.tar.gz public
+        tar -C work --sort=name --mtime=@1700000000 --owner=0 --group=0 -czf $out/private/secret.tar.gz secret
+        nix-hash --type sha256 --sri work/public | tr -d '\n' > $out/public.narHash
+        nix-hash --type sha256 --sri work/secret | tr -d '\n' > $out/secret.narHash
+        nix-hash --type sha256 --base32 work/secret | tr -d '\n' > $out/secret.narHash32
+      '';
+  publicUrl = "http://localhost/public/public.tar.gz";
+  secretUrl = "http://localhost/private/secret.tar.gz";
+  secretNarHash = builtins.readFile "${tarballs}/secret.narHash";
+  netrcHome = homeFor netrcUser;
+  netrcFlake = pkgs.writeText "flake.nix" ''
+    {
+      inputs = {
+        home = {
+          url = "path:${netrcHome}";
+          flake = false;
+        };
+        public = {
+          url = "${publicUrl}";
+          flake = false;
+        };
+      };
+      outputs = inputs: {
+        contractUsers.${system}.${netrcUser}.contractPackages.${mode} =
+          builtins.seq
+            (builtins.fetchTree { type = "tarball"; url = "${secretUrl}"; narHash = "${secretNarHash}"; }).narHash
+            "''${inputs.home}";
+      };
+    }
+  '';
+  netrcLock =
+    pkgs.runCommand "flake.lock"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+      }
+      ''
+        jq --arg url ${publicUrl} --arg h "$(cat ${tarballs}/public.narHash)" '
+          .nodes.public = {
+            flake: false,
+            locked: {type: "tarball", url: $url, narHash: $h},
+            original: {type: "tarball", url: $url}
+          } | .nodes.root.inputs.public = "public"' \
+          ${import ./path-lock.nix { inherit pkgs; } { home = netrcHome; }} > $out
+      '';
+  netrcTree = treeOf {
+    user = netrcUser;
+    flake = netrcFlake;
+    lock = netrcLock;
+  };
   socat = "${pkgs.socat}/bin/socat";
 in
 mkSeatVM {
@@ -193,10 +285,26 @@ mkSeatVM {
       # host may, and the walk-up must still be refused.
       systemd.services."contract-greeter-bind@".path = [ config.programs.ssh.package ];
 
+      # The HTTP forge, and the seat's netrc login for its private half.
+      services.nginx = {
+        enable = true;
+        virtualHosts.localhost.locations = {
+          "/public/".alias = "${tarballs}/public/";
+          "/private/" = {
+            alias = "${tarballs}/private/";
+            basicAuth.host = "host-secret";
+          };
+        };
+      };
+      environment.systemPackages = [ pkgs.curl ];
+      environment.etc."nix/netrc".text = "machine localhost login host password host-secret\n";
+
       virtualisation.additionalPaths = [
         home
         tree
         privateRepo
+        netrcHome
+        netrcTree
       ];
     };
 
@@ -243,5 +351,29 @@ mkSeatVM {
         + "'git+${forgeUrl}?ref=main&rev=${rev}'"
     )
     machine.succeed(f"grep -qx ${marker} {leaked}/secret.txt")
+
+    # THE NETRC: a walk-up whose home's evaluation fetches, over a scheme her lock allows, what only
+    # the seat's netrc may read. Refused, with nothing of it in the store.
+    machine.wait_for_unit("nginx.service")
+    machine.fail("curl -sf ${secretUrl} -o /dev/null")
+    machine.succeed("curl -sf --netrc-file /etc/nix/netrc ${secretUrl} -o /dev/null")
+    netrc_leaked = machine.succeed(
+        "nix-store --print-fixed-path --recursive sha256 $(cat ${tarballs}/secret.narHash32) source"
+    ).strip()
+    machine.fail(f"test -e {netrc_leaked}")
+    out = machine.execute(
+        "printf 'git+file://${netrcTree}\\n${netrcUser}\\n${password}\\n' "
+        + "| runuser -u greeter -- ${socat} -t 300 - UNIX-CONNECT:/run/contract-greeter/bind.sock"
+    )[1]
+    machine.fail(f"test -e {netrc_leaked}")
+    assert "ok " not in out, out
+    machine.fail("test -e /home/${netrcUser}/.walk-up-home")
+
+    # Root, outside the greeter, fetches the very same tree with the seat's netrc: the fixture is real.
+    machine.succeed(
+        "nix --extra-experimental-features 'nix-command flakes' eval --raw --expr "
+        + "'(builtins.fetchTree { type = \"tarball\"; url = \"${secretUrl}\"; narHash = \"${secretNarHash}\"; }).outPath'"
+    )
+    machine.succeed(f"grep -qx ${netrcSecret} {netrc_leaked}/secret.txt")
   '';
 }

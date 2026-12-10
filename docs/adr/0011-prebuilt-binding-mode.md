@@ -186,8 +186,10 @@ repo they control; that adds nothing to what write access already gave them.
   publisher's to write. So whoever holds the publishing key can lock any repository the host's
   credential reaches and have it copied into the store, where every account on the host can read
   it. Give a host a credential that reads the users repo and nothing else — a deploy key for that
-  one repository, never root's own SSH identity or a token for the whole forge. A greeter has no
-  such trade-off: it fetches with no credentials at all.
+  one repository, never root's own SSH identity or a token for the whole forge. The same holds
+  for the home's evaluation: it runs with the host's Nix configuration, so a `fetchTree` on a
+  scheme the lock allows presents the host's `netrc-file` and `access-tokens` too. A greeter has
+  no such trade-off: it fetches, and evaluates, with no credentials at all.
 - **A host cannot force a security patch onto a user's packages.** A nixpkgs CVE is fixed by the
   user updating their own lock and publishing; automating that is the producer's discipline, not a
   structural guarantee.
@@ -221,8 +223,10 @@ repo they control; that adds nothing to what write access already gave them.
     publishes it; a follow verifies only keys the host pins for that principal.
   - **It fetches what a stranger typed**: only a git source anyone could reach — a publish points
     at a revision, so a tarball or a `path:` has nothing to publish — with none of the host's
-    credentials, for the source and for every input its lock names, so a `git+ssh:` input never
-    reaches a repository root's SSH identity reads. It tries once, because a person is waiting and
+    credentials, for the source, for every input its lock names and for whatever the home's
+    evaluation fetches: no netrc, no access token, and no ssh for git or Mercurial, so neither a
+    `git+ssh:` or `hg+ssh:` input nor an eval-time `fetchTree` reaches what the host's identity
+    reads. It tries once, because a person is waiting and
     can try again.
   - **Its account may be new.** An account that does not exist runs no home, so the route
     activates one for it even when the name's record says the same tree was activated before.

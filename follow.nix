@@ -584,7 +584,12 @@ let
           ${posture.shellFunctions}
           conf=$(posture_config "$tier" "$src")
           nix ${nixArgs} flake archive "$src" >/dev/null
-          pkg=$(env NIX_CONFIG="$conf" ${builder} "$src" "$user" "$mode")
+          # The posture is ADDED to the caller's NIX_CONFIG, never put in its place, and after it, so
+          # the caller cannot loosen it. A caller that withholds the host's credentials — a greeter's
+          # walk-up: no netrc, no access tokens — withholds them from this evaluation too, where a
+          # `fetchTree` on a scheme the lock allows would otherwise present them.
+          caller=''${NIX_CONFIG:-}
+          pkg=$(env NIX_CONFIG="$caller"$'\n'"$conf" ${builder} "$src" "$user" "$mode")
           [ -x "$pkg/activate" ] || { echo "the home built for $user ($pkg) has no activate" >&2; exit 1; }
           manifest=$(contract-read-manifest "$pkg/${manifestFileName}") || {
             echo "the home built for $user ($pkg) carries no manifest this contract can read — refusing it" >&2
