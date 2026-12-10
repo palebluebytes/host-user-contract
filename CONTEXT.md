@@ -297,6 +297,12 @@ provisioned by the user's own home module.
   activated at a moment no session uses the home — when the user's last session closes, or at boot
   with nobody logged in — or at once by `contract-follow`, which the user asked for. A follow that
   finds the account already running the published revision discards it. _Avoid_: "pending home".
+- **last rooted home** — the home a follow last activated for a name, rooted against garbage collection
+  in the follow's state (`/var/lib/contract-follow/<user>/home`). It is the "last home" a failed
+  follow keeps: a follow that finds nothing activated in the account's home — no
+  `~/.local/state/contract/home`, the link the route leaves in every home it activates; a `/home` on
+  tmpfs, after a reboot — activates it again before fetching. A host with an ephemeral root must
+  persist the state directory; without it a wiped home stays empty until a follow succeeds.
 - **edge key** — what a follow records once the account runs a home, and activates only when it
   changes: what was signed (the **content hash**), the bound mode, and this host's **terms** — its
   builder, the programs its program-scope policy allows and the tier's posture, as SETTINGS, never
@@ -310,7 +316,8 @@ provisioned by the user's own home module.
   carry the same `activate`. A follow whose built package is already the active home records the
   publish and its provenance, says it is already following, and activates nothing.
 - **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
-  arrives by: fetch main's head as data → verify the user's published revision → fetch it and
+  arrives by: [restore the **last rooted home**, for a follow whose home holds nothing activated]
+  → fetch main's head as data → verify the user's published revision → fetch it and
   check its content hash → refuse an older serial than
   the name has had, or a key other than the one it was pinned to → check the index still publishes
   the mode → build under the tier's posture → GC root → activate as the user, unless the package is

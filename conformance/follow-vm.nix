@@ -33,7 +33,12 @@
 #     closing activates it;
 #   - `contract-follow`, run by the user in a session, activates at once;
 #   - a home staged before the machine went down is activated at the next boot, though the source
-#     is gone by then.
+#     is gone by then;
+#   - a WIPED home comes back from the last ROOTED home: /home is tmpfs here, as on an impermanent
+#     host, so a reboot with the source still unreachable empties it, and the boot-time follow
+#     re-activates the home it last rooted before it fetches — and still fails, saying why. A name
+#     whose follow state was not persisted gets the documented fallback instead: an empty home and
+#     a failed follow, not an error in the route.
 #
 # What a follow DECIDES — edge-triggering, never going back, which reason keeps a home, program
 # scope — is the follow plan's, proven with no machine (./follow-plan.nix); an index on another
@@ -204,8 +209,15 @@ mkSeatVM {
     # A real login path: SSH, with a key the test holds.
     services.openssh.enable = true;
     users.users.testuser.openssh.authorizedKeys.keys = [ loginKeyPub ];
-    # The store survives a reboot, as a host's does: a home staged before it is still there after.
-    # (The root, and the follow's state on it, already does.)
+    # AN IMPERMANENT /home: a reboot wipes every home, while the root — and with it the follow's
+    # state directory, which the host must persist — survives. The store's writable layer is on disk
+    # too, so the home a follow built and rooted survives the reboot as it would on a real host.
+    virtualisation.fileSystems."/home" = {
+      device = "tmpfs";
+      fsType = "tmpfs";
+      # Mounted before the accounts are realized, so their homes are created on it.
+      neededForBoot = true;
+    };
     virtualisation.writableStoreUseTmpfs = false;
     # A name the SYSTEM registry maps to the source. A follow consults no registry, this one
     # included, so fetching the name must fail while fetching the URL succeeds.
@@ -497,8 +509,35 @@ mkSeatVM {
     machine.start()
     machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed", timeout=180)
     machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -q 'cannot reach'")
-    assert machine.succeed(activations).strip() == "6"
+    # /home is tmpfs here, so the crash took every earlier activation with it. The boot restored the
+    # last home it had activated, then activated the one it had staged.
+    assert machine.succeed(activations).strip() == "2"
+    machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -qF 'restored the last rooted home'")
     machine.succeed(f"grep -qx 'rev={rev}' {active}")
     machine.succeed(f"test ! -e {staged}")
+
+    # THE MACHINE REBOOTS with the source still unreachable, and /home wiped. testuser's follow
+    # state persisted; otto's did not, as on a host that does not persist the state directory.
+    rooted = machine.succeed("readlink -f /var/lib/contract-follow/testuser/home").strip()
+    machine.succeed("rm -rf /var/lib/contract-follow/otto")
+    machine.shutdown()
+    machine.start()
+    machine.wait_for_unit("multi-user.target")
+
+    # testuser's last ROOTED home is activated again, before and without a fetch — and the follow
+    # still fails, saying why.
+    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed")
+    machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -qF 'restored the last rooted home {rooted}'")
+    assert "cannot reach" in journal(unit), journal(unit)
+    assert machine.succeed(activations).strip() == "1"
+    machine.succeed("stat -c %U /home/testuser/.contract-activated | grep -qx testuser")
+    machine.succeed("grep -q 'backup=contract-backup' /home/testuser/.contract-activated")
+
+    # otto has no state to restore from: the documented fallback — an empty home, and a follow that
+    # fails because the source is unreachable, not because of anything in the route.
+    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {otto} | grep -qx failed")
+    assert "cannot reach" in journal(otto), journal(otto)
+    machine.fail(f"journalctl -u {otto} -b --no-pager | grep -q restored")
+    machine.fail("test -e /home/otto/.contract-activated")
   '';
 }
