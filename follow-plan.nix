@@ -5,23 +5,41 @@
 # (./greeter/mode-select-eval.nix).
 { lib }:
 let
-  # The edge key: what was signed, the bound mode, and this host's terms. A follow activates only
-  # when it changes. Spelled as 0.2.0 wrote it to `activated`, so a machine already following keeps
-  # following across the upgrade instead of activating every home once more.
-  keyOf = facts: "${facts.signed} ${facts.mode} ${facts.hostTerms}";
+  # The edge key: what was signed — the content hash of the published revision's tree — the bound
+  # mode, and this host's TERMS. A follow activates only when it changes, so a commit nobody
+  # signed, or another user's publish, activates nothing.
+  #
+  # The terms are what decides how a verified tree is built here, as SETTINGS: `builder` (the
+  # host's `contract.homeBuilder`, or "default"), `programs` (the programs its program-scope policy
+  # allows) and `posture` (the rendered eval posture of the tier). Never the store paths of the
+  # tools that carry them out — the route's nix, jq or coreutils, or the policy's packages — so a
+  # host that only moves its nixpkgs re-activates no home, and undoes no home its user activated.
+  #
+  # 0.2.0 hashed those store paths, and signed a digest rather than a content hash; a key it
+  # recorded is never this spelling. So each home is BUILT once more on the first follow after the
+  # upgrade — and activated only if what is built is not already the account's active home.
+  keyOf =
+    facts:
+    "${facts.content} ${facts.mode} ${builtins.hashString "sha256" (builtins.toJSON facts.terms)}";
 
   # decide facts → { action; reason; key; pin; }
   #
-  #   action   "activate", "following" (already following), or "keep" (a failed follow).
+  #   action   "activate", "stage" (build and root it, activate it later), "staged" (already
+  #            staged), "following" (already following), or "keep" (a failed follow).
   #   reason   for "keep", why — phrased as a predicate of the fetched revision, so the script says
   #            "<rev> <reason> — keeping the current home". Null otherwise.
-  #   key      the edge key the script records once it has activated.
+  #   key      the edge key the script records once the account runs the home.
   #   pin      the key fingerprint the name is pinned to once this arrival succeeds, or null.
   #
   # Two facts say who signed: `signer`, the fingerprint of the key that did, and `governed`, what
   # chose the keys allowed to — "principal", keys the host pins for this name (a follow's always
   # are), or "any", keys a greeter seat trusts for any name. A name governed by "any" is pinned to
   # the first key that publishes it here (ADR-0031): `recorded.key`, which outlives the account.
+  #
+  # Two facts say whether the home is activated now (ADR-0011): `stage`, true for a follow asked at
+  # a LOGIN, where a session is about to use the home, and `recorded.staged`, the edge key of the
+  # home already staged for the name. A STAGED HOME is built and rooted, and activated later, at a
+  # moment no session is using it. A caller that never stages — a greeter — passes neither.
   decide =
     facts:
     let
@@ -44,12 +62,12 @@ let
           ;
       };
     in
-    # REPLAY first: a signature never expires, so an older signed tree verifies as well as the
+    # REPLAY first: a signature never expires, so an older publish verifies as well as the
     # newest. A follow never goes back past the publish the account already runs.
     if facts.serial < facts.recorded.serial then
       answer "keep" "is publish ${toString facts.serial}, older than publish ${toString facts.recorded.serial} that ${facts.user} runs"
     # TAKEOVER next, before the edge: a key trusted for any name may publish a name once per host,
-    # and a digest does not say who signed it, so the very set the name runs is refused too.
+    # and a digest does not say who signed it, so the very content the name runs is refused too.
     else if facts.governed == "any" && pin != facts.signer then
       answer "keep" "is signed by a different key than ${facts.user} was first published with here — ask this machine's operator"
     # Edge-triggered on what was signed, the mode and this host's terms — not on the commit: a home
@@ -61,6 +79,9 @@ let
     # version gate a host puts on its pinned index holds for a followed one.
     else if facts.noHome != null then
       answer "keep" facts.noHome
+    # A login stages, and the home already staged for the same key needs no second build.
+    else if facts.stage or false then
+      if (facts.recorded.staged or null) == key then answer "staged" null else answer "stage" null
     else
       answer "activate" null;
 

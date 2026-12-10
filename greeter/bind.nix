@@ -19,8 +19,8 @@
   lib,
   # Where a member's index sits in a source, single-sourced from ./published.nix.
   publishedIndexOf,
-  # The home-arrival route, bound to this host's builder and program-scope policy. Its own fetch
-  # and verify steps ride along (`homeArrival.fetch`, `homeArrival.verify`, ../follow.nix).
+  # The home-arrival route, bound to this host's builder and program-scope policy. Its own resolve
+  # step rides along (`homeArrival.resolve`, ../follow.nix).
   homeArrival,
   # The route's gate for a walk-up: authentication, then provisioning (./gate.nix).
   gateScript,
@@ -37,14 +37,29 @@
   # The seat's own system, so the user's published index is read under the right key.
   system,
 }:
+let
+  # What git and Mercurial run in place of ssh for a walk-up's fetches: a refusal, whoever wrote the
+  # URL. Every scheme Nix fetches over ssh goes through one of the two (`git+ssh:`, `hg+ssh:`).
+  noSsh = pkgs.writeShellApplication {
+    name = "contract-greeter-no-ssh";
+    text = ''
+      echo "greeter: a walk-up's source and the inputs its lock names are never fetched over ssh — the host's ssh identity is not theirs to use" >&2
+      exit 1
+    '';
+  };
+  # Mercurial's whole configuration for a walk-up's fetches: none of the host's, and no ssh.
+  hgrc = pkgs.writeText "contract-greeter-hgrc" ''
+    [ui]
+    ssh = ${lib.getExe noSsh}
+  '';
+in
 pkgs.writeShellApplication {
   name = "contract-greeter-bind";
   runtimeInputs = [
     pkgs.jq
     pkgs.coreutils
     pkgs.util-linux
-    homeArrival.fetch
-    homeArrival.verify
+    homeArrival.resolve
     homeArrival
     modeSelectScript
     indexReader
@@ -73,49 +88,64 @@ pkgs.writeShellApplication {
     exec 9>"/run/contract-greeter/locks/$username"
     flock 9
 
-    # 2. fetch the SOURCE as data — no flake output is evaluated, so no user Nix has run yet — exactly
-    # as a follow fetches it: no registry, the repo's nixConfig ignored, and a fresh fetcher cache, so
-    # an unreachable source fails rather than logging a returning user in on the tree they had last
+    # 2. RESOLVE the walk-up's PUBLISHED REVISION exactly as the route will — the route's own step
+    # (`contract-resolve-published`, ../follow.nix): fetch main's head as data, verify the name's
+    # published revision against this seat's signers, fetch the revision it names, and check that
+    # tree is the one signed. No flake output is evaluated, so no user Nix has run yet. Fetched as a
+    # follow fetches: no registry, the repo's nixConfig ignored, and a fresh fetcher cache, so an
+    # unreachable source fails rather than logging a returning user in on the tree they had last
     # time. One attempt, not a follow's six: a person is waiting at the prompt, and may try again.
     #
     # A STRANGER typed this URL, before any authentication, and this helper is root. So the fetch
-    # may reach only what anyone could: a REMOTE source, or a path already in the (world-readable)
-    # store — never a local file, which would copy whatever root can read into the store for all to
-    # see. And it carries none of the host's credentials: no git config or credential helper, no
-    # access token, no netrc, no ssh key (no ssh scheme at all), so a private repository the host
-    # can reach is not one a walk-up can fetch. The route runs under the same environment.
+    # may reach only what anyone could: a REMOTE git source, or a repository already in the
+    # (world-readable) store — never a local file, which would copy whatever root can read into the
+    # store for all to see. A source with no commits — a tarball, a `path:` — is refused too: a
+    # publish points at a revision. And it carries none of the host's credentials: no git config or
+    # credential helper, no access token, no netrc, and no ssh at all, so a private repository the
+    # host can reach is not one a walk-up can fetch. The route runs under the same environment, so
+    # this holds for every input the source's lock names too, not only for the source: `ssh` finds
+    # root's identity and known hosts through the password database, never through $HOME, so a
+    # `git+ssh:` lock entry — or a submodule — would otherwise reach whatever root's key reads (a
+    # confused deputy). Git takes its ssh command from GIT_SSH_COMMAND before any other setting, and
+    # Mercurial its own from the one configuration HGRCPATH names, so pointing both at a refusal
+    # closes every fetch over ssh — `git+ssh:` and `hg+ssh:` alike — whoever wrote its URL. The build
+    # adds its posture to this NIX_CONFIG rather than replacing it (`contract-build-home`), so the
+    # home's own evaluation, too, runs with no netrc and no access token.
+    not_fetchable() {
+      echo "greeter: '$flake' is not a source a walk-up login may fetch — give a git+https:// (or github:/gitlab:/sourcehut:) URL" >&2
+      exit 1
+    }
     case "$flake" in
-      https://* | git+https://* | tarball+https://* | file+https://* | github:* | gitlab:* | sourcehut:* | path:/nix/store/*) ;;
-      *)
-        echo "greeter: '$flake' is not a source a walk-up login may fetch — give an https:// (or github:/gitlab:/sourcehut:) URL" >&2
-        exit 1
-        ;;
+      # A `..` could climb out of the store from a `git+file:` URL, so no URL carries one.
+      *..*) not_fetchable ;;
+      git+https://* | github:* | gitlab:* | sourcehut:* | git+file:///nix/store/*) ;;
+      *) not_fetchable ;;
     esac
     fetchHome=$(mktemp -d)
     trap 'rm -rf "$fetchHome"' EXIT
     uncredentialed() {
-      env HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      env -u SSH_AUTH_SOCK HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        GIT_SSH_VARIANT=simple GIT_SSH_COMMAND=${lib.getExe noSsh} HGRCPATH=${hgrc} \
         NIX_CONFIG="access-tokens =
     netrc-file = /dev/null" "$@"
     }
-    src=$(uncredentialed contract-fetch-source "$flake" 1 | jq -r .path)
+    resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1) || {
+      echo "greeter: $resolved" >&2
+      exit 1
+    }
+    src=$(jq -r .path <<<"$resolved")
 
     # 3. SELECT THE MODE — the same selection a declarative bind makes, because it is literally the
     # same code: `contract-select-mode` evaluates the contract's own bind checks and `selectModeOver`
-    # over the member's PUBLISHED INDEX (ADR-0011), the very file a declarative bind reads. It is
-    # data, signed with the rest of the member's directory, so selecting a mode runs none of the
-    # user's Nix; a member with no index has not published, and is refused by name.
-    #
-    # Selected only off a SIGNED index: the route's own verify step runs over the tree first, against
-    # the seat's signers, so an index nobody this seat trusts published is never parsed as root. The
-    # route verifies again, and holds the name to its walk-up record, before anybody is admitted.
+    # over the member's PUBLISHED INDEX (ADR-0011), the very file a declarative bind reads, read out
+    # of the published revision. It is data, and the revision was verified above against the
+    # seat's signers, so an index nobody this seat trusts published is never parsed as root, and
+    # selecting a mode runs none of the user's Nix; a member with no index has not published, and
+    # is refused by name. The route verifies again, and holds the name to its walk-up record,
+    # before anybody is admitted.
     index="$src/${publishedIndexOf "$username"}"
     [ -f "$index" ] || {
       echo "greeter: $flake publishes no index for '$username' (${publishedIndexOf "<username>"}) — publish it first" >&2
-      exit 1
-    }
-    contract-verify "$src" "$username" "$signers" >/dev/null || {
-      echo "greeter: $flake carries no signature by a key this seat trusts for '$username'" >&2
       exit 1
     }
     # A refusal here is the contract's own named diagnostic, thrown by the kernel itself.
@@ -130,13 +160,15 @@ pkgs.writeShellApplication {
     params=$(contract-index-mode-params "$index" "$system" "$mode")
     desktop=$(jq -r '.desktop // empty' <<<"$params")
 
-    # 4. the HOME-ARRIVAL ROUTE, handed the tree already fetched, the selected mode, this seat's
-    # signers and tier, one fetch attempt, and the gate. It verifies the tree and holds the name to
+    # 4. the HOME-ARRIVAL ROUTE, handed the same source, the selected mode, this seat's
+    # signers and tier, one fetch attempt, and the gate. It resolves the published revision afresh
+    # — main may have moved since step 2, and the route checks the revision it builds still
+    # publishes the mode selected here — verifies it and holds the name to
     # its walk-up record before the gate asks the password (on the route's stdin), builds before
     # the gate provisions the account, then activates, scopes and records — or refuses, saying why.
     # stdout is the answer channel, so the route's own chatter goes with the diagnostics.
     printf '%s\n' "$password" |
-      uncredentialed contract-home-arrival "path:$src" "$username" "$mode" "$signers" "$tier" 1 \
+      uncredentialed contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
         ${lib.getExe gateScript} >&2
 
     # 5. hand back the desktop selected at 3b; greetd opens the session, the launcher renders it.

@@ -239,38 +239,113 @@ provisioned by the user's own home module.
   source (`users/<user>/published.json`), one entry per system, naming the homes the source
   publishes and holding no store path. It is what a bind reads, so a host binds without evaluating
   the source at all, and a user without one cannot be bound.
-- **signed set** — what a user's signature covers: every file in the source but the members'
-  signatures and serials, since a home's build may read any of it. Signed per user, by a key a host
-  pins for that user, so each member's publish is their own act — but any commit changes every
-  member's signed set, so each re-signs on every publish. A tree changed after signing is unsigned.
-- **publish serial** — the integer `users/<user>/contract.serial`, signed with the tree, that only
-  grows from one publish to the next. A follow refuses a tree whose serial is older than the one the
-  account runs, so an old signed tree put back at the source does not verify its way back in; a
+- **published revision** — the commit of the source a user has published, and what a follow and a
+  greeter build for them. Named on main in `users/<user>/` —
+  `contract.revision` (the commit and the **content hash** of its whole tree), `contract.serial`
+  and `contract.sig` — and signed per user, by a key a host pins for that user, over the user, the
+  serial, the commit and the content hash. The **whole tree** at that commit is what is signed,
+  since a home's build may read any of it. A commit on main that publishes nothing changes no
+  user's published revision, and one user publishing moves only their own. A fetched revision whose
+  tree is not the one signed is refused, by its own message. _Avoid_: "pointer" or "release" as the
+  name for it; "signed set" (the whole working tree, signed as it stood, before 2026-12-10).
+- **content hash** — the sha256 of a listing of every file in a tree (its bytes, whether it is
+  executable, where a symlink points), sorted by path: what a publish signs about its revision,
+  and what a follow is triggered by.
+- **publish serial** — the integer `users/<user>/contract.serial`, signed with the published
+  revision, that only grows from one publish to the next. A follow refuses a publish whose serial is
+  older than the one the account runs, so an old publish put back at the source does not verify its
+  way back in; a
   greeter seat refuses one older than its **walk-up record** for that name.
-- **publish** — the user's act of writing their published index and signing the tree with a new
-  serial, then pushing. Pushing a commit is not publishing: only a signed tree is followed.
+- **publish** — the user's act of committing their published index, signing that commit as their
+  **published revision** with a new serial (`contract-sign`), and pushing that to main. Each
+  user publishes alone. Pushing a commit is not publishing: only a published revision is followed,
+  and a commit nobody signed fails no follow. Usually done by the **publisher**, not by hand.
+- **publisher** — whoever runs `contract-publish` over a users repo — CI, or a service on a host
+  that holds the publishing key — and the only party besides humans that may push to its main. A
+  run brings every user's published revision up to date with main: it publishes each **changed
+  user** and nobody else, so a run after any gap catches up, a missed run costs nothing, and a
+  second run publishes nothing. A changed user who fails stays on their published revision and is
+  named; the others still publish.
+- **changed user** — a user whose rendered index on main's head differs from the one committed at
+  their published revision; or the derivation of any home their index publishes (every system,
+  every mode) differs between the two, both evaluated with the **publish files** set aside; or
+  whose published revision is not in main's history, or who has none. What the publisher
+  publishes. A commit that changes no user's homes or index changes no user, so it publishes
+  nobody — and a publish, which changes only publish files, never makes anybody a changed user, so
+  a second run publishes nothing. A home whose derivation carries the whole source (`self`, or a
+  path into it such as `"${./.}/init.el"`) changes with any other file, so its user is changed by
+  any commit: its build may read that file. _Avoid_: "dirty user", "affected user".
+- **publish files** — what a publish writes in a member's directory and nothing else should:
+  `published.json` and the three `contract.*` files. A change confined to them is never, by
+  itself, a change to anybody's home.
+- **local activation** — a user activating a home they built themselves on one machine, before it
+  is published, through the contract's `contract-activate-local <package>` (a users repo's
+  `just live`). It leaves the contract's **active-home mark**, so it stands on that machine: a
+  follow that builds the same home from their publish finds it the **active home** and activates
+  nothing over it, and a follow of a different publish replaces it — a follow is edge-triggered on
+  what was signed. So a user who changes a home and then pushes it sees it at once where they
+  activated it, and everywhere else once it is published. A home activated by other means
+  (`home-manager switch`) leaves no mark, so it is not recognised. _Avoid_: "hot reload", "live
+  home".
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.
 - **contractPackage** — what a producer publishes per home: the activation script plus a
   `contract-manifest.json` sidecar freezing `{ version, username, packages, mode }`.
-- **follow** — the act that brings a bound account's home up to date: fetch the source's newest
-  tree at its `url`, verify the user's signature against keys the host pins, build the home for the
-  bound mode under the pinned posture, activate it as the user. It runs at boot, at login and on
-  `contract-follow`. Any reason it declines — unreachable, unsigned, the mode no longer published, a
-  failed build — keeps the current home and is a failure, said as one. Also a verb: a host *follows*
-  a user's home. A follow is the first caller of the **home-arrival route**.
+- **follow** — the act that brings a bound account's home up to date: fetch main's head at the
+  source's `url`, verify the user's **published revision** on it against keys the host pins,
+  fetch that revision and check its content hash, build the home for the bound mode under the pinned
+  posture, activate it as the user — when the **edge key** moved and the package is not already the
+  **active home**. It runs at boot, at login and on
+  `contract-follow`; at login it **stages** the home rather than activating it, and at boot it
+  activates only with no session open. Any reason it declines — unreachable, unsigned, the mode no
+  longer published, a failed build — keeps the current home and is a failure, said as one. Also a
+  verb: a host *follows* a user's home. A follow is the first caller of the **home-arrival route**.
+- **staged home** — a home a follow has fetched, verified, built and GC-rooted for a bound account
+  but not activated, because a session is using the home: what a login's follow leaves. It is
+  recorded under the follow's state (`/var/lib/contract-follow/<user>/staged/`) with its own
+  provenance, apart from the **active home**'s (`/var/lib/contract-follow/<user>/provenance`), and
+  activated at a moment no session uses the home — when the user's last session closes, or at boot
+  with nobody logged in — or at once by `contract-follow`, which the user asked for. A follow that
+  finds the account already running the published revision discards it. _Avoid_: "pending home".
+- **last rooted home** — the home a follow last activated for a name, rooted against garbage
+  collection in the follow's state (`/var/lib/contract-follow/<user>/home`). It is the "last home" a
+  failed follow keeps: a follow that finds nothing activated in the account's home — no
+  **active-home mark**; a `/home` on tmpfs, after a reboot — activates it again before fetching,
+  and only then. A host with an ephemeral root must persist the state directory; without it a
+  wiped home stays empty until a follow succeeds.
+- **edge key** — what a follow records once the account runs a home, and activates only when it
+  changes: what was signed (the **content hash**), the bound mode, and this host's **terms** — its
+  builder, the programs its program-scope policy allows and the tier's posture, as SETTINGS, never
+  the store paths of the tools that carry them out. So a commit nobody signed, another user's
+  publish, or a host that only moved its nixpkgs activates nothing, and a home the user activated
+  themselves stands. _Avoid_: keying on the commit, or on the host's build step as a store path
+  (0.2.0).
+- **active home** — the home an account runs now, as the contract knows it: the contractPackage
+  the **active-home mark** names. A contractPackage is the active home when its `activate` is the
+  marked package's, so two builds of one home are one active home. A follow whose built package is
+  already the active home records the publish and its provenance, says it is already following,
+  and activates nothing. _Avoid_: reading it off home-manager's `current-home` — the contract
+  depends on no home-manager, and two signals could disagree.
+- **active-home mark** — `~/.local/state/contract/home`, a link in the account's home to the
+  contractPackage it runs: the active home's ONE signal. Left by whoever activates a home through
+  the contract — the home-arrival route, activating a home or finding it active already, and a
+  **local activation**. A home without it has nothing activated in it, and only then does a follow
+  restore the **last rooted home**.
 - **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
-  arrives by: fetch the source as data → verify the user's signature → refuse an older serial than
+  arrives by: [restore the **last rooted home**, for a follow whose home holds nothing activated]
+  → fetch main's head as data → verify the user's published revision → fetch it and
+  check its content hash → refuse an older serial than
   the name has had, or a key other than the one it was pinned to → check the index still publishes
-  the mode → build under the tier's posture → GC root → activate as the user → program scope →
-  provenance. Its callers hand it only what differs between them: the source, the user, the mode
+  the mode → build under the tier's posture → GC root → activate as the user, unless the package is
+  the active home already → program scope → provenance — or, asked to stage, GC root as the
+  **staged home** and stop. Its callers hand it only what differs between them: the source, the user, the mode
   somebody else decided, the signers, the tier, the fetch attempts and — for a greeter, whose
   account does not exist in advance — a **gate** that admits the person (a walk-up's name, then
   their password) before anything is built or written for the name, and provisions the account
   before activation. Each caller also names where the route keeps its state and how it signs its
   journal lines. A follow and a greeter login are its two callers.
-- **followed home** — a user's home as its source's newest signed tree describes it. The user
+- **followed home** — a user's home as their **published revision** describes it. The user
   accepts a new one by publishing; no host change is involved. Every home is a followed home: a
   bind binds an **account**, never a home. _Avoid_: "latest home", "live home", "pinned home".
 - **pin** — the revision of a source a host's lock names. It decides the **account** (identity,
@@ -407,6 +482,17 @@ present.
   account's home. A host pinning signers for a
   name (`contract.trustedSigners.<user>`) is a third: a trust binding, not a record. Never call a
   walk-up record "a pin".
+- **active home** vs **staged home** vs **last rooted home** — three homes a followed account can
+  have at once, said apart by where each is recorded. The **active home** is what the account RUNS
+  now, by the contract's mark in the home (`~/.local/state/contract/home`), whoever activated it.
+  The **staged home** is one a login's follow built and verified but has NOT activated yet
+  (`/var/lib/contract-follow/<user>/staged/`). The **last rooted home** is the one the route last
+  activated and ROOTED for the name (`/var/lib/contract-follow/<user>/home`) — what it restores
+  when the mark is gone. A local activation makes the active home differ from the last rooted one;
+  a login makes a staged home differ from both. Never call the staged or the rooted home "current".
+- **published revision** vs **pin** — two revisions of the same source, chosen by different
+  parties: the **pin** is the revision the HOST's lock names, and decides the account; the
+  **published revision** is the one the USER signed, and decides the home. Neither moves the other.
 - **user secret** is ambiguous on its own — say *public identity*, *hashedPassword*, or *feature
   secret* (and note the contract handles only the first two).
 - **program scope vs system effects** — do not conflate "the host decides feature grants" with "the
@@ -419,7 +505,7 @@ present.
 - **`contractPackage` vs `activationPackage`** — `contractPackage` is the contract-level
   content-addressed flake output (activation + manifest sidecar); `activationPackage` is
   home-manager's own term for the derivation that activates the home. `contractPackage` wraps it.
-- **the contract version** — ONE number (`version.nix`, owned by release-please). It is the repo's
+- **the contract version** — ONE number (`version.nix`, owned by the release job). It is the repo's
   release version *and* what a manifest declares *and* what `readManifest` refuses a mismatch on.
   There is no separate "wire format" version: a counter over the manifest's field set would gate
   only those fields, while the producer↔consumer agreement is also the activation, the account plan

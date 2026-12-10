@@ -798,7 +798,7 @@ in
     }
     {
       # The committed trees are GENERATED, not hand-typed: each published index is what
-      # `renderPublished` gives for the member it describes. release-please moves each fixture's
+      # `renderPublished` gives for the member it describes. The release job moves each fixture's
       # `version` with the contract's; anything else renamed, regenerate by hand.
       name = "fixtures: the committed source trees' published indexes are the renderer's output";
       ok =

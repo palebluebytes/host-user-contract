@@ -10,7 +10,7 @@
 # change, and so the thing worth asserting about (ADR-0012). There is NO backward-compatibility
 # read: a manifest is produced and consumed through this one module.
 #
-# THE VERSION IS THE CONTRACT'S ONE VERSION — ./version.nix, the release version release-please
+# THE VERSION IS THE CONTRACT'S ONE VERSION — ./version.nix, the release version the release job
 # owns — and compatibility is by MAJOR release rather than exact match, so a package built by an
 # older contract keeps binding until one (ADR-0024).
 #
@@ -21,7 +21,7 @@
 # (Stated here on purpose: ADR-0024 puts it at the point of the decision, and this is that point.)
 { lib }:
 let
-  # The contract's one version, read from the file release-please owns. `writeManifest` stamps it;
+  # The contract's one version, read from the file the release job owns. `writeManifest` stamps it;
   # `readManifest` accepts anything on the same compatibility line. Imported here rather than passed
   # in because this module cannot reach `flake.nix` (a flake's outputs are not an importable
   # expression) and `kit.nix` cannot take a second parameter — the greeter re-imports the kit at

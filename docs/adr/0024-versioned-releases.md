@@ -1,8 +1,10 @@
 # The contract has one version; compatibility is by major release
 
-**Status:** Accepted (2026-08-21). It records a commitment to *consumers* — that this repo publishes
+**Status:** Accepted (2026-08-21); amended 2026-12-10 (#139), when the release job moved from
+release-please on GitHub to knope on the forge runner.
+It records a commitment to *consumers* — that this repo publishes
 a changelogged, tagged surface — and settles what a version means here: there is exactly **one**, it
-is what release-please computes from commit types, and it is also what a manifest declares and what
+is what the release job computes from commit types, and it is also what a manifest declares and what
 a bind refuses a mismatch on.
 
 ## The problem a release version solves here
@@ -21,20 +23,20 @@ So the deliverable is the **CHANGELOG**, and the tag is a cheap by-product of pr
 
 ## The decision
 
-Conventional Commits on `main` drive [release-please](https://github.com/googleapis/release-please),
-which keeps a standing release PR carrying the computed bump and the generated changelog, and cuts
-the tag and GitHub Release when that PR merges. Configuration is `release-please-config.json` +
-`.release-please-manifest.json` at the root; the job is
-[`.github/workflows/release-please.yml`](../../.github/workflows/release-please.yml). The version
-itself lives in [`version.nix`](../../version.nix) — one annotated line release-please rewrites.
+Conventional Commits on `main` drive the release job, which keeps a standing release PR carrying
+the computed bump and the generated changelog, and tags the release when that PR merges. The
+version itself lives in [`version.nix`](../../version.nix) — one annotated line the job rewrites.
+The tool is [knope](https://knope.tech), configured in `knope.toml`, run by
+`.forgejo/workflows/release.yml` on the forge runner; see
+[the tool below](#the-release-job-is-knope-on-the-forge-runner) for why.
 
 ### The version's compatibility digit means "breaking", and nothing else
 
-`bump-minor-pre-major` is on, so pre-1.0 a breaking change bumps the **minor** — the minor stands in
-for the major until 1.0. `bump-patch-for-minor-pre-major` is **also** on, so an ordinary `feat:`
-bumps the **patch**.
+Pre-1.0 a breaking change bumps the **minor** — the minor stands in for the major until 1.0 — and
+an ordinary `feat:` bumps the **patch**. (Under release-please these were its
+`bump-minor-pre-major` and `bump-patch-for-minor-pre-major` knobs; knope does both by default.)
 
-The second knob was rejected at first, on the grounds that rendering every feature as a patch
+The feature-as-patch rule was rejected at first, on the grounds that rendering every feature as a patch
 understates it. That reasoning was wrong once the version became load-bearing: the compatibility
 digit has to mean *breaking* and nothing else, or a feature that breaks nothing would invalidate
 every published package. **The version answers "can I still use this?"; the CHANGELOG answers "what
@@ -68,9 +70,10 @@ the leftmost non-zero component:
 | `0.3.9` | `0.4.0` | `0.3` vs `0.4` | refused |
 
 **A package built by an older contract keeps working until a major release.** A fix, a feature or a
-docs typo moves the patch and invalidates nothing — which is what makes it acceptable that *every*
-conventional commit eventually cuts a release (`strategies/base.ts` skips only when there are no
-conventional commits at all, and `hidden: true` suppresses a changelog section, not the bump).
+docs typo moves the patch and invalidates nothing — which is what makes it acceptable that every
+`feat` and `fix` cuts a release. (A `docs`, `perf` or `refactor` commit is listed in the changelog
+but cuts none on its own: knope bumps only for a fix, a feature or a break. release-please also
+released on those; nothing here depended on it.)
 
 An exact-match gate was implemented before this and rejected: it made every release, including a
 docs typo, refuse every already-published package. It is only defensible if you never intend to keep
@@ -89,22 +92,52 @@ builds that from the source's own lock, so its manifest is written by the contra
 pins. A user stays on a host's line by updating their own contract and publishing again; a host on
 a newer line refuses the home by name until they do, and keeps the one the account runs.
 
-### Release-please keeps the fixtures in step, and the check fails loudly if it does not
+### The release job keeps the fixtures in step, and the check fails loudly if it does not
 
 `conformance/contract-package.nix` byte-compares the two committed fixture manifests against
 `writeManifest`'s output, to attest the fixtures are generated rather than hand-typed. Those
 manifests must also carry the *live* version, or `readManifest` would refuse them and every bind
 test would fail. So the version inside them has to move on every release.
 
-`extra-files` therefore names three files, not one: `version.nix` via the generic updater, and both
-fixture manifests via the `json` updater at `$.version`. All three move in the same release PR. The
-fixtures stay byte-identical because release-please's `jsonStringify` detects the compact
-formatting's empty indent and `JSON.parse`→`stringify` preserves Nix's sorted key order — verified
-against the real updater's logic before adopting it.
+`knope.toml`'s `versioned_files` therefore names `version.nix`, both fixture manifests and every
+committed `published.json` (whose `version` `readPublished` gates on the same way), each by a regex
+over its version string. All of them move in the same release PR. A regex replaces only the
+digits, so the compact fixture manifests stay byte-identical to `writeManifest`'s output and the
+pretty-printed indexes keep their layout.
 
-If release-please ever fails to update one of them, the byte-equality assertion fails on `main`. That
+If the release job ever fails to update one of them, the equality assertion fails on `main`. That
 is a loud, self-correcting failure — a red build and one regeneration command — rather than a silent
-drift, which is why the attestation is worth keeping in this shape.
+drift, which is why the attestation is worth keeping in this shape. knope adds a second guard: it
+reads the version from every file it moves and refuses to run when they disagree.
+
+### The release job is knope on the forge runner
+
+Until 0.2.0 the job was [release-please](https://github.com/googleapis/release-please) on GitHub.
+It edits GitHub directly, and GitHub became a push mirror of the forge (Forgejo): a mirror must not
+originate branches, tags or PRs, because the next mirror push deletes them. So the job moved to the
+forge's Forgejo Actions runner (#139), and with it to [knope](https://knope.tech), which speaks
+Forgejo through its Gitea API and is the tool the operator's other forge repo chose for the same
+job. It keeps every rule above:
+
+- **The bump.** Before 1.0 knope bumps a break as the minor and a `feat:` as the patch, which is
+  this record's rule without configuration. Proven by a dry run over the commits since 0.2.0, which
+  hold two `feat!:` commits: it computes 0.3.0, what release-please would have.
+- **One version, moved together** — `versioned_files`, as above.
+- **A generated `CHANGELOG.md`.** Breaking changes, features and fixes, plus `perf`, `refactor` and
+  `docs` as extra sections; `test`, `chore`, `ci`, `build` and `style` stay out. knope writes a
+  plainer heading (`## 0.3.0 (date)`, no compare link) under release-please's old sections.
+- **A tag.** Merging the release PR makes the next push to `main` tag `v<version>` and create the
+  Forgejo release; the tag reaches GitHub through the push mirror. release-please's tags were
+  `host-user-contract-v<version>`, which knope cannot read; the job aliases them to `v<version>`
+  inside its own clone, so no old release is re-tagged on the forge.
+
+Two knope gaps are covered by the job, not by configuration. Its `CreatePullRequest` step finds an
+existing PR by GitHub's `owner:branch` head filter, which Forgejo does not understand, so
+`ci/release-pr.sh` opens or updates the PR instead. And `prepare-release` exits non-zero when
+nothing is releasable, which the job treats as success.
+
+The job runs as a `release-bot` user, through the `RELEASE_TOKEN` secret: a token with write access
+to this repository. Run by hand, it is a dry run by default.
 
 ### There is no `stateVersion`, and that is a decision
 
@@ -134,8 +167,8 @@ because the greeter re-imports `kit.nix` at runtime with only `lib` in hand
 ([0020](0020-runtime-evaluates-the-kernels.md)) — a second parameter would break a seat at login. So
 the version lives in a plain `version.nix` that both `flake.nix` and `manifest.nix` import. (`nixfmt`
 was checked against the annotation: it round-trips unchanged, so the formatter and the bot do not
-fight.) There is no `version.txt` — under manifest mode the source of truth is
-`.release-please-manifest.json`.
+fight.) There is no `version.txt`: knope reads the version from the files it moves, and refuses to
+run if they disagree.
 
 **An exact-version gate.** Implemented before the compatibility rule, on the premise that this
 contract owes nobody backward compatibility. It does — up to a major release — and an exact match
@@ -166,11 +199,11 @@ tooling could. But [0022](0022-oracle-and-reference-fleets.md) frames them as or
 contract, not independently consumable products, and giving them version numbers would imply a
 consumer contract they do not offer. One version, root only.
 
-**Running the CI matrix on the release PR.** The PR is opened with the default `GITHUB_TOKEN`, which
-by design does not trigger other workflows, and a personal access token would be needed to change
-that. It is not worth one: the matrix boots NixOS VMs and needs KVM, the release PR edits only
-`CHANGELOG.md`, the `flake.nix` version line and the manifest JSON — files no check reads — and the
-commits underneath already went green on `main`.
+**Gating the release PR on the CI matrix.** CI on the forge reports and gates nothing (palimpsest
+ADR-0054): the x86 lane is a laptop that may be off for days, and the release PR edits only
+`CHANGELOG.md`, `version.nix` and the version fields of committed JSON, which the checks compare
+against the version they read. The checks run on the PR like any other; a red one is a signal, not a
+lock.
 
 **Calendar versioning (`26.11`), to match the ecosystem.** nixpkgs (`.version`) and home-manager
 (`release.json`) both do it, and home-manager has *no git tags at all* — consumers pin the

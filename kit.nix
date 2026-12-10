@@ -106,7 +106,7 @@ let
   # folding them in would make that file's own header false (issues #87, #91).
   claimReport = import ./claim-report.nix { inherit lib diag; };
 
-  # The PUBLISHED INDEX and the signed set (./published.nix), and FOLLOWING (./follow.nix).
+  # The PUBLISHED INDEX and the published revision (./published.nix), and FOLLOWING (./follow.nix).
   published = import ./published.nix {
     inherit lib manifest modeRegistry;
     inherit (identityJson) identityFile;
@@ -163,8 +163,9 @@ let
       ;
     inherit (posture) tier1EvalConfig;
     inherit (identityJson) identityFields;
-    # The member layout, the signed set's verifier, the lock's schemes and the default builder —
-    # shared with following, so a walk-up login and a followed home agree on all four (ADR-0011).
+    # The member layout, the published revision's verifier, the lock's schemes and the default
+    # builder — shared with following, so a walk-up login and a followed home agree on all four
+    # (ADR-0011).
     inherit published follow;
   };
 in
@@ -306,9 +307,12 @@ in
     # signatures, and why they are one file).
     inherit (claimReport) mkClaimReport mkProofPrelude;
 
-    # mkSourceTools `pkgs` → `{ sign; verify; }`: the producer's `contract-sign <user> <key>`, which
-    # signs a member's published directory, and the `contract-verify` a follower runs. One file
-    # owns both, so they cannot hash different sets (ADR-0011).
+    # mkSourceTools `pkgs` → `{ sign; verify; publish; activateLocal; }`: the producer's
+    # `contract-sign <user> <key> [<rev>]`, which signs a member's published revision; the
+    # publisher's `contract-publish <key>`, which publishes every changed user on main; the
+    # `contract-verify` a follower runs; and `contract-activate-local <package>`, a user's local
+    # activation, which a follow of the same home recognises. One file owns them all, so they cannot
+    # hash a tree, or mark a home, differently (ADR-0011).
     inherit (follow) mkSourceTools;
   };
 
@@ -323,7 +327,7 @@ in
     # The steps a follow and a greeter login share — fetch, build, activate (./follow.nix). Internal
     # because a host reaches them only through a bind or the greeter; exposed so the follow VM can
     # drive the fetch step on its own and prove it consults no registry.
-    inherit (follow) mkHomeTools;
+    inherit (follow) mkHomeTools mkHomeArrival;
     # The posture's own shell (lock schemes, on-host lock refusal, tier dispatch), exposed so the
     # suite can drive it table-first rather than only through a VM's build.
     inherit posture;

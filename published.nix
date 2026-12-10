@@ -1,21 +1,32 @@
-# The PUBLISHED INDEX and the SIGNED SET — the single owner of what a published source carries and
-# which of its files a signature covers (ADR-0011). Like ./manifest.nix for the contractPackage,
-# this module owns the SCHEMA: the producer renders through it, a bind reads through it, and the
-# signing tools hash through it, so no consumer spells a field, a filename or the file list itself.
+# The PUBLISHED INDEX and the PUBLISHED REVISION — the single owner of what a published source
+# carries and what a signature covers (ADR-0011, ADR-0019). Like ./manifest.nix for the
+# contractPackage, this module owns the SCHEMA: the producer renders through it, a bind reads
+# through it, and the signing tools hash through it, so no consumer spells a field, a filename or
+# the content hash itself.
 #
-# A published source is a users repo whose member directory `users/<user>/` carries three files
-# beside `identity.json` and `user.nix`:
+# A published source is a users repo whose member directory `users/<user>/` carries, on main, four
+# files beside `identity.json` and `user.nix`:
 #
-#   published.json   the binding index as DATA — per system, the modes the user runs in, their
-#                    parameters, what the user excluded there, and which homes the repo publishes.
-#                    A host binds the ACCOUNT from it without evaluating a line of the user's Nix.
-#   contract.serial  the publish's serial: an integer that only grows, one per publish of this user.
-#   contract.sig     an SSH signature (namespace `contract`, principal = the username) over the
-#                    serial and the signed set below. What a follower verifies before it builds
-#                    anything; the serial is what lets it refuse an OLDER signed tree.
+#   published.json     the binding index as DATA — per system, the modes the user runs in, their
+#                      parameters, what the user excluded there, and which homes the repo
+#                      publishes. A host binds the ACCOUNT from it without evaluating a line of the
+#                      user's Nix.
+#   contract.revision  the user's PUBLISHED REVISION: the commit a follower builds, and the content
+#                      hash of the tree at that commit, `<rev> <content-hash>` on one line.
+#   contract.serial    the publish's serial: an integer that only grows, one per publish of this
+#                      user.
+#   contract.sig       an SSH signature (namespace `contract`, principal = the username) over the
+#                      user, the serial, the revision and its content hash. What a follower verifies
+#                      before it fetches the revision; the serial is what lets it refuse an OLDER
+#                      publish.
+#
+# The last three NAME the published revision: they live on main's head, and they change only when
+# this user publishes. A commit nobody signed leaves every user's published revision where it was,
+# and one user's publish leaves every other user's.
 #
 # The index holds no store path. A home is never named by it: a follower builds the home from the
-# signed tree it verified, so publishing builds nothing and the index cannot disagree with a home.
+# published revision it verified, so publishing builds nothing and the index cannot disagree with
+# a home.
 {
   lib,
   manifest,
@@ -30,10 +41,22 @@ let
   fileName = "published.json";
   sigFileName = "contract.sig";
   serialFileName = "contract.serial";
+  revisionFileName = "contract.revision";
 
-  # The member directory of `user` inside a published source, relative to its root. A source is
-  # laid out as `mkMembers` reads it, so a host finds a person where the producer found them.
-  memberDirOf = user: "users/${user}";
+  # The directory the member directories lie in, and the member directory of `user`, both relative
+  # to a published source's root. A source is laid out as `mkMembers` reads it, so a host finds a
+  # person where the producer found them.
+  membersDir = "users";
+  memberDirOf = user: "${membersDir}/${user}";
+
+  # The PUBLISH FILES: what a publish writes in a member's directory, and nothing else does. A
+  # publisher never counts a change to them as a change to a user (`contract-publish`).
+  publishFileNames = [
+    fileName
+    revisionFileName
+    serialFileName
+    sigFileName
+  ];
 
   # THE VERSION GATE, as the message it refuses with — or null when `raw` is on this contract's
   # line. One spelling for the eval-time read (`readPublished`) and the runtime one (`whyNoHome`),
@@ -99,46 +122,75 @@ let
 in
 {
   publishedFileName = fileName;
-  inherit memberDirOf;
+  inherit membersDir memberDirOf publishFileNames;
   # Where `user`'s files sit in a source, relative to its root — the paths every reader of a
   # published source needs, so none of them assembles one from the parts.
   publishedIndexOf = user: "${memberDirOf user}/${fileName}";
   signatureOf = user: "${memberDirOf user}/${sigFileName}";
   serialOf = user: "${memberDirOf user}/${serialFileName}";
+  revisionOf = user: "${memberDirOf user}/${revisionFileName}";
   identityOf = user: "${memberDirOf user}/${identityFile}";
 
-  # THE SIGNED SET, as the shell fragment that lists it: every file in the source but the members'
-  # signatures and serials, one line each, sorted by path — a regular file by its sha256 and whether
-  # it is executable, a symlink by its target, since repointing a link changes what a build reads
-  # as surely as editing a file. THE WHOLE TREE, because a home's
-  # build can read any of it — a shared module, an overlay, another member's directory through
-  # `mkMembers` — and a file it reads that nobody signed is a way in for whoever can push. The cost:
-  # any commit changes every member's signed set, so a repo with several members signs each of
-  # them on every publish. Shared verbatim by the signer and the verifier, which is the whole reason
-  # it is here — two spellings of the list would be two signatures that never verify.
+  # THE CONTENT HASH of a tree, as the shell fragment that prints it: the sha256 of a listing of
+  # every file in the tree, one line each, sorted by path — a regular file by its sha256 and whether
+  # it is executable, a symlink by its target, since repointing a link changes what a build reads as
+  # surely as editing a file. THE WHOLE TREE, because a home's build can read any of it — a shared
+  # module, an overlay, another member's directory through `mkMembers` — and a file it reads that
+  # nobody signed is a way in for whoever can push (ADR-0019). Shared verbatim by the signer and the
+  # verifier, which is the whole reason it is here: two spellings would be two hashes that never
+  # agree.
   #
-  # Run from the source root. In a git working tree (the producer's) it lists what a commit of the
-  # tree would hold — tracked files plus untracked ones git does not ignore, which is what `git add
-  # -A` commits — so an ignored build result or editor file is not signed into a tree the follower
-  # never fetches. A fetched source has no `.git`, and every file in it is listed.
-  signedSetScript = ''
-    {
-      if [ -d .git ]; then
-        git ls-files -z --cached --others --exclude-standard
-      else
-        find . \( -type f -o -type l \) -print0 | sed -z 's|^\./||'
-      fi
-    } | while IFS= read -r -d "" f; do
-      case "$f" in
-        .git/* | ${sigFileName} | */${sigFileName} | ${serialFileName} | */${serialFileName}) continue ;;
+  # Run from the root of a tree with no `.git`: a fetched revision, or one `materialize` wrote out.
+  # Nothing is left out — the `contract.*` files the tree carries from earlier publishes are content
+  # like any other, and a later publish moves them only on a later commit.
+  contentHashScript = ''
+    find . \( -type f -o -type l \) -print0 | sed -z 's|^\./||' |
+      while IFS= read -r -d "" f; do
+        if [ -L "$f" ]; then
+          printf 'link %s %s\n' "$(readlink "$f")" "$f"
+        elif [ -f "$f" ]; then
+          if [ -x "$f" ]; then kind="exec"; else kind="file"; fi
+          printf '%s %s %s\n' "$kind" "$(sha256sum <"$f" | cut -d' ' -f1)" "$f"
+        fi
+      done | LC_ALL=C sort -k3 | sha256sum | cut -d' ' -f1
+  '';
+
+  # MATERIALIZE, as the shell function body `materialize <rev> <dir>`: write the tree of commit
+  # `rev` of the git repository at $PWD into the empty directory `dir`, exactly as a fetch of that
+  # revision hands it to a follower — each blob's raw bytes, with no checkout filter, line-ending
+  # conversion or export attribute applied (Nix applies none), the executable bit and symlinks as
+  # committed, and a submodule left out (Nix fetches none). Works from any work tree of the repo,
+  # a linked worktree included, and nothing untracked or ignored in it can reach `dir`.
+  materializeScript = ''
+    git ls-tree -r -z --full-tree "$1" | while IFS= read -r -d "" entry; do
+      path=''${entry#*$'\t'}
+      read -r mode _ object <<<"''${entry%%$'\t'*}"
+      case "$mode" in
+        100644 | 100755 | 120000) mkdir -p "$2/$(dirname "$path")" ;;
+        *) continue ;;
       esac
-      if [ -L "$f" ]; then
-        printf 'link %s %s\n' "$(readlink "$f")" "$f"
-      elif [ -f "$f" ]; then
-        if [ -x "$f" ]; then kind="exec"; else kind="file"; fi
-        printf '%s %s %s\n' "$kind" "$(sha256sum <"$f" | cut -d' ' -f1)" "$f"
-      fi
-    done | LC_ALL=C sort -k3
+      case "$mode" in
+        120000) ln -s "$(git cat-file blob "$object")" "$2/$path" ;;
+        *) git cat-file blob "$object" >"$2/$path" ;;
+      esac
+      if [ "$mode" = 100755 ]; then chmod +x "$2/$path"; else :; fi
+    done
+  '';
+
+  # A REVISION, as the shell function body `is_revision <rev>`: a full git commit id — 40 hex digits
+  # (SHA-1) or 64 (SHA-256) — and nothing else. The one test of what may name a published revision,
+  # for the verifier reading `contract.revision` and the fetcher handed one alike.
+  isRevisionScript = ''
+    case "$1" in "" | *[!0-9a-f]*) return 1 ;; esac
+    [ "''${#1}" -eq 40 ] || [ "''${#1}" -eq 64 ]
+  '';
+
+  # THE SIGNED PAYLOAD, as the shell function body `payload <user> <serial> <rev> <content>`: what
+  # a signature covers. The user, so a signature copied into another member's directory signs
+  # nothing there; the serial, so an older publish is told apart; the published revision and the
+  # content hash of its tree, so the follower builds exactly what was signed.
+  payloadScript = ''
+    printf 'contract-user %s\ncontract-serial %s\ncontract-revision %s\ncontract-content %s\n' "$1" "$2" "$3" "$4"
   '';
 
   # renderPublished: the index for ONE member, from the producer's own per-system binding entries

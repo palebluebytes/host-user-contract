@@ -1,0 +1,81 @@
+# CI: every flake check in the three targets that make up "all of it" (AGENTS.md), the contract and
+# the two reference fleets, as two lanes on the fleet's own runners (palimpsest ADR-0054):
+#
+#   aarch64  runs-on aarch64-kvm   rk1a, always on           checks.aarch64-linux
+#   x86_64   runs-on x86_64-kvm    sawtoothShark, on-demand  checks.x86_64-linux
+#
+# A lane is a capability label, never a hostname, so another host can serve one with no change
+# here. The x86_64 lane is the one that builds the GUI homes and the reference host fleet, which
+# exist for x86_64 only.
+#
+# CI REPORTS; IT GATES NOTHING. Results are commit statuses, and no branch protection reads them.
+# The x86 lane runs on a laptop, so an x86 status can sit pending for days: that is the expected
+# state, not a fault. Red on `main` is the signal.
+#
+# A RUNNER'S RESULT IS NOT PROOF ON ITS OWN. rk1a has a dormant DRAM defect: a check that fails only
+# on the aarch64 lane is re-run on another host before it is believed.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Run only checks whose <target>#<name> contains this substring (blank = all)"
+        type: string
+        default: ""
+
+# Only the newest commit per ref runs: a laptop that wakes after a weekend of pushes runs the tip,
+# not the backlog.
+concurrency:
+  group: checks-${{ forgejo.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aarch64:
+    runs-on: aarch64-kvm
+    steps:
+      # No `uses: actions/checkout`: the runners use the host executor, so there is no node. A
+      # plain fetch with the job's own token does the same.
+      - name: checkout
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf src && git init -q src && cd src
+          # The header goes in through git's environment, not `-c`: argv is world-readable via
+          # /proc/<pid>/cmdline, and this runs on a fleet host.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x:%s' "$TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git fetch -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_REF"
+          git checkout -q "$GITHUB_SHA"
+      - name: checks.aarch64-linux
+        working-directory: src
+        env:
+          ONLY: ${{ inputs.only }}
+        run: ci/run-checks.sh aarch64-linux
+
+  x86_64:
+    runs-on: x86_64-kvm
+    steps:
+      - name: checkout
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf src && git init -q src && cd src
+          # The header goes in through git's environment, not `-c`: argv is world-readable via
+          # /proc/<pid>/cmdline, and this runs on a fleet host.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x:%s' "$TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git fetch -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_REF"
+          git checkout -q "$GITHUB_SHA"
+      - name: checks.x86_64-linux
+        working-directory: src
+        env:
+          ONLY: ${{ inputs.only }}
+        run: ci/run-checks.sh x86_64-linux

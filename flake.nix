@@ -6,7 +6,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      # The contract version. Single-sourced in ./version.nix, which release-please owns and
+      # The contract version. Single-sourced in ./version.nix, which the release job owns and
       # `manifest.nix` also imports — see that file for why it is not inlined here.
       version = import ./version.nix;
       kit = import ./kit.nix { inherit (nixpkgs) lib; };
@@ -148,7 +148,6 @@
           inherit system;
           inherit (self.lib) mkSourceTools;
           inherit (kit.internal) contractVersion published;
-          inherit (kit.internal.published) signedSetScript;
         };
 
         # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed
@@ -161,7 +160,19 @@
           greeterModule = self.nixosModules.greeter;
           inherit system;
           inherit (self.lib) mkSourceTools;
-          inherit (kit.internal) contractVersion;
+          inherit (kit.internal) contractVersion published;
+        };
+
+        # A walk-up's source never fetches with the host's credentials (ADR-0011, ADR-0018): a tree
+        # whose lock names a private repository root's SSH identity reads is refused, and nothing of
+        # that repository reaches the store.
+        greeter-host-credentials = import ./conformance/host-credentials-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          greeterModule = self.nixosModules.greeter;
+          inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion published;
         };
 
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
@@ -269,7 +280,7 @@
 
       # Dev shell: the project's tools (`nix develop`). Formatting (treefmt + the per-language
       # formatters) and linting (statix/deadnix for Nix, ruff for Python, shellcheck for shell), plus
-      # gh for the issue tracker. The shellHook points git at the committed pre-commit hook.
+      # tea for the forge issue tracker. The shellHook points git at the committed pre-commit hook.
       devShells = forAllSystems (
         system:
         let
@@ -278,7 +289,11 @@
         {
           default = p.mkShellNoCC {
             packages = [
-              p.gh
+              p.tea
+              # The release job (knope.toml, docs/adr/0024) and its PR script.
+              p.knope
+              p.jq
+              p.curl
               p.treefmt
               p.nixfmt
               p.ruff

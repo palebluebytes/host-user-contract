@@ -1,7 +1,7 @@
 # The host is the sole trust anchor: pinned signers and a pinned eval posture
 
-**Status:** Accepted (2026-08-20). Two applications of one rule to
-[0018](0018-greeter-runtime-flow.md)'s tiers.
+**Status:** Accepted (2026-08-20, revised 2026-12-10: the signed payload). Two applications of
+one rule to [0018](0018-greeter-runtime-flow.md)'s tiers.
 
 > **A repo cannot vouch for itself.**
 
@@ -27,14 +27,21 @@ The terms stay distinct, and conflating them was the original error:
 | `trustedSigners` | the **host** | the tier-1 signing authority |
 | `identity.trustedKeys` | the **repo** | SSH **login** keys, realized as `authorizedKeys` |
 
-A signature covers one member's **signed set** — every file in the source but the members'
-signatures and serials, together with that member's **publish serial** — and is checked by one
-verifier on both paths. The whole tree, because a home's build may read any of it: a shared module,
-an overlay, another member's directory. A file the build reads that nobody signed would be a way in
-for anyone who can push. The serial only grows, so a follower refuses an older signed tree put back
-at the source: a signature never expires, and without it a rollback would verify. The greeter checks
-it too: a seat keeps a **walk-up record** per name and refuses a returning walk-up's tree older than
-the one it last accepted ([0031](0031-a-seat-remembers-its-walk-ups.md)). A host pins keys **per principal**
+A signature covers one member's **published revision**: the member's name, their **publish
+serial**, a commit of the source, and the **content hash** of the whole tree at that commit — every
+file, by its bytes, whether it is executable, and where its symlinks point. It is checked by one
+verifier on both paths, which also tells apart *no signature for this user* and *signed, but the
+tree fetched at that revision is not the one signed*. The whole tree, because a home's build may
+read any of it: a shared module, an overlay, another member's directory. A file the build reads
+that nobody signed would be a way in for anyone who can push. A fixed revision, because a tree
+signed as it stood on main was invalidated by the next commit to main, anyone's: the published
+revision stays put while main moves, so an unsigned push fails no follow and one member's publish
+leaves every other member's standing (revised 2026-12-10, [0011](0011-prebuilt-binding-mode.md)).
+The name, because a signature copied into another member's directory must sign nothing there. The
+serial only grows, so a follower refuses an older publish put back at the source: a signature never
+expires, and without it a rollback would verify. The greeter checks it too: a seat keeps a
+**walk-up record** per name and refuses a returning walk-up's publish older than the one it last
+accepted ([0031](0031-a-seat-remembers-its-walk-ups.md)). A host pins keys **per principal**
 (`contract.trustedSigners.<user>`), which a followed home ([0011](0011-prebuilt-binding-mode.md))
 and a greeter login both honour; a greeter seat may also pin keys that publish for **any** name
 (`contract.greeter.trustedSigners`), because a walk-up seat cannot know its users in advance. A name
