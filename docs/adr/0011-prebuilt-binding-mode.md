@@ -109,6 +109,13 @@ repo they control; that adds nothing to what write access already gave them.
   gives the same accounts and the newest signed home. Rollback is the user's: publish an older tree.
 - **Following needs the source reachable.** A private source needs a host credential to fetch — a
   read-only deploy key, say — and how a host gets read access is the host's business.
+- **The publishing key can read whatever that credential reads.** A follow fetches the source's
+  lock inputs as root, with the same credentials it fetched the source with, and the lock is the
+  publisher's to write. So whoever holds the publishing key can lock any repository the host's
+  credential reaches and have it copied into the store, where every account on the host can read
+  it. Give a host a credential that reads the users repo and nothing else — a deploy key for that
+  one repository, never root's own SSH identity or a token for the whole forge. A greeter has no
+  such trade-off: it fetches with no credentials at all.
 - **A host cannot force a security patch onto a user's packages.** A nixpkgs CVE is fixed by the
   user updating their own lock and publishing; automating that is the producer's discipline, not a
   structural guarantee.
@@ -141,7 +148,9 @@ repo they control; that adds nothing to what write access already gave them.
   - **It may trust keys for any name**, and the route then pins a name to the first such key that
     publishes it; a follow verifies only keys the host pins for that principal.
   - **It fetches what a stranger typed**: only a source anyone could reach, with none of the
-    host's credentials, and it tries once, because a person is waiting and can try again.
+    host's credentials — for the source and for every input its lock names, so a `git+ssh:`
+    input never reaches a repository root's SSH identity reads — and it tries once, because a
+    person is waiting and can try again.
   - **Its account may be new.** An account that does not exist runs no home, so the route
     activates one for it even when the name's record says the same tree was activated before.
 
