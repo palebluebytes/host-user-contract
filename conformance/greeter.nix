@@ -68,6 +68,7 @@ let
         nativeBuildInputs = [
           authScript
           pkgs.openssh
+          pkgs.git
           (mkSourceTools pkgs).sign
           (mkSourceTools pkgs).verify
         ];
@@ -125,9 +126,12 @@ let
         fi
 
         # --- Tier 1: the member must be PUBLISHED by a key that governs the name ---
-        # A published source: the member's directory with its index, the root flake.nix and
-        # flake.lock, and the member's signature over that signed set — made by the producer's own
-        # `contract-sign`, and checked by the shared `contract-verify` the route runs.
+        # A published source: a git repository holding the member's directory with its index, the
+        # root flake.nix and flake.lock, and the member's published revision, signed — made by the
+        # producer's own `contract-sign`, and checked by the shared `contract-verify` the route
+        # runs. What the verifier answers about the tree itself is ./published-revision.nix's.
+        export GIT_AUTHOR_NAME=p GIT_AUTHOR_EMAIL=p@example.invalid \
+          GIT_COMMITTER_NAME=p GIT_COMMITTER_EMAIL=p@example.invalid
         ssh-keygen -q -t ed25519 -N "" -C trusted -f trusted
         ssh-keygen -q -t ed25519 -N "" -C attacker -f attacker
         ssh-keygen -q -t ed25519 -N "" -C pinned -f pinned
@@ -136,8 +140,9 @@ let
         cp ${emptyIndex} signed/users/${portableName}/published.json
         echo '{ outputs = _: { }; }' > signed/flake.nix
         echo '{}' > signed/flake.lock
-        (cd signed && contract-sign ${portableName} ../trusted)
+        git init -q -b main signed && git -C signed add -A && git -C signed commit -q -m tree
         cp -r signed bypin
+        (cd signed && contract-sign ${portableName} ../trusted)
         (cd bypin && contract-sign ${portableName} ../pinned)
         fp() { ssh-keygen -lf "$1.pub" | cut -d' ' -f2; }
         # The files a seat renders: keys for ANY name (`*`), keys pinned PER PRINCIPAL, or both.
@@ -147,10 +152,11 @@ let
         printf 'somebody-else %s\n' "$(cat trusted.pub)" > other-principal-signers
         { cat trusted-signers; printf '${portableName} %s\n' "$(cat pinned.pub)"; } > pinning
 
-        # The verifier answers `<serial> <digest> <key> <governed>`: what to hold the name to.
+        # The verifier answers `<serial> <revision> <content> <key> <governed>`: what to hold the
+        # name to.
         verified() { # <tree> <signers> <expected key> <expected governed>
           answer=$(contract-verify "$1" ${portableName} "$2") || { echo "FAIL: $1 by $2 was refused" >&2; exit 1; }
-          read -r s _ k g <<<"$answer"
+          read -r s _ _ k g <<<"$answer"
           [ "$s $k $g" = "$(cat "$1/users/${portableName}/contract.serial") $3 $4" ] || { echo "FAIL: $1 by $2 answered '$answer'" >&2; exit 1; }
         }
         refused() { # <what> <tree> <signers>
@@ -177,10 +183,6 @@ let
 
         echo "# tier1: no signature at all ⇒ rejects"
         refused "an unsigned repo" "$src" trusted-signers
-
-        echo "# tier1: a change to the member after signing ⇒ rejects (pushing is not publishing)"
-        echo unsigned > signed/users/${portableName}/later
-        refused "a member changed after signing" signed trusted-signers
 
         echo "eval-free auth flow OK" ; touch $out
       '';

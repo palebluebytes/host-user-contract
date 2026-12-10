@@ -31,9 +31,6 @@
   greeterModule,
   # The producer's `contract-sign`, so the fixture is PUBLISHED exactly as a users repo publishes.
   mkSourceTools,
-  # The signed set's own listing (./published.nix), for the one fixture `contract-sign` will not
-  # make: a member signed with no index.
-  signedSetScript,
   # The live contract version, for the homes' manifests (read through `readManifest`).
   contractVersion,
   # The published index's owner (./published.nix): the fixture's index is rendered through it.
@@ -129,57 +126,44 @@ let
     }
   );
 
-  # The fetched "user repo", PUBLISHED (ADR-0011): flake.nix + its lock (so archive does not
-  # regenerate one and change the signed tree) + the member's directory — identity.json
-  # (username + a known hashedPassword) and published.json — + the member's contract.sig over their
-  # signed set, made by the producer's own `contract-sign`. Signed by the harness's Tier-1 trust
-  # anchor (`signer`), whose public key the seat pins for this principal below.
-  userRepo =
-    pkgs.runCommand "bind-loop-user-repo"
+  # The fetched "user repo", PUBLISHED (ADR-0011): a git repository holding flake.nix + its lock
+  # (so archive does not regenerate one and change the built tree) + the member's directory —
+  # identity.json (username + a known hashedPassword) and published.json — and, on top, the
+  # member's published revision, signed by the producer's own `contract-sign`. Signed by the
+  # harness's Tier-1 trust anchor (`signer`), whose public key the seat pins for this principal
+  # below. Served from the store as a bare repository, as a forge serves one.
+  repo = import ./published-repo.nix { inherit pkgs mkSourceTools published; };
+  repos =
+    pkgs.runCommand "bind-loop-repos"
       {
-        nativeBuildInputs = [
-          pkgs.coreutils
-          pkgs.perl
-          (mkSourceTools pkgs).sign
-        ];
+        nativeBuildInputs = repo.nativeBuildInputs ++ [ pkgs.perl ];
       }
       ''
-        mkdir -p "$out/users/${username}"
-        cp ${fixtureFlake} "$out/flake.nix"
-        cp ${fixtureLock} "$out/flake.lock"
+        ${repo.functions}
+        w=$TMPDIR/work
+        mkdir -p "$w/users/${username}"
+        cp ${fixtureFlake} "$w/flake.nix"
+        cp ${fixtureLock} "$w/flake.lock"
 
         hash=$(perl -e 'print crypt($ARGV[0], $ARGV[1])' '${password}' '$6$bindloopsalt$')
         printf '{"username":"%s","name":"Bind Loop User","email":"alice@example.invalid","hashedPassword":"%s"}\n' \
-          '${username}' "$hash" > "$out/users/${username}/identity.json"
-        cp ${pkgs.writeText "published.json" publishedIndex} "$out/users/${username}/published.json"
+          '${username}' "$hash" > "$w/users/${username}/identity.json"
+        cp ${pkgs.writeText "published.json" publishedIndex} "$w/users/${username}/published.json"
 
         install -m600 ${signer}/key "$TMPDIR/key"
-        # `--unchecked`: a build sandbox has no store to evaluate the published homes in; the homes
-        # are plain store paths, with nothing that could need import-from-derivation.
-        (cd "$out" && contract-sign --unchecked ${username} "$TMPDIR/key")
+        mkdir $out
+        repo_publish "$w" ${username} "$TMPDIR/key"
+        repo_serve "$w" $out/user.git
+
+        # The same member, signed but with NO published index — what a hand-rolled signer could
+        # produce, since `contract-sign` refuses to. The signature is good, so only the greeter's
+        # own index check stands between it and a login.
+        rm "$w/users/${username}/published.json"
+        repo_sign_by_hand "$w" ${username} "$TMPDIR/key"
+        repo_serve "$w" $out/unpublished.git
       '';
-  # The same member, signed but with NO published index — what a hand-rolled signer could produce,
-  # since `contract-sign` refuses to. The signature is good, so only the greeter's own index check
-  # stands between it and a login.
-  unpublishedRepo =
-    pkgs.runCommand "bind-loop-unpublished-repo"
-      {
-        nativeBuildInputs = [
-          pkgs.coreutils
-          pkgs.findutils
-          pkgs.openssh
-        ];
-      }
-      ''
-        cp -r --no-preserve=mode ${userRepo} "$out"
-        rm "$out/users/${username}/published.json" "$out/users/${username}/contract.sig"
-        install -m600 ${signer}/key "$TMPDIR/key"
-        signed_set() { ${signedSetScript} }
-        serial=$(cat "$out/users/${username}/contract.serial")
-        { printf 'contract-serial %s\n' "$serial"; (cd "$out" && signed_set); } |
-          ssh-keygen -Y sign -q -f "$TMPDIR/key" -n contract > "$TMPDIR/sig"
-        mv "$TMPDIR/sig" "$out/users/${username}/contract.sig"
-      '';
+  userRepo = "git+file://${repos}/user.git";
+  unpublishedRepo = "git+file://${repos}/unpublished.git";
   # The desktop both sessions launch: it records who it runs as and in which logind session, then
   # stays up, so the session can be inspected while it is live.
   markerDesktop = ''echo "$(id -un) $XDG_SESSION_ID" > "$HOME/.bind-loop-session"; exec sleep infinity'';
@@ -228,8 +212,7 @@ mkSeatVM {
       virtualisation.additionalPaths = [
         homes.cli
         homes.gui
-        userRepo
-        unpublishedRepo
+        repos
         signer
       ];
     };
@@ -267,7 +250,7 @@ mkSeatVM {
     # 0. A member who signed but published no index is refused by name, before any account exists —
     # asked over the helper's socket as the UI asks it.
     out = machine.succeed(
-        "printf 'path:${unpublishedRepo}\\n${username}\\n${password}\\n' "
+        "printf '${unpublishedRepo}\\n${username}\\n${password}\\n' "
         # `-t`: socat otherwise closes half a second after its stdin ends, before the helper answers.
         + "| runuser -u greeter -- ${socat} -t 120 - UNIX-CONNECT:/run/contract-greeter/bind.sock"
     )
@@ -279,7 +262,7 @@ mkSeatVM {
     machine.wait_until_tty_matches("1", "login: ")
     machine.send_chars("${username}\n")
     machine.wait_until_tty_matches("1", "flake URL: ")
-    machine.send_chars("path:${userRepo}\n")
+    machine.send_chars("${userRepo}\n")
     machine.wait_until_tty_matches("1", "password: ")
     machine.send_chars("${password}\n")
     sid = session_of("${username}")

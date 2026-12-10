@@ -36,6 +36,11 @@
         },
         {
           "type": "json",
+          "path": "conformance/fixtures/sources/follow-seat/users/otto/published.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
           "path": "conformance/fixtures/sources/three-up/users/ada/published.json",
           "jsonpath": "$.version"
         },

@@ -1,6 +1,7 @@
 # FOLLOWING — how a bound account's home arrives (ADR-0011). A bind binds the ACCOUNT from the
-# host's pin; the HOME is the source's newest signed tree, fetched, verified and built by the
-# host, then activated as the user. The pin never names a home.
+# host's pin; the HOME is the user's PUBLISHED REVISION — the commit named, and signed, in
+# their directory on the source's main — fetched, verified and built by the host, then activated as
+# the user. The pin never names a home.
 #
 # Four parts, one file, because they must agree byte for byte on what a signature covers and on
 # how a home is built:
@@ -29,19 +30,15 @@
 }:
 let
   inherit (published)
+    memberDirOf
     publishedIndexOf
     signatureOf
     serialOf
-    signedSetScript
+    revisionOf
+    contentHashScript
+    materializeScript
+    payloadScript
     ;
-
-  # What a signature actually covers: the publish's serial, then the signed set (./published.nix).
-  # The serial rides INSIDE the signed payload but outside the tree, so it is authenticated for
-  # this user without changing any other member's signed set. Shell; `$1` is the serial.
-  payloadScript = ''
-    printf 'contract-serial %s\n' "$1"
-    signed_set
-  '';
 
   inherit (posture) nixArgs;
 
@@ -73,21 +70,28 @@ let
       ];
     in
     {
-      # contract-sign [--unchecked] <user> <private-key>: sign the source at $PWD for `user`, writing
-      # their serial and signature beside their index. The producer's last step before committing
-      # a publish; with several members, each is signed, since any commit changes every member's
-      # signed set (./published.nix).
+      # contract-sign [--unchecked] <user> <private-key> [<revision>]: PUBLISH `user`'s
+      # `revision` — a commit of the git repository at $PWD, the head by default — writing beside
+      # their index the published revision and the content hash of its tree, a new
+      # serial, and the signature over all of it (./published.nix). These are left for the
+      # producer to commit and push to main; only then do followers see it. Other members' published
+      # revisions are untouched, so each member publishes alone.
+      #
+      # The revision is read out of git, never off the work tree, so signing works from a linked
+      # worktree, and an untracked or ignored file cannot reach what is signed: what is signed is
+      # what a follower fetches at that revision.
       #
       # The serial is the time of signing, or one past the last serial if the clock says otherwise,
-      # so it only grows: a follower refuses a tree whose serial is older than the home it runs.
+      # so it only grows: a follower refuses a publish whose serial is older than the home it runs.
       #
       # Before it signs, it checks the one rule following puts on the producer (ADR-0011): every
-      # home the index publishes EVALUATES with import-from-derivation off, the posture a follower
-      # builds it under. It evaluates under that posture itself — tier1's, rendered by ./posture.nix
-      # with the source's own lock schemes allowed — so the producer and the follower cannot drift
-      # on what "evaluates" means. Only evaluation — nothing is built — so a home that would need
-      # IFD is refused here rather than at every host that follows it. `--unchecked` skips that, for a
-      # source whose homes are stand-ins with no flake to evaluate (the conformance fixtures).
+      # home the revision's index publishes EVALUATES with import-from-derivation off, the posture a
+      # follower builds it under. It evaluates under that posture itself — tier1's, rendered by
+      # ./posture.nix with the source's own lock schemes allowed — so the producer and the follower
+      # cannot drift on what "evaluates" means. Only evaluation — nothing is built — so a home that
+      # would need IFD is refused here rather than at every host that follows it. `--unchecked`
+      # skips that, for a source whose homes are stand-ins with no flake to evaluate (the
+      # conformance fixtures).
       sign = pkgs.writeShellApplication {
         name = "contract-sign";
         runtimeInputs = runtimeInputs ++ [
@@ -99,14 +103,32 @@ let
         text = ''
           check=1
           if [ "''${1:-}" = --unchecked ]; then check=0; shift; fi
+          [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || {
+            echo "usage: contract-sign [--unchecked] <user> <private-key> [<revision>]" >&2
+            exit 2
+          }
           user=$1
-          key=$2
-          signed_set() { ${signedSetScript} }
+          key=$(readlink -f "$2")
+          content_hash() { ${contentHashScript} }
+          materialize() { ${materializeScript} }
           payload() { ${payloadScript} }
           ${posture.shellFunctions}
-          index="${publishedIndexOf "$user"}"
+          top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+            echo "contract-sign: $PWD is not in a git work tree — a publish points at a commit" >&2
+            exit 1
+          }
+          cd "$top"
+          rev=$(git rev-parse --verify --quiet "''${3:-HEAD}^{commit}") || {
+            echo "contract-sign: ''${3:-HEAD} is not a commit of this repository" >&2
+            exit 1
+          }
+          tree=$(mktemp -d)
+          tmp=$(mktemp)
+          trap 'rm -rf "$tree" "$tmp"' EXIT
+          materialize "$rev" "$tree"
+          index="$tree/${publishedIndexOf "$user"}"
           [ -f "$index" ] || {
-            echo "contract-sign: $index is missing — render the index first" >&2
+            echo "contract-sign: $rev has no ${publishedIndexOf "$user"} — render the index and commit it first" >&2
             exit 1
           }
           if [ "$check" = 1 ]; then
@@ -114,8 +136,8 @@ let
             # follower will.
             homes=$(contract-index-homes "$index")
             if [ -n "$homes" ]; then
-              conf=$(posture_config tier1 "$PWD") || {
-                echo "contract-sign: a follower would refuse this source before building it" >&2
+              conf=$(posture_config tier1 "$tree") || {
+                echo "contract-sign: a follower would refuse $rev before building it" >&2
                 exit 1
               }
             fi
@@ -126,33 +148,40 @@ let
               # it), so an IFD anywhere inside it surfaces here; a home that is already a store path
               # is simply that path.
               NIX_CONFIG="$conf" nix ${nixArgs} \
-                eval --raw "path:$PWD#$attr" --apply toString >/dev/null || {
+                eval --raw "path:$tree#$attr" --apply toString >/dev/null || {
                 echo "contract-sign: $attr does not evaluate with import-from-derivation off — a follower could not build it" >&2
                 exit 1
               }
             done <<<"$homes"
           fi
+          content=$(cd "$tree" && content_hash)
           last=0
           if [ -f "${serialOf "$user"}" ]; then last=$(cat "${serialOf "$user"}"); fi
           case "$last" in "" | *[!0-9]*) echo "contract-sign: ${serialOf "$user"} is not a serial" >&2; exit 1 ;; esac
           now=$(date +%s)
           serial=$((now > last ? now : last + 1))
-          # Written OUTSIDE the source first, then moved in: the signature and serial are not in
-          # the signed set, but nothing half-written should ever sit beside the index.
-          tmp=$(mktemp)
-          trap 'rm -f "$tmp"' EXIT
-          signed=$(payload "$serial")
-          ssh-keygen -Y sign -q -f "$key" -n contract <<<"$signed" > "$tmp"
+          # Signed OUTSIDE the source first, then moved in, so nothing half-written ever sits
+          # beside the index.
+          payload "$user" "$serial" "$rev" "$content" |
+            ssh-keygen -Y sign -q -f "$key" -n contract > "$tmp"
+          mkdir -p "${memberDirOf "$user"}"
+          printf '%s %s\n' "$rev" "$content" > "${revisionOf "$user"}"
           printf '%s\n' "$serial" > "${serialOf "$user"}"
           mv "$tmp" "${signatureOf "$user"}"
+          echo "contract-sign: $user publishes $rev (serial $serial) — commit ${memberDirOf "$user"} and push it to main" >&2
         '';
       };
-      # contract-verify <src> <user> <allowed-signers-file>: does the source `src` carry, for `user`,
-      # a signature over their serial and the signed set by a key the HOST trusts for that name?
-      # Exit status is the answer. On success it prints `<serial> <digest> <key> <governed>`: the
-      # serial the signature covered, the sha256 of exactly what was signed — so a caller acts on
-      # the bytes that were verified rather than listing the tree a second time — the fingerprint
-      # of the key that signed it, and what governed which keys could.
+      # contract-verify <src> <user> <allowed-signers-file> [<tree>]: does the source `src` — main's
+      # head, as fetched — carry, for `user`, a published revision signed by a key the HOST trusts
+      # for that name? And, handed the `tree` fetched at that revision, is it the tree that was
+      # signed? Two answers a caller must tell apart, so they exit differently:
+      #
+      #   0  yes. Prints `<serial> <revision> <content> <key> <governed>`: the serial and the
+      #      revision the signature covered, the content hash of the tree it covered — what a
+      #      follow is triggered by — the fingerprint of the key that signed it, and what governed
+      #      which keys could.
+      #   1  no signature for this user: none published, or none by a key trusted for the name.
+      #   3  signed, but `tree` differs from what was signed.
       #
       # WHICH keys may sign this name (ADR-0019, ADR-0031): a name the file pins keys for — lines
       # whose principal is `user`, as a follow's file always is — is governed by those keys alone
@@ -163,11 +192,17 @@ let
         name = "contract-verify";
         runtimeInputs = runtimeInputs ++ [ pkgs.gawk ];
         text = ''
+          [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || {
+            echo "usage: contract-verify <src> <user> <allowed-signers> [<tree>]" >&2
+            exit 2
+          }
           # Absolute before the `cd`, so a caller may hand relative paths.
           src=$(readlink -f "$1")
           user=$2
-          signed_set() { ${signedSetScript} }
+          tree=''${4:+$(readlink -f "$4")}
+          content_hash() { ${contentHashScript} }
           payload() { ${payloadScript} }
+          unsigned() { echo "contract-verify: $*" >&2; exit 1; }
           signers=$(mktemp)
           trap 'rm -f "$signers"' EXIT
           awk -v u="$user" '$1 == u' "$3" > "$signers"
@@ -176,17 +211,30 @@ let
             governed=any
             awk '$1 == "*"' "$3" > "$signers"
           fi
-          [ -s "$signers" ] || exit 1
+          [ -s "$signers" ] || unsigned "no key is trusted for $user"
           cd "$src"
-          [ -f "${signatureOf "$user"}" ] && [ -f "${serialOf "$user"}" ] || exit 1
+          for f in "${signatureOf "$user"}" "${serialOf "$user"}" "${revisionOf "$user"}"; do
+            [ -f "$f" ] || unsigned "$user has published no revision here ($f)"
+          done
           serial=$(cat "${serialOf "$user"}")
-          case "$serial" in "" | *[!0-9]*) exit 1 ;; esac
-          signed=$(payload "$serial")
+          read -r rev content _ < "${revisionOf "$user"}" || true
+          case "$serial" in "" | *[!0-9]*) unsigned "${serialOf "$user"} is not a serial" ;; esac
+          case "$rev" in *[!0-9a-f]* | "") unsigned "${revisionOf "$user"} names no revision" ;; esac
+          [ "''${#rev}" -eq 40 ] || [ "''${#rev}" -eq 64 ] || unsigned "${revisionOf "$user"} names no revision"
+          case "$content" in *[!0-9a-f]* | "") unsigned "${revisionOf "$user"} carries no content hash" ;; esac
           # ssh-keygen says which key it accepted: `Good "contract" signature for <user> with <type>
           # key <fingerprint>`.
-          good=$(ssh-keygen -Y verify -f "$signers" -I "$user" -n contract \
-            -s "${signatureOf "$user"}" <<<"$signed")
-          printf '%s %s %s %s\n' "$serial" "$(sha256sum <<<"$signed" | cut -d' ' -f1)" "''${good##* }" "$governed"
+          good=$(payload "$user" "$serial" "$rev" "$content" |
+            ssh-keygen -Y verify -f "$signers" -I "$user" -n contract -s "${signatureOf "$user"}") ||
+            unsigned "$user's published revision is not signed by a key trusted for $user"
+          if [ -n "$tree" ]; then
+            actual=$(cd "$tree" && content_hash)
+            [ "$actual" = "$content" ] || {
+              echo "contract-verify: the tree fetched at $rev is not the tree $user signed (content $actual, signed $content)" >&2
+              exit 3
+            }
+          fi
+          printf '%s %s %s %s %s\n' "$serial" "$rev" "$content" "''${good##* }" "$governed"
         '';
       };
     };
@@ -226,9 +274,11 @@ let
         };
     in
     {
-      # contract-fetch-source <url> <attempts>: fetch the source AS DATA — no flake output is
-      # evaluated — and print `{"path": <store path>, "rev": <rev>}`. Fails once `attempts` fetches
-      # have failed, five seconds apart.
+      # contract-fetch-source <url> <attempts> [<rev>]: fetch the source AS DATA — no flake output
+      # is evaluated — and print `{"path": <store path>, "rev": <rev>}`. Fails once `attempts`
+      # fetches have failed, five seconds apart. With `rev`, the source is fetched at that commit
+      # rather than at its head — a user's PUBLISHED REVISION — and a source with no commits to name
+      # (a `path:` or a tarball) is refused: nothing in it can be published.
       #
       # A fresh fetcher cache per run: Nix answers an unreachable git remote it has cached with the
       # cached ref, a warning and exit 0, so a cached fetch would quietly hand back an old tree and
@@ -247,6 +297,7 @@ let
         text = ''
           url=$1
           attempts=$2
+          rev=''${3:-}
           # An INDIRECT reference is a registry name, and a source is never one. Refused here as well
           # as by `use-registries = false`, because `nix flake prefetch` does not honour that setting
           # (Nix 2.34) and would resolve the name through the system registry.
@@ -259,6 +310,17 @@ let
           if [ -n "$indirect" ]; then
             echo "$url is a registry name, not a source: give the source's own URL" >&2
             exit 1
+          fi
+          if [ -n "$rev" ]; then
+            case "$rev" in *[!0-9a-f]* | "") echo "'$rev' is not a revision" >&2; exit 1 ;; esac
+            # The same source, at the commit: Nix's own reading of the URL, so a query it carries
+            # (`dir=`, say) survives, and a branch it names gives way to the commit.
+            url=$(CONTRACT_URL=$url CONTRACT_REV=$rev nix ${nixArgs} eval --impure --raw --expr '
+              let r = builtins.parseFlakeRef (builtins.getEnv "CONTRACT_URL"); in
+              if builtins.elem r.type [ "git" "github" "gitlab" "sourcehut" ] then
+                builtins.flakeRefToString (removeAttrs r [ "ref" ] // { rev = builtins.getEnv "CONTRACT_REV"; })
+              else ""') || { echo "cannot read $1 as a source" >&2; exit 1; }
+            [ -n "$url" ] || { echo "$1 has no revisions to publish: give a git source's URL" >&2; exit 1; }
           fi
           cache=$(mktemp -d)
           trap 'rm -rf "$cache"' EXIT
@@ -273,6 +335,8 @@ let
           done
           src=$(jq -r .storePath <<<"$meta")
           [ -d "$src" ] || { echo "fetched $url but $src is not in the store" >&2; exit 1; }
+          got=$(jq -r '.locked.rev // "unknown"' <<<"$meta")
+          [ -z "$rev" ] || [ "$got" = "$rev" ] || { echo "fetched $url at $got, not $rev" >&2; exit 1; }
           jq -c '{path: .storePath, rev: (.locked.rev // "unknown")}' <<<"$meta"
         '';
       };
@@ -346,8 +410,8 @@ let
   #
   #   contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts> [<gate>]
   #
-  #   source          the URL to fetch, as data. A caller already holding the tree — a greeter,
-  #                   which selected the mode from it — hands `path:<store path>`.
+  #   source          the URL of a git source, fetched as data: main's head for what the user
+  #                   published, then the PUBLISHED REVISION it names, which is what is built.
   #   user            the account the home is for. Without a gate it exists already, and the route
   #                   never touches it.
   #   mode            the mode SOMEBODY ELSE decided — the host's pin, or a greeter's selection. The
@@ -361,27 +425,28 @@ let
   #                   person is waiting at a prompt.
   #   gate            a program that ADMITS a person whose account the route does not own yet — a
   #                   greeter's. The route asks `<gate> admit <src> <user>` (handing it the route's
-  #                   own stdin, which nothing else reads) once the tree is verified and the plan
-  #                   would not refuse it, before anything is built; and `<gate> provision <src>
-  #                   <user> <mode>` once the home is built, before it is activated. A follow has
-  #                   none: the host's pin realized its account.
+  #                   own stdin, which nothing else reads) once the published revision is verified
+  #                   and the plan would not refuse it, before anything is built; and `<gate>
+  #                   provision <src> <user> <mode>` once the home is built, before it is activated.
+  #                   A follow has none: the host's pin realized its account.
   #
-  # The route: fetch → verify → decide, by the plan (./follow-plan.nix: never an older serial than
+  # The route: resolve (fetch the head → verify the published revision → fetch it → check
+  # its content hash) → decide, by the plan (./follow-plan.nix: never an older serial than
   # the name was given, never another key than it was pinned to, edge-triggered, the mode still
   # published) → [admit] → build under the tier's posture → GC root → [provision] → activate as the
   # user → program scope → provenance. Every way it declines keeps the home the account has and
-  # exits 1, saying why; exit 0 means the account runs the newest signed tree, newly activated or
-  # already. What it remembers per NAME — the serial, the pinned key, the edge key, the GC root,
-  # the profile, the provenance — lives under `<stateDir>/<user>`, root's, and outlives the account.
-  # The CALLER names that directory, so a follow's state and a greeter's walk-up records (ADR-0031)
-  # never share one: a seat that both follows a declared account and greets walk-ups keeps the two
-  # apart. With a gate, the serial and pinned key are recorded the moment the gate admits the
-  # person — before anything about the account can change — and nothing at all is written for a
-  # name the gate does not admit.
+  # exits 1, saying why; exit 0 means the account runs the user's published revision, newly
+  # activated or already. What it remembers per NAME — the serial, the pinned key, the edge key, the
+  # GC root, the profile, the provenance — lives under `<stateDir>/<user>`, root's, and outlives the
+  # account. The CALLER names that directory, so a follow's state and a greeter's walk-up records
+  # (ADR-0031) never share one: a seat that both follows a declared account and greets walk-ups
+  # keeps the two apart. With a gate, the serial and pinned key are recorded the moment the gate
+  # admits the person — before anything about the account can change — and nothing at all is written
+  # for a name the gate does not admit.
   #
-  # The derivation carries the route's own `fetch` and `verify` steps (`passthru`), for a caller that
-  # must look at a tree before handing it over — a greeter selecting a mode — without building a
-  # second copy of them.
+  # The derivation carries the route's own resolve step (`passthru.resolve`), for a caller that must
+  # look at the published revision before handing the source over — a greeter selecting a mode —
+  # so it verifies exactly as the route does, without a second copy of the step.
   mkHomeArrival =
     pkgs:
     {
@@ -398,6 +463,49 @@ let
       system = pkgs.stdenv.hostPlatform.system;
       tools = mkSourceTools pkgs;
       home = mkHomeTools pkgs { inherit homeBuilder; };
+      # contract-resolve-published <url> <user> <signers> <attempts>: the route's first step, and
+      # the one a greeter takes before it selects a mode — so the two verify the same way. Fetches
+      # main's head as data, verifies `user`'s published revision against `signers`, fetches the
+      # source at the published revision it names, and checks that tree is the one signed. Prints
+      # `{"path", "rev", "serial", "content", "signer", "governed"}` — the tree at the published
+      # revision, and what `contract-verify` answered. Otherwise prints why not, on stdout, for the
+      # caller to say in its own words, and exits 1.
+      resolve = pkgs.writeShellApplication {
+        name = "contract-resolve-published";
+        runtimeInputs = [
+          pkgs.jq
+          tools.verify
+          home.fetch
+        ];
+        text = ''
+          url=$1
+          user=$2
+          signers=$3
+          attempts=$4
+          head=$(contract-fetch-source "$url" "$attempts") || { echo "cannot reach $url"; exit 1; }
+          headPath=$(jq -r .path <<<"$head")
+          headRev=$(jq -r .rev <<<"$head")
+          verified=$(contract-verify "$headPath" "$user" "$signers") || {
+            echo "$headRev carries no signature by a key trusted for $user"
+            exit 1
+          }
+          read -r serial rev content signer governed <<<"$verified"
+          tree=$(contract-fetch-source "$url" "$attempts" "$rev") || {
+            echo "cannot fetch $user's published revision $rev from $url"
+            exit 1
+          }
+          path=$(jq -r .path <<<"$tree")
+          status=0
+          contract-verify "$headPath" "$user" "$signers" "$path" >/dev/null || status=$?
+          case "$status" in
+            0) ;;
+            3) echo "$user's published revision $rev is not the tree $user signed"; exit 1 ;;
+            *) echo "$headRev carries no signature by a key trusted for $user"; exit 1 ;;
+          esac
+          jq -nc --arg path "$path" --arg rev "$rev" --argjson serial "$serial" --arg content "$content" \
+            --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
+        '';
+      };
       # Program scope's policy, as data the route reads after each build: the host's OWN package
       # for every program it allows. Intersected with the home's manifest at runtime, because the
       # manifest is only known once the home is built.
@@ -411,20 +519,16 @@ let
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
-      passthru = {
-        inherit (home) fetch;
-        inherit (tools) verify;
-      };
+      passthru = { inherit resolve; };
       runtimeInputs = [
         pkgs.nix
         pkgs.jq
         pkgs.coreutils
         pkgs.findutils
         pkgs.util-linux
-        tools.verify
+        resolve
         (published.mkIndexReader pkgs)
         (followPlan.mkPlanner pkgs)
-        home.fetch
         home.build
         home.activate
       ];
@@ -474,17 +578,19 @@ let
         settings=$(posture_settings "$tier") || keep "$tier is not a tier a home is built at"
         hostTerms=$(printf '%s %s %s' ${home.build} ${policy} "$settings" | sha256sum | cut -d' ' -f1)
 
-        # 1. FETCH the source as data, from the source itself, at most `attempts` times. The next
-        #    try is the caller's.
-        meta=$(contract-fetch-source "$url" "$attempts") || keep "cannot reach $url"
-        src=$(jq -r .path <<<"$meta")
-        rev=$(jq -r .rev <<<"$meta")
-
-        # 2. VERIFY against the keys that govern this name. An unsigned or mis-signed tree is never
-        #    built: pushing is not publishing.
-        verified=$(contract-verify "$src" "$user" "$signers") ||
-          keep "$rev carries no signature by a key trusted for $user"
-        read -r serial signed signer governed <<<"$verified"
+        # 1. RESOLVE the user's published revision: fetch main's head as data, verify the user's
+        #    published revision against the keys that govern this name, fetch the source at the
+        #    revision it names, and check that tree is the one that was signed — each at most
+        #    `attempts` times; the next try is the caller's. A commit nobody signed publishes
+        #    nothing, so it never fails this; an unsigned publish, or a tree other than the one
+        #    signed, is never built.
+        resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || keep "$resolved"
+        src=$(jq -r .path <<<"$resolved")
+        rev=$(jq -r .rev <<<"$resolved")
+        serial=$(jq -r .serial <<<"$resolved")
+        signed=$(jq -r .content <<<"$resolved")
+        signer=$(jq -r .signer <<<"$resolved")
+        governed=$(jq -r .governed <<<"$resolved")
 
         # 3. DECIDE. Whether this arrival activates, is already current, or keeps the home — and
         #    why — is the plan's (./follow-plan.nix), a pure function of what was gathered here:

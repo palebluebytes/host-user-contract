@@ -120,11 +120,11 @@ in
       ok = (decide fresh).action == "activate";
     }
     {
-      name = "follow plan: the same signed set and mode again is already following";
+      name = "follow plan: the same signed content and mode again is already following";
       ok = (decide (again fresh { })).action == "following";
     }
     {
-      # REPLAY: a source rolled back to an older signed tree. Its signature is as good as ever,
+      # REPLAY: a source rolled back to an older publish. Its signature is as good as ever,
       # and it differs from what runs — but its serial gives it away.
       name = "follow plan: an older publish serial is kept, never gone back to, saying both serials";
       ok =
@@ -143,17 +143,17 @@ in
     {
       # Nothing new signed, but this host now builds differently — another builder, posture or
       # program-scope policy: the home is rebuilt under the new terms.
-      name = "follow plan: changed host terms activate the same signed set again";
+      name = "follow plan: changed host terms activate the same signed content again";
       ok = (decide (again fresh { hostTerms = "h2"; })).action == "activate";
     }
     {
-      name = "follow plan: a changed bound mode activates the same signed set again";
+      name = "follow plan: a changed bound mode activates the same signed content again";
       ok = (decide (again fresh { mode = "gui"; })).action == "activate";
     }
     {
       # The reader's answer (./published.nix `whyNoHome`) is the fact; the plan keeps the home and
       # says it, after the tree with the bound mode removed from its homes was signed.
-      name = "follow plan: a newer signed tree that no longer publishes the mode is kept, saying why";
+      name = "follow plan: a newer publish that no longer publishes the mode is kept, saying why";
       ok =
         decide (
           again fresh {
@@ -170,8 +170,8 @@ in
     }
     {
       # The fact is checked only for a follow that would activate: the tree already running was
-      # checked when it activated, and the same signed set is the same index.
-      name = "follow plan: an unchanged signed set is already following before the index is asked";
+      # checked when it activated, and the same signed content is the same index.
+      name = "follow plan: unchanged signed content is already following before the index is asked";
       ok =
         (decide (again fresh { noHome = "publishes no cli home for x86_64-linux"; })).action == "following";
     }
@@ -208,7 +208,7 @@ in
     }
     {
       # TAKEOVER: another key trusted for any name signs for a name already pinned — refused even
-      # for the very signed set the name runs, since a digest does not say who signed it.
+      # for the very content the name runs, since a digest does not say who signed it.
       name = "follow plan: another key for a pinned walk-up name is kept out, saying why";
       ok =
         map (changes: decide (again walkUp ({ signer = "SHA256:b"; } // changes))) [

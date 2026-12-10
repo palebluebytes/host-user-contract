@@ -1,6 +1,8 @@
-# A FOLLOWED seat (ADR-0011), shared by the follow VMs: the account comes from a PIN — a committed
-# source tree, read as data — and the home from the same source served at runtime, signed in the VM
-# by the seat harness's signer exactly as `publish` signs a real one.
+# A FOLLOWED seat (ADR-0011), shared by the follow VMs: each account comes from a PIN — a committed
+# source tree, read as data — and its home from the same source served at runtime, published in
+# the VM by the seat harness's signer exactly as a real publish is: the change is committed and
+# pushed, `contract-sign` signs that revision, and what it writes to name that revision is
+# committed and pushed to main in turn.
 #
 # The home is built one of two ways:
 #
@@ -15,9 +17,10 @@
 #
 # What it hands a VM:
 #
-#   seat        the bind, the pinned signer, and the builder (or the seed for the default one).
-#   publish     testScript lines that put the source at `url` and sign the member, i.e. a publish.
-#   signServed  testScript lines that sign what is served now — publishing a tree already pushed.
+#   seat        the binds, the pinned signer, and the builder (or the seed for the default one).
+#   publish     testScript lines that put the source at `url` and publish every member.
+#   signServed  testScript lines that publish `username` from what is served now: commit and push
+#               it, sign that revision, push the publish. `signServedAs <user>` for another member.
 #   push        a shell command that commits and pushes what is served, unsigned.
 #   git         git on the publisher's working tree, as the publisher.
 #   served      the publisher's working tree, for a VM to change before it pushes or signs.
@@ -26,13 +29,16 @@
 # The source is served as a BARE git repository over `git+file://`, so the fetch needs no network and
 # no forge, yet takes the path a forge source takes: Nix keeps a cached clone of it, and would answer
 # a vanished remote from that cache if the follow let it. A `path:` source has no cache to fall back
-# to, so it could not show that the follow refuses to.
+# to, so it could not show that the follow refuses to — and it has no revisions to publish.
 {
   pkgs,
   bindContractUser,
   mkSourceTools,
   signer,
   signerPub,
+  # Who is bound, out of the pin's members (./fixtures/sources/follow-seat): the first is
+  # `username`, the account a VM is about.
+  members ? [ "testuser" ],
   # EITHER the package a stand-in builder answers with: `$out/activate` and a `contract-manifest.json`…
   contractPackage ? null,
   # …OR the source's own flake: `{ flake; lock; seed; }` — its `flake.nix` and `flake.lock` files, and
@@ -41,7 +47,7 @@
 }:
 assert (contractPackage == null) != (source == null);
 let
-  username = "testuser";
+  username = builtins.head members;
   # The pin: identity and published index, nothing else (./fixtures/sources/follow-seat).
   pinned = ./fixtures/sources/follow-seat;
   # The publisher's working tree, and the remote it pushes to (what a follow fetches).
@@ -53,8 +59,8 @@ let
   sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign${
     lib.optionalString (source == null) " --unchecked"
   }";
-  signServed = ''
-    machine.succeed("cd ${served} && ${sign} ${username} /root/publish-key && ${push}")
+  signServedAs = user: ''
+    machine.succeed("cd ${served} && ${push} && ${sign} ${user} /root/publish-key && ${push}")
   '';
   inherit (pkgs) lib;
   flake =
@@ -77,30 +83,35 @@ in
     served
     git
     push
-    signServed
+    signServedAs
     ;
+  signServed = signServedAs username;
 
   seat = {
-    imports = [
-      (bindContractUser {
-        source = pinned;
-        url = "git+file://${remote}";
-        inherit username;
-      })
-      (
-        if source != null then
-          { virtualisation.additionalPaths = source.seed; }
-        else
-          {
-            # Handed the source, the user and the mode like any builder; prints the home. The
-            # posture is in its NIX_CONFIG, which the stand-in has no evaluation to apply to.
-            contract.homeBuilder = pkgs.writeShellScript "follow-seat-home-builder" ''
-              echo ${contractPackage}
-            '';
-          }
-      )
-    ];
-    contract.trustedSigners.${username} = [ signerPub ];
+    imports =
+      map (
+        u:
+        bindContractUser {
+          source = pinned;
+          url = "git+file://${remote}";
+          username = u;
+        }
+      ) members
+      ++ [
+        (
+          if source != null then
+            { virtualisation.additionalPaths = source.seed; }
+          else
+            {
+              # Handed the source, the user and the mode like any builder; prints the home. The
+              # posture is in its NIX_CONFIG, which the stand-in has no evaluation to apply to.
+              contract.homeBuilder = pkgs.writeShellScript "follow-seat-home-builder" ''
+                echo ${contractPackage}
+              '';
+            }
+        )
+      ];
+    contract.trustedSigners = lib.genAttrs members (_: [ signerPub ]);
     # The publisher signs in the VM, and a checked publish evaluates the source: flakes on.
     nix.settings.experimental-features = [
       "nix-command"
@@ -108,7 +119,7 @@ in
     ];
   };
 
-  # Serve the source and sign the member: a publish.
+  # Serve the source and publish every member.
   publish = ''
     machine.succeed(
         "rm -rf ${served} ${remote} && mkdir -p ${served}",
@@ -119,7 +130,7 @@ in
         "cp --no-preserve=mode ${lock} ${served}/flake.lock",
         "install -m600 ${signer}/key /root/publish-key",
     )
-    ${signServed}
+    ${lib.concatMapStrings signServedAs members}
   '';
 
   vanish = ''
