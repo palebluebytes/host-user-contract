@@ -324,7 +324,7 @@ in
     # The steps a follow and a greeter login share — fetch, build, activate (./follow.nix). Internal
     # because a host reaches them only through a bind or the greeter; exposed so the follow VM can
     # drive the fetch step on its own and prove it consults no registry.
-    inherit (follow) mkHomeTools;
+    inherit (follow) mkHomeTools mkHomeArrival;
     # The posture's own shell (lock schemes, on-host lock refusal, tier dispatch), exposed so the
     # suite can drive it table-first rather than only through a VM's build.
     inherit posture;

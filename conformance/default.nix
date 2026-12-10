@@ -294,7 +294,12 @@ let
     # A follow's decision, as the pure plan its script carries out.
     (import ./follow-plan.nix {
       inherit pkgs;
-      inherit (kit.internal) followPlan published contractVersion;
+      inherit (kit.internal)
+        followPlan
+        published
+        contractVersion
+        mkHomeArrival
+        ;
     })
     (import ./requested-desktops.nix {
       inherit

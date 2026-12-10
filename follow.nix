@@ -397,6 +397,27 @@ let
           runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $(printf %q "$2/activate")"
         '';
       };
+
+      # contract-is-active-home <user> <package>: is `package` the account's ACTIVE HOME — the home
+      # it runs now, whoever activated it: a follow, a greeter login, or the user themselves? The
+      # active home is the generation home-manager's activation marks current
+      # (`~/.local/state/home-manager/gcroots/current-home`), and a contractPackage carries its
+      # generation's `activate`, which names that generation — so the package is the active home
+      # when the two `activate`s are the same program. Exit 0 if so, 1 if not or if the account runs
+      # no home.
+      isActive = pkgs.writeShellApplication {
+        name = "contract-is-active-home";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.diffutils
+          pkgs.getent
+        ];
+        text = ''
+          home=$(getent passwd "$1" | cut -d: -f6) || exit 1
+          active=$(readlink -e "$home/.local/state/home-manager/gcroots/current-home") || exit 1
+          cmp -s "$2/activate" "$active/activate"
+        '';
+      };
     };
 
   # Lines of an ssh allowed-signers file: `principal key`, one per key. The one spelling, shared by
@@ -506,20 +527,27 @@ let
             --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
         '';
       };
+      # The programs the host allows that its nixpkgs has a package for: an unknown name is dropped.
+      programs = lib.filter (n: pkgs ? ${n}) allowedPrograms;
       # Program scope's policy, as data the route reads after each build: the host's OWN package
       # for every program it allows. Intersected with the home's manifest at runtime, because the
       # manifest is only known once the home is built.
       policy = pkgs.writeText "contract-policy.json" (
-        builtins.toJSON (
-          lib.listToAttrs (
-            lib.concatMap (n: lib.optional (pkgs ? ${n}) (lib.nameValuePair n "${pkgs.${n}}")) allowedPrograms
-          )
-        )
+        builtins.toJSON (lib.genAttrs programs (n: "${pkgs.${n}}"))
       );
+      # This host's TERMS, as far as they are fixed when the route is built: its builder and the
+      # programs its policy allows, as SETTINGS (./follow-plan.nix, the edge key). The posture joins
+      # them at runtime, once the arrival's tier is known. No store path of the route's own tools
+      # or the policy's packages is among them, so a nixpkgs bump leaves them as they were; a
+      # builder the host supplies is named by its own path, which is the host's to keep still.
+      terms = {
+        builder = if homeBuilder == null then "default" else "${homeBuilder}";
+        inherit programs;
+      };
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
-      passthru = { inherit resolve; };
+      passthru = { inherit resolve terms; };
       runtimeInputs = [
         pkgs.nix
         pkgs.jq
@@ -531,6 +559,7 @@ let
         (followPlan.mkPlanner pkgs)
         home.build
         home.activate
+        home.isActive
       ];
       text = ''
         [ "$#" -eq 6 ] || [ "$#" -eq 7 ] || {
@@ -570,13 +599,14 @@ let
           exit 1
         }
 
-        # Everything ON THIS HOST that decides what is built from a verified tree: the build step
-        # (which carries the builder), the program-scope policy, and the posture of the tier this
+        # Everything ON THIS HOST that decides what is built from a verified tree, as settings: the
+        # builder, the programs the program-scope policy allows, and the posture of the tier this
         # arrival is given (./posture.nix). Part of the edge key, so a host that changes any of them
-        # rebuilds the home under the new terms rather than keeping one built under the old. A tier
-        # with no posture builds nothing, so it is refused here, before anything is fetched.
+        # rebuilds the home under the new terms rather than keeping one built under the old — and a
+        # host that only moves its nixpkgs does not. A tier with no posture builds nothing, so it
+        # is refused here, before anything is fetched.
         settings=$(posture_settings "$tier") || keep "$tier is not a tier a home is built at"
-        hostTerms=$(printf '%s %s %s' ${home.build} ${policy} "$settings" | sha256sum | cut -d' ' -f1)
+        terms=$(jq -c --arg posture "$settings" '. + { $posture }' <<<${lib.escapeShellArg (builtins.toJSON terms)})
 
         # 1. RESOLVE the user's published revision: fetch main's head as data, verify the user's
         #    published revision against the keys that govern this name, fetch the source at the
@@ -606,12 +636,12 @@ let
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
           --arg signer "$signer" --arg governed "$governed" \
-          --arg hostTerms "$hostTerms" \
+          --argjson terms "$terms" \
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
           --arg activated "$activated" \
           --arg recordedKey "$(cat "$state/key" 2>/dev/null || true)" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $signed, $serial, $signer, $governed, $hostTerms,
+          '{ $user, $mode, $signed, $serial, $signer, $governed, $terms,
              recorded: {
                serial: $recordedSerial,
                activated: (if $activated == "" then null else $activated end),
@@ -641,10 +671,30 @@ let
         fi
         exec 3<&-
 
+        # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
+        #    host's own packages for the programs the home `$1` declares AND the host allows.
+        #    Applied after every activation, and again whenever the account already runs the home:
+        #    the edge key holds the programs the policy allows, not the store paths of the host's
+        #    packages for them, so a host that moved its nixpkgs re-activates nothing, and this is
+        #    where its new packages reach the account.
+        scope_profile() {
+          scope=$(contract-follow-plan scope ${policy} "$1/${manifestFileName}") ||
+            keep "cannot read the manifest of $1"
+          if [ "$scope" != null ]; then
+            rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
+            while read -r p; do
+              [ -n "$p" ] || continue
+              for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
+            done < <(jq -r '.[]' <<<"$scope")
+            runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
+          fi
+        }
+
         if [ "$action" = following ]; then
           if [ -n "$gate" ]; then
             "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
           fi
+          if [ -e "$state/home" ]; then scope_profile "$state/home"; fi
           record
           say "already following $rev ($mode)"
           exit 0
@@ -661,28 +711,29 @@ let
           "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
         fi
 
-        # 5. ACTIVATE as the user.
-        contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
-
-        # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
-        #    host's own packages for the programs the home declares AND the host allows.
-        scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
-          keep "cannot read the manifest of $pkg"
-        if [ "$scope" != null ]; then
-          rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
-          while read -r p; do
-            [ -n "$p" ] || continue
-            for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
-          done < <(jq -r '.[]' <<<"$scope")
-          runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
+        # 5. ACTIVATE as the user — unless the package is the account's ACTIVE HOME already: the
+        #    user activated the same home themselves before publishing it, or only this host's
+        #    terms or the edge key's spelling moved and the build came out the same. Activating it
+        #    again would change nothing the account runs.
+        if contract-is-active-home "$user" "$pkg"; then
+          already=1
+        else
+          already=
+          contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
         fi
+
+        scope_profile "$pkg"
 
         # 7. PROVENANCE — the replacement for what the host's lock used to say about a home — and
         #    what the name is held to from now on.
         printf '%s' "$key" > "$state/activated"
         record
         printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
-        say "activated $rev ($mode): $pkg"
+        if [ -n "$already" ]; then
+          say "already following $rev ($mode): $pkg is the active home"
+        else
+          say "activated $rev ($mode): $pkg"
+        fi
       '';
     };
 
