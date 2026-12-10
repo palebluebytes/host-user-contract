@@ -12,7 +12,7 @@
 #                                 order, which a follow and a greeter login both call (ADR-0011).
 #   followConfig {…}              the NixOS config a bind splices in for one account — the route's
 #                                 first caller.
-#   loginTrigger username         the module a bind imports so that a login asks for a follow.
+#   loginTrigger                  the module every bind imports so that a login asks for a follow.
 #
 # THE ORDER IS THE ROUTE'S, and the greeter's (ADR-0018): fetch as data → verify against
 # host-pinned signers → build under the pinned posture → activate. The difference is only what is
@@ -683,48 +683,63 @@ let
       users.users.${username}.linger = true;
     };
 
-  # LOGIN, the follow's second moment (ADR-0011): a NixOS module that asks for `username`'s follow
-  # each time a session opens for them. A module rather than part of `followConfig` because it
+  # LOGIN, the follow's second moment (ADR-0011): a NixOS module that asks for an account's follow
+  # each time a session opens for it. A module rather than part of `followConfig` because it
   # extends every PAM service's options — which only a module can declare — so that it reaches
   # whatever opens a session: SSH, a console login, a display manager.
   #
-  # The hook is a PAM session rule on every service that opens a systemd session (`startSession`),
-  # `optional` so it can never refuse a login, and it only ENQUEUES the follow (`--no-block`): a
-  # session never waits on a fetch or a build. Not the user's own manager: the account lingers
-  # (`followConfig`), so its manager is up from boot and a later login never starts it.
-  loginTrigger =
-    username:
-    { config, pkgs, ... }:
-    let
-      pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
-      ask = pkgs.writeShellScript "contract-follow-${username}-login" ''
-        [ "''${PAM_USER:-}" = ${lib.escapeShellArg username} ] || exit 0
-        exec ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block \
-          ${lib.escapeShellArg "contract-follow-${username}.service"}
-      '';
-    in
-    {
-      options.security.pam.services = lib.mkOption {
-        type = lib.types.attrsOf (
-          lib.types.submodule (
-            { config, ... }:
-            {
-              config.rules.session."contract-follow-${username}" = lib.mkIf config.startSession {
-                control = "optional";
-                modulePath = pamExec;
-                args = [
-                  "quiet"
-                  "type=open_session"
-                  "${ask}"
-                ];
-                # Once the session is registered with logind.
-                order = config.rules.session.systemd.order + 10;
-              };
-            }
-          )
-        );
-      };
-    };
+  # The hook is ONE PAM session rule per service, for every followed account on the host: every
+  # bind imports this module, and its `key` makes the module system keep one copy. It sits on every
+  # service that opens a systemd session (`startSession`), `optional` so it can never refuse a
+  # login, and it only ENQUEUES the follow (`--no-block`): a session never waits on a fetch or a
+  # build. Not the user's own manager: the account lingers (`followConfig`), so its manager is up
+  # from boot and a later login never starts it.
+  loginTrigger = {
+    key = "host-user-contract/follow/login-trigger";
+    imports = [
+      (
+        { config, pkgs, ... }:
+        let
+          unitOf = user: "contract-follow-${user}";
+          # The followed accounts: the bound ones `followConfig` gave a follow unit.
+          followed = lib.filter (u: config.systemd.services ? ${unitOf u}) (
+            lib.attrNames config.contract.users
+          );
+          pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
+          ask = pkgs.writeShellScript "contract-follow-login" ''
+            case "''${PAM_USER:-}" in
+              ${lib.concatMapStringsSep "|" lib.escapeShellArg followed}) ;;
+              *) exit 0 ;;
+            esac
+            exec ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block \
+              "contract-follow-$PAM_USER.service"
+          '';
+        in
+        {
+          options.security.pam.services = lib.mkOption {
+            type = lib.types.attrsOf (
+              lib.types.submodule (
+                { config, ... }:
+                {
+                  config.rules.session.contract-follow = lib.mkIf (config.startSession && followed != [ ]) {
+                    control = "optional";
+                    modulePath = pamExec;
+                    args = [
+                      "quiet"
+                      "type=open_session"
+                      "${ask}"
+                    ];
+                    # Once the session is registered with logind.
+                    order = config.rules.session.systemd.order + 10;
+                  };
+                }
+              )
+            );
+          };
+        }
+      )
+    ];
+  };
 in
 {
   inherit
