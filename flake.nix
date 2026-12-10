@@ -164,6 +164,18 @@
           inherit (kit.internal) contractVersion;
         };
 
+        # A walk-up's source never fetches with the host's credentials (ADR-0011, ADR-0018): a tree
+        # whose lock names a private repository root's SSH identity reads is refused, and nothing of
+        # that repository reaches the store.
+        greeter-host-credentials = import ./conformance/host-credentials-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          greeterModule = self.nixosModules.greeter;
+          inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion;
+        };
+
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
         # target. The seat enables the DE and binds its session entry to a desktop; a greeter login
         # brings it up live, exactly as a display manager would exec it. Heavy (a full DE closure).
