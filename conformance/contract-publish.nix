@@ -19,6 +19,7 @@
   published,
 }:
 let
+  inherit (pkgs) lib;
   tools = mkSourceTools pkgs;
   inherit (pkgs.stdenv.hostPlatform) system;
   # The index the producer renders for a member running in the floor mode, its modes left to the
@@ -75,7 +76,6 @@ in
           pkgs.git
           pkgs.openssh
           pkgs.jq
-          tools.publish
           tools.verify
         ];
       }
@@ -107,10 +107,12 @@ in
         git clone -q remote.git pub
         sync() { git -C dev pull -q --rebase origin main; }
 
-        # One run of the publisher: its status, its one line per user and what it said.
+        # One run of the publisher: its status, its one line per user and what it said. Run with a
+        # PATH that holds nothing, as a publisher's service or CI may: every tool it calls must be
+        # its own, not one this build happens to provide.
         run() {
           status=0
-          (cd pub && contract-publish ../key) >out 2>err || status=$?
+          (cd pub && PATH=/var/empty ${lib.getExe tools.publish} ../key) >out 2>err || status=$?
           cat err >&2
         }
         said() { # <user> <published|unchanged|failed>
