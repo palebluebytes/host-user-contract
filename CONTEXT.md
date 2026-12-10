@@ -480,7 +480,7 @@ present.
 - **`contractPackage` vs `activationPackage`** — `contractPackage` is the contract-level
   content-addressed flake output (activation + manifest sidecar); `activationPackage` is
   home-manager's own term for the derivation that activates the home. `contractPackage` wraps it.
-- **the contract version** — ONE number (`version.nix`, owned by release-please). It is the repo's
+- **the contract version** — ONE number (`version.nix`, owned by the release job). It is the repo's
   release version *and* what a manifest declares *and* what `readManifest` refuses a mismatch on.
   There is no separate "wire format" version: a counter over the manifest's field set would gate
   only those fields, while the producer↔consumer agreement is also the activation, the account plan

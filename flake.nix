@@ -6,7 +6,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      # The contract version. Single-sourced in ./version.nix, which release-please owns and
+      # The contract version. Single-sourced in ./version.nix, which the release job owns and
       # `manifest.nix` also imports — see that file for why it is not inlined here.
       version = import ./version.nix;
       kit = import ./kit.nix { inherit (nixpkgs) lib; };
@@ -290,6 +290,10 @@
           default = p.mkShellNoCC {
             packages = [
               p.tea
+              # The release job (knope.toml, docs/adr/0024) and its PR script.
+              p.knope
+              p.jq
+              p.curl
               p.treefmt
               p.nixfmt
               p.ruff
