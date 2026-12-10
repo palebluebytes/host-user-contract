@@ -9,6 +9,8 @@
 #   - a published revision is fetched, verified, built by the contract's DEFAULT builder under the
 #     pinned posture — a locked input readable only because the lock's scheme is allowed — and
 #     activated as the user with a backup extension, with provenance;
+#   - a publish of the home the user already runs, activated by themselves, is recorded and not
+#     activated again;
 #   - following again with nothing new published activates nothing (edge-triggered on what was
 #     signed);
 #   - a commit pushed to main without publishing — outside a member's directory or inside one —
@@ -323,6 +325,25 @@ mkSeatVM {
     machine.succeed(f"{login} true")
     machine.wait_until_succeeds(activations + " | grep -qx 3")
     assert machine.succeed(f"systemctl show -p InvocationID --value user@{uid}.service").strip() == manager
+
+    # The user ACTIVATED the home THEMSELVES — the active home home-manager marks names a
+    # generation whose activate is the package's — and then publishes that content. The follow
+    # builds the package it already runs: it records the publish and its provenance, says it is
+    # already following, and activates nothing.
+    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
+    package = machine.succeed("sed -n 's/^package=//p' /var/lib/contract-follow/testuser/provenance").strip()
+    machine.succeed(
+        "runuser -u testuser -- sh -c '"
+        + "mkdir -p /home/testuser/generation /home/testuser/.local/state/home-manager/gcroots"
+        + f" && cp {package}/activate /home/testuser/generation/activate"
+        + " && ln -sfn /home/testuser/generation /home/testuser/.local/state/home-manager/gcroots/current-home'"
+    )
+    machine.succeed("echo local > ${served}/users/testuser/unsigned-change")
+    ${followSeat.signServed}
+    already_following(unit)
+    assert machine.succeed(activations).strip() == "3"
+    local_rev = machine.succeed("cut -d' ' -f1 ${served}/users/testuser/contract.revision").strip()
+    machine.succeed(f"grep -qx 'rev={local_rev}' /var/lib/contract-follow/testuser/provenance")
 
     # NEVER GOES BACK: the serial the follow recorded reaches the plan. The remote is rolled back to
     # an older publish — it verifies, and what it signed differs from what the account runs, so
