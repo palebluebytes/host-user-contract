@@ -1,0 +1,6 @@
+{
+  "name": "Otto Other",
+  "email": "otto@example.invalid",
+  "username": "otto",
+  "sshKey": "ssh-ed25519 AAAAottokey otto@example"
+}

@@ -239,29 +239,42 @@ provisioned by the user's own home module.
   source (`users/<user>/published.json`), one entry per system, naming the homes the source
   publishes and holding no store path. It is what a bind reads, so a host binds without evaluating
   the source at all, and a user without one cannot be bound.
-- **signed set** — what a user's signature covers: every file in the source but the members'
-  signatures and serials, since a home's build may read any of it. Signed per user, by a key a host
-  pins for that user, so each member's publish is their own act — but any commit changes every
-  member's signed set, so each re-signs on every publish. A tree changed after signing is unsigned.
-- **publish serial** — the integer `users/<user>/contract.serial`, signed with the tree, that only
-  grows from one publish to the next. A follow refuses a tree whose serial is older than the one the
-  account runs, so an old signed tree put back at the source does not verify its way back in; a
+- **published revision** — the commit of the source a user has published, and what a follow and a
+  greeter build for them. Named on main in `users/<user>/` —
+  `contract.revision` (the commit and the **content hash** of its whole tree), `contract.serial`
+  and `contract.sig` — and signed per user, by a key a host pins for that user, over the user, the
+  serial, the commit and the content hash. The **whole tree** at that commit is what is signed,
+  since a home's build may read any of it. A commit on main that publishes nothing changes no
+  user's published revision, and one user publishing moves only their own. A fetched revision whose
+  tree is not the one signed is refused, by its own message. _Avoid_: "pointer" or "release" as the
+  name for it; "signed set" (the whole working tree, signed as it stood, before 2026-12-10).
+- **content hash** — the sha256 of a listing of every file in a tree (its bytes, whether it is
+  executable, where a symlink points), sorted by path: what a publish signs about its revision,
+  and what a follow is triggered by.
+- **publish serial** — the integer `users/<user>/contract.serial`, signed with the published
+  revision, that only grows from one publish to the next. A follow refuses a publish whose serial is
+  older than the one the account runs, so an old publish put back at the source does not verify its
+  way back in; a
   greeter seat refuses one older than its **walk-up record** for that name.
-- **publish** — the user's act of writing their published index and signing the tree with a new
-  serial, then pushing. Pushing a commit is not publishing: only a signed tree is followed.
+- **publish** — the user's act of committing their published index, signing that commit as their
+  **published revision** with a new serial (`contract-sign`), and pushing that to main. Each
+  user publishes alone. Pushing a commit is not publishing: only a published revision is followed,
+  and a commit nobody signed fails no follow.
 - **the index key and the identity are ONE answer** — a host binds by the key and gets an account
   named by `identity.username`; the producer refuses to publish a user where the two disagree. The
   name a host writes therefore does SELECTION, never naming.
 - **contractPackage** — what a producer publishes per home: the activation script plus a
   `contract-manifest.json` sidecar freezing `{ version, username, packages, mode }`.
-- **follow** — the act that brings a bound account's home up to date: fetch the source's newest
-  tree at its `url`, verify the user's signature against keys the host pins, build the home for the
-  bound mode under the pinned posture, activate it as the user. It runs at boot, at login and on
+- **follow** — the act that brings a bound account's home up to date: fetch main's head at the
+  source's `url`, verify the user's **published revision** on it against keys the host pins,
+  fetch that revision and check its content hash, build the home for the bound mode under the pinned
+  posture, activate it as the user. It runs at boot, at login and on
   `contract-follow`. Any reason it declines — unreachable, unsigned, the mode no longer published, a
   failed build — keeps the current home and is a failure, said as one. Also a verb: a host *follows*
   a user's home. A follow is the first caller of the **home-arrival route**.
 - **home-arrival route** — the one program (`contract-home-arrival`) that owns the order a home
-  arrives by: fetch the source as data → verify the user's signature → refuse an older serial than
+  arrives by: fetch main's head as data → verify the user's published revision → fetch it and
+  check its content hash → refuse an older serial than
   the name has had, or a key other than the one it was pinned to → check the index still publishes
   the mode → build under the tier's posture → GC root → activate as the user → program scope →
   provenance. Its callers hand it only what differs between them: the source, the user, the mode
@@ -270,7 +283,7 @@ provisioned by the user's own home module.
   their password) before anything is built or written for the name, and provisions the account
   before activation. Each caller also names where the route keeps its state and how it signs its
   journal lines. A follow and a greeter login are its two callers.
-- **followed home** — a user's home as its source's newest signed tree describes it. The user
+- **followed home** — a user's home as their **published revision** describes it. The user
   accepts a new one by publishing; no host change is involved. Every home is a followed home: a
   bind binds an **account**, never a home. _Avoid_: "latest home", "live home", "pinned home".
 - **pin** — the revision of a source a host's lock names. It decides the **account** (identity,
@@ -407,6 +420,9 @@ present.
   account's home. A host pinning signers for a
   name (`contract.trustedSigners.<user>`) is a third: a trust binding, not a record. Never call a
   walk-up record "a pin".
+- **published revision** vs **pin** — two revisions of the same source, chosen by different
+  parties: the **pin** is the revision the HOST's lock names, and decides the account; the
+  **published revision** is the one the USER signed, and decides the home. Neither moves the other.
 - **user secret** is ambiguous on its own — say *public identity*, *hashedPassword*, or *feature
   secret* (and note the contract handles only the first two).
 - **program scope vs system effects** — do not conflate "the host decides feature grants" with "the

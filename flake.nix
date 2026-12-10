@@ -148,7 +148,6 @@
           inherit system;
           inherit (self.lib) mkSourceTools;
           inherit (kit.internal) contractVersion published;
-          inherit (kit.internal.published) signedSetScript;
         };
 
         # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed
@@ -161,7 +160,7 @@
           greeterModule = self.nixosModules.greeter;
           inherit system;
           inherit (self.lib) mkSourceTools;
-          inherit (kit.internal) contractVersion;
+          inherit (kit.internal) contractVersion published;
         };
 
         # A REAL full desktop environment launched by the greeter (ADR-0021) — the non-technical-user
