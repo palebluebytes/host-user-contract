@@ -8,7 +8,7 @@ The contract flake inputs **only nixpkgs** (ADR-0002), so every dev tool comes f
 ## The dev shell
 
 `nix develop` (or direnv, via `.envrc`) provides `treefmt nixfmt ruff shfmt statix deadnix
-shellcheck gh`, and points git at `.githooks` by setting `core.hooksPath`. Entering the shell
+shellcheck tea`, and points git at `.githooks` by setting `core.hooksPath`. Entering the shell
 once is what enables the hook.
 
 ## Formatting

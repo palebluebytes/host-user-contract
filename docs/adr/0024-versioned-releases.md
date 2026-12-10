@@ -21,12 +21,14 @@ So the deliverable is the **CHANGELOG**, and the tag is a cheap by-product of pr
 
 ## The decision
 
-Conventional Commits on `main` drive [release-please](https://github.com/googleapis/release-please),
-which keeps a standing release PR carrying the computed bump and the generated changelog, and cuts
-the tag and GitHub Release when that PR merges. Configuration is `release-please-config.json` +
-`.release-please-manifest.json` at the root. Releases are cut by the release job on the
-forge runner (#139), and until then by hand. The version
-itself lives in [`version.nix`](../../version.nix) — one annotated line release-please rewrites.
+Conventional Commits on `main` drive [release-please](https://github.com/googleapis/release-please):
+from the commits since the last release it computes the bump, rewrites the version files and
+generates the changelog. The **release job on the forge runner** (#139) runs it, commits the result
+to `main` as one release commit and tags that commit on the forge, where releases live; until the
+job exists a maintainer does the same by hand. No pull request is opened and no GitHub Release is
+cut: GitHub is a push mirror, and receives the release commit and its tag like any other push.
+Configuration is `release-please-config.json` + `.release-please-manifest.json` at the root. The
+version itself lives in [`version.nix`](../../version.nix) — one annotated line release-please rewrites.
 
 ### The version's compatibility digit means "breaking", and nothing else
 
@@ -96,8 +98,9 @@ a newer line refuses the home by name until they do, and keeps the one the accou
 manifests must also carry the *live* version, or `readManifest` would refuse them and every bind
 test would fail. So the version inside them has to move on every release.
 
-`extra-files` therefore names three files, not one: `version.nix` via the generic updater, and both
-fixture manifests via the `json` updater at `$.version`. All three move in the same release PR. The
+`extra-files` therefore names more than `version.nix` (the generic updater): every fixture manifest
+and every committed `published.json`, via the `json` updater at `$.version`. All of them move in
+the same release commit. The
 fixtures stay byte-identical because release-please's `jsonStringify` detects the compact
 formatting's empty indent and `JSON.parse`→`stringify` preserves Nix's sorted key order — verified
 against the real updater's logic before adopting it.
@@ -166,11 +169,12 @@ tooling could. But [0022](0022-oracle-and-reference-fleets.md) frames them as or
 contract, not independently consumable products, and giving them version numbers would imply a
 consumer contract they do not offer. One version, root only.
 
-**Running the CI matrix on the release PR.** The PR is opened with the default `GITHUB_TOKEN`, which
-by design does not trigger other workflows, and a personal access token would be needed to change
-that. It is not worth one: the matrix boots NixOS VMs and needs KVM, the release PR edits only
-`CHANGELOG.md`, the `flake.nix` version line and the manifest JSON — files no check reads — and the
-commits underneath already went green on `main`.
+**Running the CI matrix on the release commit.** When release-please ran on GitHub, its release PR
+was opened with the default `GITHUB_TOKEN`, which by design triggers no other workflow, and that
+was not worth a personal access token to change. The reason holds for the release commit the forge
+job makes: the matrix boots NixOS VMs and needs KVM, the release edits only `CHANGELOG.md`, the
+version files and the fixtures' version fields — none of which changes what a check proves — and
+the commits underneath already went green on `main`.
 
 **Calendar versioning (`26.11`), to match the ecosystem.** nixpkgs (`.version`) and home-manager
 (`release.json`) both do it, and home-manager has *no git tags at all* — consumers pin the
