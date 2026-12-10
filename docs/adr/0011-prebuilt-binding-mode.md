@@ -48,9 +48,12 @@ The first two designs each got one of these wrong.
   contractPackage for the bound mode with the host's `contract.homeBuilder` under the pinned
   posture ([0019](0019-host-is-the-trust-anchor.md)), and activates it as the user. It runs at boot,
   at login, and on `contract-follow`, which a user may run for themselves without privilege — a
-  polkit rule lets each user start their own follow and no other. The account lingers, so the user
-  services a home starts outlive the session its activation ran in, including at boot with nobody
-  logged in.
+  polkit rule lets each user start their own follow and no other. **Login** is a PAM session hook
+  on every service that opens a systemd session — SSH, a console, a display manager — which
+  enqueues the account's follow and returns: a session never waits on it, and the hook cannot
+  refuse a login. The account lingers, so the user services a home starts outlive the session
+  its activation ran in, including at boot with nobody logged in — and so its manager is up from
+  boot, and a later login never starts it: a login is seen by the session, not the manager.
 - **Publishing is the user's act of acceptance, and each user's alone.** The user commits their
   index, `contract-sign` signs a revision (the head by default) with a new serial and writes what
   names it — `contract.revision`, `contract.serial`, `contract.sig` in `users/<user>/` — which is
@@ -77,6 +80,9 @@ The first two designs each got one of these wrong.
   the account runs the user's published revision. An unreachable source fails only after retries
   that outlast a boot whose names resolve late, and a follow fetches with no cache to answer from,
   so it never reports a stale publish as current.
+  A follow that runs past its start timeout — a fetch that never answers, an evaluation that never
+  ends — is killed and failed too: a start joins the follow already running, so one that hung would
+  hold every later one. The timeout is generous enough for a first build from source.
 - **Never touches the account.** A newer revision's identity or modes reach the account only
   through the pin. Following can change what a home contains, never who gets in or what they may do.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
@@ -181,6 +187,9 @@ repo they control; that adds nothing to what write access already gave them.
   would lock itself out whenever that source is down.
 - **A periodic timer** — rejected: it swaps homes mid-session for no reason the handshake has.
   Boot, login and on demand are the three moments.
+- **Ask for a follow from the user's own manager at login** — the first login trigger, replaced:
+  the account lingers, so its manager starts once at boot and no later login reaches it. Login was
+  boot-only in practice, and only a PAM session hook sees every session open.
 - **Substitute published store paths from a cache** — rejected: it makes a cache part of the
   contract, and the source is enough.
 - **A separate branch, repo or URL for the index** — rejected: the flake URL stays the user's one
