@@ -3,7 +3,7 @@
 # their directory on the source's main — fetched, verified and built by the host, then activated as
 # the user. The pin never names a home.
 #
-# Four parts, one file, because they must agree byte for byte on what a signature covers and on
+# Five parts, one file, because they must agree byte for byte on what a signature covers and on
 # how a home is built:
 #
 #   mkSourceTools pkgs            the producer's `contract-sign` and the shared `contract-verify`.
@@ -13,6 +13,7 @@
 #                                 order, which a follow and a greeter login both call (ADR-0011).
 #   followConfig {…}              the NixOS config a bind splices in for one account — the route's
 #                                 first caller.
+#   loginTrigger                  the module every bind imports so that a login asks for a follow.
 #
 # THE ORDER IS THE ROUTE'S, and the greeter's (ADR-0018): fetch as data → verify against
 # host-pinned signers → build under the pinned posture → activate. The difference is only what is
@@ -276,7 +277,7 @@ let
           '';
         };
     in
-    {
+    rec {
       # contract-fetch-source <url> <attempts> [<rev>]: fetch the source AS DATA — no flake output
       # is evaluated — and print `{"path": <store path>, "rev": <rev>}`. Fails once `attempts`
       # fetches have failed, five seconds apart. With `rev`, the source is fetched at that commit
@@ -392,16 +393,50 @@ let
 
       # contract-activate-home <user> <package>: activate a built home AS the user, in a login
       # session (home-manager needs one). A file a settings app replaced is moved aside rather than
-      # failing the activation, and every later one with it. Once it is activated, the home says so
-      # at `${activeMark}`, a link to the package: a home without it has nothing activated in it —
-      # wiped, say, on a host whose /home is tmpfs — and the route restores the last home it rooted.
+      # failing the activation, and every later one with it. Once it is activated, the home is
+      # marked as running it (`contract-mark-home`).
       activate = pkgs.writeShellApplication {
         name = "contract-activate-home";
+        runtimeInputs = [
+          pkgs.util-linux
+          mark
+        ];
+        text = ''
+          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $(printf %q "$2/activate")"
+          contract-mark-home "$1" "$2"
+        '';
+      };
+
+      # contract-mark-home <user> <package>: say, in the account's home, that it runs `package` —
+      # a link at `~/${activeMark}`, made as the user. The route leaves it whenever the account runs
+      # a home it built, activated now or already. A home without it has nothing activated in it —
+      # wiped, say, on a host whose /home is tmpfs — and a follow restores the last home it rooted.
+      mark = pkgs.writeShellApplication {
+        name = "contract-mark-home";
         runtimeInputs = [ pkgs.util-linux ];
         text = ''
-          pkg=$(printf %q "$2")
-          runuser -l "$1" -c "HOME_MANAGER_BACKUP_EXT=contract-backup $pkg/activate &&
-            mkdir -p \"\$HOME\"/${builtins.dirOf activeMark} && ln -sfn $pkg \"\$HOME\"/${activeMark}"
+          runuser -l "$1" -c "mkdir -p ~/${builtins.dirOf activeMark} && ln -sfn $(printf %q "$2") ~/${activeMark}"
+        '';
+      };
+
+      # contract-is-active-home <user> <package>: is `package` the account's ACTIVE HOME — the home
+      # it runs now, whoever activated it: a follow, a greeter login, or the user themselves? The
+      # active home is the generation home-manager's activation marks current
+      # (`~/.local/state/home-manager/gcroots/current-home`), and a contractPackage carries its
+      # generation's `activate`, which names that generation — so the package is the active home
+      # when the two `activate`s are the same program. Exit 0 if so, 1 if not or if the account runs
+      # no home.
+      isActive = pkgs.writeShellApplication {
+        name = "contract-is-active-home";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.diffutils
+          pkgs.getent
+        ];
+        text = ''
+          home=$(getent passwd "$1" | cut -d: -f6) || exit 1
+          active=$(readlink -e "$home/.local/state/home-manager/gcroots/current-home") || exit 1
+          cmp -s "$2/activate" "$active/activate"
         '';
       };
     };
@@ -514,20 +549,27 @@ let
             --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
         '';
       };
+      # The programs the host allows that its nixpkgs has a package for: an unknown name is dropped.
+      programs = lib.filter (n: pkgs ? ${n}) allowedPrograms;
       # Program scope's policy, as data the route reads after each build: the host's OWN package
       # for every program it allows. Intersected with the home's manifest at runtime, because the
       # manifest is only known once the home is built.
       policy = pkgs.writeText "contract-policy.json" (
-        builtins.toJSON (
-          lib.listToAttrs (
-            lib.concatMap (n: lib.optional (pkgs ? ${n}) (lib.nameValuePair n "${pkgs.${n}}")) allowedPrograms
-          )
-        )
+        builtins.toJSON (lib.genAttrs programs (n: "${pkgs.${n}}"))
       );
+      # This host's TERMS, as far as they are fixed when the route is built: its builder and the
+      # programs its policy allows, as SETTINGS (./follow-plan.nix, the edge key). The posture joins
+      # them at runtime, once the arrival's tier is known. No store path of the route's own tools
+      # or the policy's packages is among them, so a nixpkgs bump leaves them as they were; a
+      # builder the host supplies is named by its own path, which is the host's to keep still.
+      terms = {
+        builder = if homeBuilder == null then "default" else "${homeBuilder}";
+        inherit programs;
+      };
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
-      passthru = { inherit resolve; };
+      passthru = { inherit resolve terms; };
       runtimeInputs = [
         pkgs.nix
         pkgs.jq
@@ -540,6 +582,8 @@ let
         (followPlan.mkPlanner pkgs)
         home.build
         home.activate
+        home.isActive
+        home.mark
       ];
       text = ''
         [ "$#" -eq 6 ] || [ "$#" -eq 7 ] || {
@@ -601,13 +645,14 @@ let
           fi
         fi
 
-        # Everything ON THIS HOST that decides what is built from a verified tree: the build step
-        # (which carries the builder), the program-scope policy, and the posture of the tier this
+        # Everything ON THIS HOST that decides what is built from a verified tree, as settings: the
+        # builder, the programs the program-scope policy allows, and the posture of the tier this
         # arrival is given (./posture.nix). Part of the edge key, so a host that changes any of them
-        # rebuilds the home under the new terms rather than keeping one built under the old. A tier
-        # with no posture builds nothing, so it is refused here, before anything is fetched.
+        # rebuilds the home under the new terms rather than keeping one built under the old — and a
+        # host that only moves its nixpkgs does not. A tier with no posture builds nothing, so it
+        # is refused here, before anything is fetched.
         settings=$(posture_settings "$tier") || keep "$tier is not a tier a home is built at"
-        hostTerms=$(printf '%s %s %s' ${home.build} ${policy} "$settings" | sha256sum | cut -d' ' -f1)
+        terms=$(jq -c --arg posture "$settings" '. + { $posture }' <<<${lib.escapeShellArg (builtins.toJSON terms)})
 
         # 1. RESOLVE the user's published revision: fetch main's head as data, verify the user's
         #    published revision against the keys that govern this name, fetch the source at the
@@ -639,12 +684,12 @@ let
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg signed "$signed" --argjson serial "$serial" \
           --arg signer "$signer" --arg governed "$governed" \
-          --arg hostTerms "$hostTerms" \
+          --argjson terms "$terms" \
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
           --arg activated "$activated" \
           --arg recordedKey "$(cat "$state/key" 2>/dev/null || true)" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $signed, $serial, $signer, $governed, $hostTerms,
+          '{ $user, $mode, $signed, $serial, $signer, $governed, $terms,
              recorded: {
                serial: $recordedSerial,
                activated: (if $activated == "" then null else $activated end),
@@ -674,10 +719,30 @@ let
         fi
         exec 3<&-
 
+        # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
+        #    host's own packages for the programs the home `$1` declares AND the host allows.
+        #    Applied after every activation, and again whenever the account already runs the home:
+        #    the edge key holds the programs the policy allows, not the store paths of the host's
+        #    packages for them, so a host that moved its nixpkgs re-activates nothing, and this is
+        #    where its new packages reach the account.
+        scope_profile() {
+          scope=$(contract-follow-plan scope ${policy} "$1/${manifestFileName}") ||
+            keep "cannot read the manifest of $1"
+          if [ "$scope" != null ]; then
+            rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
+            while read -r p; do
+              [ -n "$p" ] || continue
+              for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
+            done < <(jq -r '.[]' <<<"$scope")
+            runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
+          fi
+        }
+
         if [ "$action" = following ]; then
           if [ -n "$gate" ]; then
             "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
           fi
+          if [ -e "$state/home" ]; then scope_profile "$state/home"; fi
           record
           say "already following $rev ($mode)"
           exit 0
@@ -694,28 +759,30 @@ let
           "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
         fi
 
-        # 5. ACTIVATE as the user.
-        contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
-
-        # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
-        #    host's own packages for the programs the home declares AND the host allows.
-        scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
-          keep "cannot read the manifest of $pkg"
-        if [ "$scope" != null ]; then
-          rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
-          while read -r p; do
-            [ -n "$p" ] || continue
-            for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
-          done < <(jq -r '.[]' <<<"$scope")
-          runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
+        # 5. ACTIVATE as the user — unless the package is the account's ACTIVE HOME already: the
+        #    user activated the same home themselves before publishing it, or only this host's
+        #    terms or the edge key's spelling moved and the build came out the same. Activating it
+        #    again would change nothing the account runs.
+        if contract-is-active-home "$user" "$pkg"; then
+          already=1
+          contract-mark-home "$user" "$pkg"
+        else
+          already=
+          contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
         fi
+
+        scope_profile "$pkg"
 
         # 7. PROVENANCE — the replacement for what the host's lock used to say about a home — and
         #    what the name is held to from now on.
         printf '%s' "$key" > "$state/activated"
         record
         printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
-        say "activated $rev ($mode): $pkg"
+        if [ -n "$already" ]; then
+          say "already following $rev ($mode): $pkg is the active home"
+        else
+          say "activated $rev ($mode): $pkg"
+        fi
       '';
     };
 
@@ -735,6 +802,8 @@ let
       # How many times a follow tries an unreachable source: long enough to outlast a boot whose
       # network is "online" before its names resolve, short enough that an offline machine says so.
       fetchAttempts = 6;
+      # How long a follow may run before it is killed and failed (see TimeoutStartSec below).
+      followTimeout = "2h";
       signersFile = pkgs.writeText "contract-signers-${username}" (
         lib.concatStringsSep "\n" (signerLinesFor username signers) + "\n"
       );
@@ -791,19 +860,16 @@ let
         serviceConfig = {
           Type = "oneshot";
           ExecStart = lib.getExe follow;
+          # A follow CANNOT HANG: a start joins the one running, so a fetch that never answers or
+          # an evaluation that never ends would hold every later follow — at login, at boot, on
+          # `contract-follow` — behind it. Long enough for a first build of a whole home from
+          # source; past it the follow is killed and is a failed follow, like any other.
+          TimeoutStartSec = followTimeout;
         };
       };
-      # LOGIN is the second: the user's own manager asks for a follow and does not wait for it.
-      systemd.user.services."${unit}-login" = {
-        description = "Ask for a follow of ${username}'s home at login";
-        wantedBy = [ "default.target" ];
-        unitConfig.ConditionUser = username;
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block ${unit}.service";
-        };
-      };
-      # …and ON DEMAND is the third, which a user may do for themselves and nobody else. polkit is
+      # LOGIN is the second, and its trigger is `loginTrigger` below, a PAM session hook: the
+      # lingering manager is up from boot, so nothing about the user's own manager marks a login.
+      # ON DEMAND is the third, which a user may do for themselves and nobody else. polkit is
       # what lets an unprivileged user start one unit and no other (ADR-0011).
       security.polkit.enable = lib.mkDefault true;
       security.polkit.extraConfig = ''
@@ -821,6 +887,64 @@ let
       # opens with nobody logged in (ADR-0011).
       users.users.${username}.linger = true;
     };
+
+  # LOGIN, the follow's second moment (ADR-0011): a NixOS module that asks for an account's follow
+  # each time a session opens for it. A module rather than part of `followConfig` because it
+  # extends every PAM service's options — which only a module can declare — so that it reaches
+  # whatever opens a session: SSH, a console login, a display manager.
+  #
+  # The hook is ONE PAM session rule per service, for every followed account on the host: every
+  # bind imports this module, and its `key` makes the module system keep one copy. It sits on every
+  # service that opens a systemd session (`startSession`), `optional` so it can never refuse a
+  # login, and it only ENQUEUES the follow (`--no-block`): a session never waits on a fetch or a
+  # build. Not the user's own manager: the account lingers (`followConfig`), so its manager is up
+  # from boot and a later login never starts it.
+  loginTrigger = {
+    key = "host-user-contract/follow/login-trigger";
+    imports = [
+      (
+        { config, pkgs, ... }:
+        let
+          unitOf = user: "contract-follow-${user}";
+          # The followed accounts: the bound ones `followConfig` gave a follow unit.
+          followed = lib.filter (u: config.systemd.services ? ${unitOf u}) (
+            lib.attrNames config.contract.users
+          );
+          pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
+          ask = pkgs.writeShellScript "contract-follow-login" ''
+            case "''${PAM_USER:-}" in
+              ${lib.concatMapStringsSep "|" lib.escapeShellArg followed}) ;;
+              *) exit 0 ;;
+            esac
+            exec ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block \
+              "contract-follow-$PAM_USER.service"
+          '';
+        in
+        {
+          options.security.pam.services = lib.mkOption {
+            type = lib.types.attrsOf (
+              lib.types.submodule (
+                { config, ... }:
+                {
+                  config.rules.session.contract-follow = lib.mkIf (config.startSession && followed != [ ]) {
+                    control = "optional";
+                    modulePath = pamExec;
+                    args = [
+                      "quiet"
+                      "type=open_session"
+                      "${ask}"
+                    ];
+                    # Once the session is registered with logind.
+                    order = config.rules.session.systemd.order + 10;
+                  };
+                }
+              )
+            );
+          };
+        }
+      )
+    ];
+  };
 in
 {
   inherit
@@ -828,6 +952,7 @@ in
     mkHomeTools
     mkHomeArrival
     followConfig
+    loginTrigger
     signerLinesFor
     ;
 }

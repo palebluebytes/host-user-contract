@@ -1530,47 +1530,52 @@ let
           published = entry.homes;
         };
     in
-    assert diag.must {
-      ok = url != null;
-      who = "bindContractUser";
-      problem = "${showName username} is bound with no `url` to follow";
-      why = "Every bound home is a followed home; the pin decides the account and nothing else.";
-      fix = "Pass the source's flake URL — `url = \"git+ssh://…\";` — beside `source`.";
-    };
-    lib.mkMerge [
-      {
-        # Forcing the MODE first means any read of the account runs the bind's refusals: a bind
-        # that refuses cannot half-realize an account whose grant still reads fine.
-        contract.users.${username} = builtins.seq mode (
-          assert lib.assertMsg (signers != [ ]) (
-            "contract: bindContractUser: ${username}'s home is followed, but this host pins no "
-            + "signer for that principal. Set `contract.trustedSigners.${username} = [ \"ssh-ed25519 …\" ];` — "
-            + "a source cannot vouch for itself (ADR-0019)."
-          );
-          (mkUserAccount {
-            inherit identity mode;
-            grants = grantsOf affordedNames;
-          })
-          // {
-            # The selected mode's PARAMETERS, projected onto the registry's own parameter set so a
-            # parameter the index does not carry takes the registry's default (ADR-0030). Read
-            # through the index's owner, which the greeter's login reads them through too.
-            modeParams = published.modeParamsIn index system mode;
+    {
+      # LOGIN asks for a follow (ADR-0011): a PAM hook, which only a module can declare.
+      imports = [ follow.loginTrigger ];
+      config =
+        assert diag.must {
+          ok = url != null;
+          who = "bindContractUser";
+          problem = "${showName username} is bound with no `url` to follow";
+          why = "Every bound home is a followed home; the pin decides the account and nothing else.";
+          fix = "Pass the source's flake URL — `url = \"git+ssh://…\";` — beside `source`.";
+        };
+        lib.mkMerge [
+          {
+            # Forcing the MODE first means any read of the account runs the bind's refusals: a bind
+            # that refuses cannot half-realize an account whose grant still reads fine.
+            contract.users.${username} = builtins.seq mode (
+              assert lib.assertMsg (signers != [ ]) (
+                "contract: bindContractUser: ${username}'s home is followed, but this host pins no "
+                + "signer for that principal. Set `contract.trustedSigners.${username} = [ \"ssh-ed25519 …\" ];` — "
+                + "a source cannot vouch for itself (ADR-0019)."
+              );
+              (mkUserAccount {
+                inherit identity mode;
+                grants = grantsOf affordedNames;
+              })
+              // {
+                # The selected mode's PARAMETERS, projected onto the registry's own parameter set so a
+                # parameter the index does not carry takes the registry's default (ADR-0030). Read
+                # through the index's owner, which the greeter's login reads them through too.
+                modeParams = published.modeParamsIn index system mode;
+              }
+            );
           }
-        );
-      }
-      (follow.followConfig {
-        inherit
-          pkgs
-          username
-          url
-          mode
-          signers
-          ;
-        homeBuilder = config.contract.homeBuilder;
-        inherit (config.contract.packagePolicy) allowedPrograms;
-      })
-    ];
+          (follow.followConfig {
+            inherit
+              pkgs
+              username
+              url
+              mode
+              signers
+              ;
+            homeBuilder = config.contract.homeBuilder;
+            inherit (config.contract.packagePolicy) allowedPrograms;
+          })
+        ];
+    };
 
   # THE BIND'S OWN REFUSALS, as data — what a bind (declarative, or the greeter's) checks BEFORE it
   # selects. SPLIT (see `diagnostics.nix`), and this is the split's sharpest case in the repo: the
@@ -1783,35 +1788,7 @@ let
       strayIn =
         name: lib.subtractLists (featureNames ++ bindSettings) (lib.attrNames (users.${name} or { }));
       stray = lib.filter (n: strayIn n != [ ]) (lib.attrNames users);
-    in
-    assert diag.must {
-      ok = !(all && source == null);
-      who = "bindContractUsers";
-      problem = "`all` was set with no `source` to take everybody from";
-      fix = "Set a top-level `source`, or name the users individually.";
-    };
-    assert diag.must {
-      ok = stray == [ ];
-      who = "bindContractUsers";
-      problem = "entry key(s) that are neither a feature nor a bind setting: ${diag.showPer strayIn stray}";
-      why =
-        "A user's entry holds AFFORDANCES (one key per feature) beside a few settings, so a key "
-        + "that is neither would be read as one of them and do nothing. A misspelled feature "
-        + "leaves the account quietly less powerful than the host meant.";
-      fix = "The features are ${showList featureNames}; the settings are ${showList bindSettings}.";
-    };
-    assert diag.must {
-      ok = names != [ ];
-      who = "bindContractUsers";
-      problem = "no user is named, and `all` is not set";
-      why = diag.vacuity {
-        subject = "user list";
-        verbs = "bind";
-      };
-      fix = "Name the users this host binds, or set `all = true` to take everybody its source publishes.";
-    };
-    lib.mkMerge (
-      map (
+      binds = map (
         name:
         (bindContractUser {
           source = sourceFor name;
@@ -1820,8 +1797,40 @@ let
           affordances = affordancesOf name;
         })
           { inherit config pkgs; }
-      ) names
-    );
+      ) names;
+    in
+    {
+      # Each bind is a module (it brings the login trigger), so its imports are carried up here.
+      imports = lib.concatMap (b: b.imports) binds;
+      config =
+        assert diag.must {
+          ok = !(all && source == null);
+          who = "bindContractUsers";
+          problem = "`all` was set with no `source` to take everybody from";
+          fix = "Set a top-level `source`, or name the users individually.";
+        };
+        assert diag.must {
+          ok = stray == [ ];
+          who = "bindContractUsers";
+          problem = "entry key(s) that are neither a feature nor a bind setting: ${diag.showPer strayIn stray}";
+          why =
+            "A user's entry holds AFFORDANCES (one key per feature) beside a few settings, so a key "
+            + "that is neither would be read as one of them and do nothing. A misspelled feature "
+            + "leaves the account quietly less powerful than the host meant.";
+          fix = "The features are ${showList featureNames}; the settings are ${showList bindSettings}.";
+        };
+        assert diag.must {
+          ok = names != [ ];
+          who = "bindContractUsers";
+          problem = "no user is named, and `all` is not set";
+          why = diag.vacuity {
+            subject = "user list";
+            verbs = "bind";
+          };
+          fix = "Name the users this host binds, or set `all = true` to take everybody its source publishes.";
+        };
+        lib.mkMerge (map (b: b.config) binds);
+    };
 in
 {
   inherit
