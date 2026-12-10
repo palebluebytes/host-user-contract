@@ -20,8 +20,8 @@ file (the equivalence assertion tells you when they diverge).
 whole source (selection of a subset, `all`, a per-user source, a member with no index);
 `follow-seat` is the pin the follow VMs bind. Each `published.json` is the renderer's output for the
 member it describes, and `conformance/turnkey-bind.nix` claims so. Their `version` is **not
-hand-maintained**: release-please moves it with the contract's (`release-please-config.json`
-`extra-files`), as it does for the reference packages above. Anything else the renderer changes,
+hand-maintained**: the release job moves it with the contract's (`knope.toml`
+`versioned_files`), as it does for the reference packages above. Anything else the renderer changes,
 regenerate by hand; the claim says which file has drifted.
 
 `follow-home/` and `follow-input/` are what the follow VM's source publishes: a home, as a

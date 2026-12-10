@@ -1,0 +1,87 @@
+# Releases are cut by knope from Conventional Commits on main (docs/adr/0024). The release job,
+# .forgejo/workflows/release.yml, runs the two workflows below on the forge runner.
+#
+# ONE version: every file below carries it, and knope moves them all together. knope refuses to
+# run if they disagree, so a fixture left behind fails the release job rather than `main`.
+# A new committed published.json goes in this list (AGENTS.md → "Commits are the changelog").
+#
+# Before 1.0 knope bumps a break as the minor and a `feat:` as the patch, which is the rule
+# ADR-0024 settles; from 1.0 it is plain semver. Tags are `v<version>`.
+
+[package]
+changelog = "CHANGELOG.md"
+versioned_files = [
+  { path = "version.nix", regex = '"(?<version>\d+\.\d+\.\d+)" # x-release-version' },
+  # The fixture manifests are compact JSON (writeManifest's output, byte-compared), the
+  # published.json files are pretty-printed; one pattern matches both and edits only the digits.
+  { path = "conformance/fixtures/reference-contract-package/contract-manifest.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "conformance/fixtures/reference-contract-package-gui/contract-manifest.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "conformance/fixtures/sources/elsewhere/users/contractor/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "conformance/fixtures/sources/follow-seat/users/testuser/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "conformance/fixtures/sources/follow-seat/users/otto/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "conformance/fixtures/sources/three-up/users/ada/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "conformance/fixtures/sources/three-up/users/bo/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "conformance/fixtures/sources/three-up/users/mallory/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "examples/users/users/ada/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "examples/users/users/admin/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "examples/users/users/ben/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "examples/users/users/cleo/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "examples/users/users/duo-a/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "examples/users/users/duo-b/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+  { path = "examples/users/users/svc/published.json", regex = '"version": ?"(?<version>\d+\.\d+\.\d+)"' },
+]
+
+# knope lists breaking changes, features and fixes. These are the other types the changelog shows
+# (AGENTS.md); test, chore, ci, build and style stay out of it.
+[[package.extra_changelog_sections]]
+types = ["perf"]
+name = "Performance"
+
+[[package.extra_changelog_sections]]
+types = ["refactor"]
+name = "Refactors"
+
+[[package.extra_changelog_sections]]
+types = ["docs"]
+name = "Documentation"
+
+# Every push to main: bring the release PR (branch `release`) up to date with what main has gained.
+# With nothing releasable knope stops at PrepareRelease, and the job treats that as success.
+[[workflows]]
+name = "prepare-release"
+
+[[workflows.steps]]
+type = "Command"
+command = "git switch -C release"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+
+[[workflows.steps]]
+type = "Command"
+command = "git commit -m \"chore: release $version\""
+variables = { "$version" = "Version" }
+
+[[workflows.steps]]
+type = "Command"
+command = "git push --force origin release"
+
+# knope's own CreatePullRequest finds an existing PR by GitHub's `owner:branch` head filter, which
+# Forgejo does not understand, so from the second push on it would fail; the script does it.
+[[workflows.steps]]
+type = "Command"
+command = "ci/release-pr.sh"
+
+# After the release PR is merged: the version on main has no tag yet, so tag it and make its
+# Forgejo release. On any other push this finds nothing to do. The tag reaches GitHub through the
+# push mirror.
+[[workflows]]
+name = "release"
+
+[[workflows.steps]]
+type = "Release"
+
+[gitea]
+owner = "inkpotmonkey"
+repo = "host-user-contract"
+host = "https://forge.palebluebytes.space"

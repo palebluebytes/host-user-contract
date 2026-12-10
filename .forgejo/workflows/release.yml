@@ -1,0 +1,94 @@
+# The release job (docs/adr/0024): knope (knope.toml) cuts releases from the Conventional Commits on
+# main. On every push to main:
+#
+#  1. `knope release` tags the version on main and makes its Forgejo release, if that version has
+#     no tag yet, which happens only on the push that merges the release PR. On any other push it
+#     finds nothing to do. The tag reaches GitHub through the push mirror.
+#  2. `knope prepare-release` brings the release PR (branch `release`) up to date with what main
+#     has gained. With nothing releasable it fails, which is not an error here.
+#
+# Run by hand (workflow_dispatch) it is a dry run by default: it prints the next version, the
+# changelog and every file it would move, and changes nothing. That works from any branch.
+#
+# It runs on the always-on aarch64 lane: it builds nothing, so the architecture does not matter.
+#
+# Needs the RELEASE_TOKEN secret for a real run: a token of a release-bot user with write access to
+# this repository (push `release`, open the PR, make the release). A dry run falls back to the
+# job's own read token. knope sends the token to the API as a URL query, so it stays a secret.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print what the release job would do"
+        type: boolean
+        default: true
+
+# One release job at a time, never cancelled: a half-pushed release branch is worse than a late one.
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: aarch64-kvm
+    env:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      JOB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DRY_RUN_INPUT: ${{ inputs.dry_run }}
+    steps:
+      # The whole history and its tags: knope reads the commits since the last tag.
+      - name: checkout
+        run: |
+          set -euo pipefail
+          rm -rf src && git init -q src && cd src
+          if [ "$DRY_RUN_INPUT" = true ]; then
+            echo "DRY_RUN=--dry-run" >>"$GITHUB_ENV"
+          else
+            : "${RELEASE_TOKEN:?the RELEASE_TOKEN secret is not set (docs/adr/0024)}"
+          fi
+          # The header goes in through git's environment, not `-c`: argv is world-readable via
+          # /proc/<pid>/cmdline, and this runs on a fleet host. Each step sets it again.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x:%s' "${RELEASE_TOKEN:-$JOB_TOKEN}" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git config user.name release-bot
+          git config user.email release-bot@noreply.forge.palebluebytes.space
+          git config commit.gpgsign false
+          git config tag.gpgsign false
+          git fetch -q --tags origin "+refs/heads/main:refs/remotes/origin/main" "$GITHUB_REF"
+          git checkout -q -B main "$GITHUB_SHA"
+          # Releases up to 0.2.0 were tagged by release-please as host-user-contract-v<version>;
+          # knope finds the last release by v<version>. Alias them here, locally only, so nothing
+          # is ever re-tagged on the forge (docs/adr/0024).
+          for t in $(git tag -l 'host-user-contract-v*'); do
+            git rev-parse -q --verify "refs/tags/${t#host-user-contract-}" >/dev/null ||
+              git tag "${t#host-user-contract-}" "$t^{commit}"
+          done
+
+      - name: tag and publish a merged release
+        working-directory: src
+        run: |
+          set -euo pipefail
+          export GITEA_TOKEN="${RELEASE_TOKEN:-$JOB_TOKEN}"
+          nix develop --command knope release --verbose ${DRY_RUN:-}
+
+      # knope exits 1 when nothing on main is releasable (the push that merged the release PR, or
+      # only docs and chores): that is fine; any other failure is not.
+      - name: update the release PR
+        working-directory: src
+        run: |
+          set -uo pipefail
+          export GITEA_TOKEN="${RELEASE_TOKEN:-$JOB_TOKEN}"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x:%s' "$GITEA_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          if nix develop --command knope prepare-release --verbose ${DRY_RUN:-} >prepare.log 2>&1; then
+            cat prepare.log
+            exit 0
+          fi
+          cat prepare.log
+          grep -q "No packages are ready to release" prepare.log
