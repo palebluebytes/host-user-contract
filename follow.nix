@@ -409,8 +409,14 @@ let
   # a login prompt"). Bound to what is THIS HOST's — its builder and its program-scope policy — and
   # handed, per arrival, only what ADR-0011 says differs between the paths:
   #
-  #   contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts> [<gate>]
+  #   contract-home-arrival [--stage] <source> <user> <mode> <signers> <tier> <fetch-attempts> [<gate>]
+  #   contract-home-arrival --activate-staged <user>
   #
+  #   --stage         STAGE the home rather than activate it: build it, root it as the name's
+  #                   STAGED HOME beside the one it runs, and record it under `staged/` with its own
+  #                   provenance. A follow asked at a login, where a session is about to use the
+  #                   home; never with a gate. `--activate-staged` activates it later — the caller
+  #                   says when: a moment no session is using the home (ADR-0011).
   #   source          the URL of a git source, fetched as data: main's head for what the user
   #                   published, then the PUBLISHED REVISION it names, which is what is built.
   #   user            the account the home is for. Without a gate it exists already, and the route
@@ -430,6 +436,9 @@ let
   #                   and the plan would not refuse it, before anything is built; and `<gate>
   #                   provision <src> <user> <mode>` once the home is built, before it is activated.
   #                   A follow has none: the host's pin realized its account.
+  #
+  # A staged home is spent once the account runs something at least as new: activating it, or any
+  # later activation, removes it, and so does a follow that finds the account already following.
   #
   # The route: resolve (fetch the head → verify the published revision → fetch it → check
   # its content hash) → decide, by the plan (./follow-plan.nix: never an older serial than
@@ -534,10 +543,92 @@ let
         home.activate
       ];
       text = ''
-        [ "$#" -eq 6 ] || [ "$#" -eq 7 ] || {
-          echo "usage: contract-home-arrival <source> <user> <mode> <signers> <tier> <fetch-attempts> [<gate>]" >&2
+        usage() {
+          echo "usage: contract-home-arrival [--stage] <source> <user> <mode> <signers> <tier> <fetch-attempts> [<gate>]" >&2
+          echo "       contract-home-arrival --activate-staged <user>" >&2
           exit 2
         }
+        say() { echo ${lib.escapeShellArg logName}"[$user]: $*" >&2; }
+        # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
+        named() {
+          case "$user" in
+            "" | .* | -* | *[!A-Za-z0-9._-]*)
+              say "'$user' is not an account name a home can arrive for"
+              exit 2
+              ;;
+          esac
+          state=${lib.escapeShellArg stateDir}/$user
+        }
+        # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
+        # was checked, provisioned or built.
+        admitted=
+        keep() {
+          if [ "$admitted" = no ]; then
+            say "$* — refusing $user before admitting them"
+          else
+            say "$* — keeping the current home"
+          fi
+          exit 1
+        }
+
+        # ACTIVATE a built home — steps 5 to 7, the same for a home built now and one staged before:
+        # root it as the account's home, activate it as the user, apply program scope, and record
+        # what the account runs. Whatever was staged for the name is spent: the account runs
+        # something at least as new.
+        activate() {
+          local pkg=$1 key=$2 rev=$3 mode=$4
+          mkdir -p "$state"
+          nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
+
+          # 5. ACTIVATE as the user.
+          contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
+
+          # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
+          #    host's own packages for the programs the home declares AND the host allows.
+          scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
+            keep "cannot read the manifest of $pkg"
+          if [ "$scope" != null ]; then
+            rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
+            while read -r p; do
+              [ -n "$p" ] || continue
+              for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
+            done < <(jq -r '.[]' <<<"$scope")
+            runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
+          fi
+
+          # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
+          printf '%s' "$key" > "$state/activated"
+          printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
+          rm -rf "$state/staged"
+          say "activated $rev ($mode): $pkg"
+        }
+
+        # --activate-staged <user>: activate the home a login staged for `user`, if there is one —
+        # nothing is fetched, verified or built: that was done when it was staged. The caller says
+        # when (ADR-0011): a moment no session is using the home.
+        if [ "''${1:-}" = --activate-staged ]; then
+          [ "$#" -eq 2 ] || usage
+          user=$2
+          named
+          if [ ! -e "$state/staged/key" ]; then
+            say "nothing staged"
+            exit 0
+          fi
+          pkg=$(sed -n 's/^package=//p' "$state/staged/provenance")
+          rev=$(sed -n 's/^rev=//p' "$state/staged/provenance")
+          mode=$(sed -n 's/^mode=//p' "$state/staged/provenance")
+          activate "$pkg" "$(cat "$state/staged/key")" "$rev" "$mode"
+          exit 0
+        fi
+
+        # --stage: a login's arrival, which builds and roots the home and STAGES it rather than
+        # activating it under the session that is starting (ADR-0011).
+        stage=false
+        if [ "''${1:-}" = --stage ]; then
+          stage=true
+          shift
+        fi
+        [ "$#" -eq 6 ] || [ "$#" -eq 7 ] || usage
         url=$1
         user=$2
         mode=$3
@@ -549,27 +640,11 @@ let
         ${posture.shellFunctions}
         # The caller's stdin is the gate's alone (a greeter's password): nothing else may read it.
         exec 3<&0 </dev/null
-        say() { echo ${lib.escapeShellArg logName}"[$user]: $*" >&2; }
-        # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
-        case "$user" in
-          "" | .* | -* | *[!A-Za-z0-9._-]*)
-            say "'$user' is not an account name a home can arrive for"
-            exit 2
-            ;;
-        esac
-        # Nothing is written here until the name is admitted: read, not created.
-        state=${lib.escapeShellArg stateDir}/$user
-        # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
-        # was checked, provisioned or built.
+        # Nothing is written under the name's state until the name is admitted: read, not created.
+        named
         admitted=''${gate:+no}
-        keep() {
-          if [ "$admitted" = no ]; then
-            say "$* — refusing $user before admitting them"
-          else
-            say "$* — keeping the current home"
-          fi
-          exit 1
-        }
+        # A greeter's arrival never stages: the person is at the prompt, and no session runs yet.
+        [ -z "$gate" ] || [ "$stage" = false ] || usage
 
         # Everything ON THIS HOST that decides what is built from a verified tree: the build step
         # (which carries the builder), the program-scope policy, and the posture of the tier this
@@ -611,12 +686,15 @@ let
           --argjson recordedSerial "$(cat "$state/serial" 2>/dev/null || echo 0)" \
           --arg activated "$activated" \
           --arg recordedKey "$(cat "$state/key" 2>/dev/null || true)" \
+          --arg staged "$(cat "$state/staged/key" 2>/dev/null || true)" \
+          --argjson stage "$stage" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $signed, $serial, $signer, $governed, $hostTerms,
+          '{ $user, $mode, $signed, $serial, $signer, $governed, $hostTerms, $stage,
              recorded: {
                serial: $recordedSerial,
                activated: (if $activated == "" then null else $activated end),
-               key: (if $recordedKey == "" then null else $recordedKey end) },
+               key: (if $recordedKey == "" then null else $recordedKey end),
+               staged: (if $staged == "" then null else $staged end) },
              noHome: (if $noHome == "" then null else $noHome end) }' |
           contract-follow-plan decide) || keep "cannot decide on $rev"
         key=$(jq -r .key <<<"$plan")
@@ -624,7 +702,8 @@ let
         [ "$action" != keep ] || keep "$rev $(jq -r .reason <<<"$plan")"
         # What the name is held to from now on (ADR-0031): the serial it was given, and the key it is
         # pinned to. Recorded before anything about the account can change — with a gate, as soon
-        # as it admits the person; without one, once the home is activated, as a follow always has.
+        # as it admits the person; without one, once the home is activated or staged: a staged
+        # publish is one the host has seen, so nothing older is built after it.
         record() {
           mkdir -p "$state"
           printf '%s\n' "$serial" > "$state/serial"
@@ -647,12 +726,32 @@ let
             "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
           fi
           record
+          # The account runs the published revision: a home staged before it is stale, never to be
+          # activated over it.
+          rm -rf "$state/staged"
           say "already following $rev ($mode)"
           exit 0
         fi
+        if [ "$action" = staged ]; then
+          say "already staged $rev ($mode)"
+          exit 0
+        fi
 
-        # 4. BUILD under the tier's posture, and root the home against garbage collection.
+        # 4. BUILD under the tier's posture, and root the home against garbage collection: as the
+        #    account's home, or — at a login — as its STAGED home, beside the one it runs.
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
+        if [ "$action" = stage ]; then
+          rm -rf "$state/staged"
+          mkdir -p "$state/staged"
+          nix-store --realise "$pkg" --add-root "$state/staged/home" >/dev/null
+          # The staged home's own provenance, where the active home's is not: staged is not active.
+          printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/staged/provenance"
+          # Last, so a staged home is never half-recorded: this is what says one is staged.
+          printf '%s' "$key" > "$state/staged/key"
+          record
+          say "staged $rev ($mode): $pkg — it is activated when no session is using the home"
+          exit 0
+        fi
         mkdir -p "$state"
         nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
 
@@ -662,28 +761,10 @@ let
           "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
         fi
 
-        # 5. ACTIVATE as the user.
-        contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
-
-        # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
-        #    host's own packages for the programs the home declares AND the host allows.
-        scope=$(contract-follow-plan scope ${policy} "$pkg/${manifestFileName}") ||
-          keep "cannot read the manifest of $pkg"
-        if [ "$scope" != null ]; then
-          rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
-          while read -r p; do
-            [ -n "$p" ] || continue
-            for b in "$p"/bin/*; do [ -e "$b" ] && ln -sf "$b" "$state/profile/bin/"; done
-          done < <(jq -r '.[]' <<<"$scope")
-          runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
-        fi
-
-        # 7. PROVENANCE — the replacement for what the host's lock used to say about a home — and
-        #    what the name is held to from now on.
-        printf '%s' "$key" > "$state/activated"
+        # 5–7. ACTIVATE, apply program scope, record provenance — and what the name is held to from
+        #      now on.
+        activate "$pkg" "$key" "$rev" "$mode"
         record
-        printf 'rev=%s\nmode=%s\npackage=%s\n' "$rev" "$mode" "$pkg" > "$state/provenance"
-        say "activated $rev ($mode): $pkg"
       '';
     };
 
@@ -700,6 +781,9 @@ let
     }:
     let
       unit = "contract-follow-${username}";
+      # The other two moments' units: the user's own `contract-follow`, and the last logout.
+      nowUnit = "contract-follow-now-${username}";
+      logoutUnit = "contract-follow-logout-${username}";
       # How many times a follow tries an unreachable source: long enough to outlast a boot whose
       # network is "online" before its names resolve, short enough that an offline machine says so.
       fetchAttempts = 6;
@@ -710,6 +794,16 @@ let
       );
       # The follow is the home-arrival route's first caller and nothing more: the pin decided the
       # mode, the host pinned the signers, and a follow builds at tier1 with six fetch attempts.
+      # What it adds is WHEN the home is activated (ADR-0011), by the moment it is asked at:
+      #
+      #   stage   boot and login: build and stage the published home, then activate the staged home
+      #           if no session of the user's is open — so at boot, and after a login that has
+      #           already ended. When the follow fails — the source unreachable at boot, say — a home
+      #           staged before is activated all the same: it was verified when it was staged.
+      #   now     `contract-follow`: the user asked, so the home is activated now, session or not.
+      #   logout  a session closed: activate the staged home if it was the last one.
+      #
+      # The three share the follow's state, so they run one at a time, in the order they were asked.
       follow = pkgs.writeShellApplication {
         name = unit;
         runtimeInputs = [
@@ -718,9 +812,12 @@ let
             logName = "contract-follow";
             stateDir = "/var/lib/contract-follow";
           })
+          pkgs.systemd
+          pkgs.util-linux
+          pkgs.coreutils
         ];
         text = ''
-          exec contract-home-arrival ${
+          args=(${
             lib.escapeShellArgs [
               url
               username
@@ -729,11 +826,66 @@ let
               "tier1"
               (toString fetchAttempts)
             ]
+          })
+          user=${lib.escapeShellArg username}
+          mkdir -p /run/contract-follow
+          exec 9>"/run/contract-follow/$user.lock"
+          flock 9
+          # Is a session of the user's open — one they log in to? Not their manager's own (the
+          # account lingers, so it is up from boot), nor one that is closing.
+          in_session() {
+            local s
+            for s in $(loginctl show-user "$user" -p Sessions --value 2>/dev/null || true); do
+              case "$(loginctl show-session "$s" -p Class --value 2>/dev/null || true)" in
+                user*) [ "$(loginctl show-session "$s" -p State --value 2>/dev/null || true)" = closing ] || return 0 ;;
+              esac
+            done
+            return 1
           }
+          case "''${1:-}" in
+            now) exec contract-home-arrival "''${args[@]}" ;;
+            stage)
+              status=0
+              contract-home-arrival --stage "''${args[@]}" || status=$?
+              if ! in_session; then contract-home-arrival --activate-staged "$user" || status=1; fi
+              exit "$status"
+              ;;
+            logout)
+              # The session that closed may take a moment to say so.
+              for _ in 1 2 3 4 5; do
+                in_session || exec contract-home-arrival --activate-staged "$user"
+                sleep 1
+              done
+              echo "contract-follow[$user]: a session is still open — the staged home waits for the last one to close" >&2
+              ;;
+            *)
+              echo "usage: ${unit} stage|now|logout" >&2
+              exit 2
+              ;;
+          esac
         '';
       };
-      # `contract-follow [user]`: follow now. A user may start their OWN follow (the polkit rule
-      # below), so seeing a published change needs neither sudo nor a logout.
+      # One unit per moment, each a oneshot that runs `follow` for it.
+      followUnit = description: moment: {
+        inherit description;
+        restartIfChanged = false;
+        # Every start is somebody asking — boot, a login, a logout, a user's `contract-follow` — and
+        # a follow never restarts itself, so systemd's start rate limit guards no loop here. Left on,
+        # a user who asks a few times in quick succession would find the unit refusing to start.
+        startLimitIntervalSec = 0;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe follow} ${moment}";
+          # A follow CANNOT HANG: a start joins the one running, and the moments wait on each other,
+          # so a fetch that never answers or an evaluation that never ends would hold every later
+          # follow behind it. Long enough for a first build of a whole home from source; past it the
+          # follow is killed and is a failed follow, like any other.
+          TimeoutStartSec = followTimeout;
+        };
+      };
+      # `contract-follow [user]`: follow now, and activate what was published. A user may start
+      # their OWN follow (the polkit rule below), so seeing a published change needs neither sudo
+      # nor a logout.
       cli = pkgs.writeShellApplication {
         name = "contract-follow";
         runtimeInputs = [
@@ -741,42 +893,34 @@ let
           pkgs.coreutils
         ];
         text = ''
-          exec systemctl start "contract-follow-''${1:-$(id -un)}.service"
+          exec systemctl start "contract-follow-now-''${1:-$(id -un)}.service"
         '';
       };
     in
     {
-      systemd.services.${unit} = {
-        description = "Follow ${username}'s published home";
+      # BOOT and LOGIN stage the home, and activate it when nobody is using it. Nothing waits on the
+      # boot follow, so a slow build never holds up the machine. LOGIN's trigger is `loginTrigger`
+      # below, a PAM session hook: the lingering manager is up from boot, so nothing about the
+      # user's own manager marks a login.
+      systemd.services.${unit} = followUnit "Follow ${username}'s published home" "stage" // {
         wants = [ "network-online.target" ];
         after = [ "network-online.target" ];
-        # BOOT is one of the three moments; nothing waits on it, so a slow build never holds up the
-        # machine.
         wantedBy = [ "multi-user.target" ];
-        restartIfChanged = false;
-        # Every start is somebody asking — boot, a login, a user's `contract-follow` — and a follow
-        # never restarts itself, so systemd's start rate limit guards no loop here. Left on, a user
-        # who asks a few times in quick succession would find the unit refusing to start at all.
-        startLimitIntervalSec = 0;
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = lib.getExe follow;
-          # A follow CANNOT HANG: a start joins the one running, so a fetch that never answers or
-          # an evaluation that never ends would hold every later follow — at login, at boot, on
-          # `contract-follow` — behind it. Long enough for a first build of a whole home from
-          # source; past it the follow is killed and is a failed follow, like any other.
-          TimeoutStartSec = followTimeout;
-        };
       };
-      # LOGIN is the second, and its trigger is `loginTrigger` below, a PAM session hook: the
-      # lingering manager is up from boot, so nothing about the user's own manager marks a login.
-      # ON DEMAND is the third, which a user may do for themselves and nobody else. polkit is
-      # what lets an unprivileged user start one unit and no other (ADR-0011).
+      # The LAST LOGOUT activates what a login staged; `loginTrigger` asks at every session close.
+      systemd.services.${logoutUnit} =
+        followUnit "Activate ${username}'s staged home once no session uses it" "logout";
+      # ON DEMAND activates now, and a user may ask for themselves and nobody else. polkit is what
+      # lets an unprivileged user start one unit and no other (ADR-0011).
+      systemd.services.${nowUnit} = followUnit "Follow ${username}'s published home now" "now" // {
+        wants = [ "network-online.target" ];
+        after = [ "network-online.target" ];
+      };
       security.polkit.enable = lib.mkDefault true;
       security.polkit.extraConfig = ''
         polkit.addRule(function (action, subject) {
           if (action.id == "org.freedesktop.systemd1.manage-units" &&
-              action.lookup("unit") == "${unit}.service" &&
+              action.lookup("unit") == "${nowUnit}.service" &&
               action.lookup("verb") == "start" &&
               subject.user == "${username}") {
             return polkit.Result.YES;
@@ -789,17 +933,20 @@ let
       users.users.${username}.linger = true;
     };
 
-  # LOGIN, the follow's second moment (ADR-0011): a NixOS module that asks for an account's follow
-  # each time a session opens for it. A module rather than part of `followConfig` because it
-  # extends every PAM service's options — which only a module can declare — so that it reaches
-  # whatever opens a session: SSH, a console login, a display manager.
+  # LOGIN and LOGOUT, two of the follow's moments (ADR-0011): a NixOS module that asks for an
+  # account's follow each time a session opens for it — which stages the home — and asks for its
+  # staged home to be activated each time one closes, which happens once the last one has. A module
+  # rather than part of `followConfig` because it extends every PAM service's options — which only a
+  # module can declare — so that it reaches whatever opens a session: SSH, a console login, a
+  # display manager.
   #
-  # The hook is ONE PAM session rule per service, for every followed account on the host: every
-  # bind imports this module, and its `key` makes the module system keep one copy. It sits on every
-  # service that opens a systemd session (`startSession`), `optional` so it can never refuse a
-  # login, and it only ENQUEUES the follow (`--no-block`): a session never waits on a fetch or a
-  # build. Not the user's own manager: the account lingers (`followConfig`), so its manager is up
-  # from boot and a later login never starts it.
+  # The hook is TWO PAM session rules per service, for every followed account on the host: every
+  # bind imports this module, and its `key` makes the module system keep one copy. They sit on every
+  # service that opens a systemd session (`startSession`), `optional` so they can never refuse a
+  # login, and they only ENQUEUE a unit (`--no-block`): a session never waits on a fetch, a build or
+  # an activation. Both run once logind knows the session — opened, or released — so the logout's
+  # unit sees the session closing. Not the user's own manager: the account lingers
+  # (`followConfig`), so its manager is up from boot and a later login never starts it.
   loginTrigger = {
     key = "host-user-contract/follow/login-trigger";
     imports = [
@@ -812,14 +959,27 @@ let
             lib.attrNames config.contract.users
           );
           pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
-          ask = pkgs.writeShellScript "contract-follow-login" ''
+          # ask <unit prefix>: enqueue `<prefix>-$PAM_USER` for a followed account.
+          ask = pkgs.writeShellScript "contract-follow-session" ''
             case "''${PAM_USER:-}" in
               ${lib.concatMapStringsSep "|" lib.escapeShellArg followed}) ;;
               *) exit 0 ;;
             esac
             exec ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block \
-              "contract-follow-$PAM_USER.service"
+              "$1-$PAM_USER.service"
           '';
+          rule = config: type: prefix: offset: {
+            control = "optional";
+            modulePath = pamExec;
+            args = [
+              "quiet"
+              "type=${type}"
+              "${ask}"
+              prefix
+            ];
+            # Once the session is registered with logind, and once it is released.
+            order = config.rules.session.systemd.order + offset;
+          };
         in
         {
           options.security.pam.services = lib.mkOption {
@@ -827,16 +987,9 @@ let
               lib.types.submodule (
                 { config, ... }:
                 {
-                  config.rules.session.contract-follow = lib.mkIf (config.startSession && followed != [ ]) {
-                    control = "optional";
-                    modulePath = pamExec;
-                    args = [
-                      "quiet"
-                      "type=open_session"
-                      "${ask}"
-                    ];
-                    # Once the session is registered with logind.
-                    order = config.rules.session.systemd.order + 10;
+                  config.rules.session = lib.mkIf (config.startSession && followed != [ ]) {
+                    contract-follow = rule config "open_session" "contract-follow" 10;
+                    contract-follow-logout = rule config "close_session" "contract-follow-logout" 11;
                   };
                 }
               )

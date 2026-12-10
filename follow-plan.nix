@@ -14,7 +14,8 @@ let
 
   # decide facts → { action; reason; key; pin; }
   #
-  #   action   "activate", "following" (already following), or "keep" (a failed follow).
+  #   action   "activate", "stage" (build and root it, activate it later), "staged" (already
+  #            staged), "following" (already following), or "keep" (a failed follow).
   #   reason   for "keep", why — phrased as a predicate of the fetched revision, so the script says
   #            "<rev> <reason> — keeping the current home". Null otherwise.
   #   key      the edge key the script records once it has activated.
@@ -24,6 +25,11 @@ let
   # chose the keys allowed to — "principal", keys the host pins for this name (a follow's always
   # are), or "any", keys a greeter seat trusts for any name. A name governed by "any" is pinned to
   # the first key that publishes it here (ADR-0031): `recorded.key`, which outlives the account.
+  #
+  # Two facts say whether the home is activated now (ADR-0011): `stage`, true for a follow asked at
+  # a LOGIN, where a session is about to use the home, and `recorded.staged`, the edge key of the
+  # home already staged for the name. A STAGED HOME is built and rooted, and activated later, at a
+  # moment no session is using it. A caller that never stages — a greeter — passes neither.
   decide =
     facts:
     let
@@ -63,6 +69,9 @@ let
     # version gate a host puts on its pinned index holds for a followed one.
     else if facts.noHome != null then
       answer "keep" facts.noHome
+    # A login stages, and the home already staged for the same key needs no second build.
+    else if facts.stage or false then
+      if (facts.recorded.staged or null) == key then answer "staged" null else answer "stage" null
     else
       answer "activate" null;
 
