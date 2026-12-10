@@ -299,6 +299,9 @@ let
         runtimeInputs = runtimeInputs ++ [
           pkgs.nix
           pkgs.jq
+          # `cmp`, which judges whether an index or a home changed. Without it every member looks
+          # changed, and every run republishes everyone.
+          pkgs.diffutils
           sign
         ];
         text = ''
