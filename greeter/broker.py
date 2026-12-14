@@ -8,6 +8,7 @@ realized the account, and then greetd's own conversation takes over. Whatever se
 asks for, the broker starts the seat's session launcher: a front end's command never runs.
 """
 
+import enum
 import json
 import os
 import pwd
@@ -36,6 +37,19 @@ SESSION_LISTS = ("wayland-sessions", "xsessions")
 # What the person reads while the bind helper works, one line per stage it reports: the helper's
 # own list (greeter/bind.nix and the route's in follow.nix), carried in the seat file.
 STAGES = SEAT["stages"]
+
+
+class Step(enum.Enum):
+    """Where a conversation is, between a create_session and the session it starts or abandons."""
+
+    # greetd holds the conversation: a declared account's, or a walk-up's once the helper is done.
+    GREETD = enum.auto()
+    # A walk-up's, held by the broker: asking the flake URL, then the password; waiting on the bind
+    # helper; and, once it refused, the reply that ends the login.
+    URL = enum.auto()
+    PASSWORD = enum.auto()
+    BINDING = enum.auto()
+    REFUSED = enum.auto()
 
 
 def warn(message):
@@ -68,8 +82,7 @@ class Conversation:
         # The desktop the user publishes (a walk-up's, from the bind helper) or the seat's config
         # says (a declared account's): what Default, and anything that is not a marker, starts.
         self.published = ""
-        # None while no session is being created; "greetd" once greetd holds the conversation;
-        # otherwise the walk-up's step: "url", "password", "binding", "refused".
+        # None while no session is being created; otherwise where it is (`Step`).
         self.step = None
         self.url = None
         self.password = None
@@ -92,7 +105,7 @@ class Conversation:
 
     def close(self):
         self._drop_bind()
-        if self.step == "greetd":
+        if self.step is Step.GREETD:
             self._drop_greetd()
         elif self.greetd is not None:
             self.greetd.close()
@@ -163,29 +176,29 @@ class Conversation:
         self._reset()
         self.username = username
         if username in SEAT["declared"]:
-            self.step = "greetd"
+            self.step = Step.GREETD
             self.published = SEAT["declared"][username]
             return self._greetd_reply(
                 self._greetd({"type": "create_session", "username": username})
             )
         # A WALK-UP: a name the seat does not declare. The broker holds the conversation.
-        self.step = "url"
+        self.step = Step.URL
         return auth_message("visible", "flake URL: ")
 
     def respond(self, response):
-        if self.step == "greetd":
+        if self.step is Step.GREETD:
             return self._greetd_reply(
                 self._greetd(
                     {"type": "post_auth_message_response", "response": response}
                 )
             )
-        if self.step == "url":
+        if self.step is Step.URL:
             self.url = (response or "").strip()
-            self.step = "password"
+            self.step = Step.PASSWORD
             return auth_message("secret", "password: ")
-        if self.step == "password":
+        if self.step is Step.PASSWORD:
             self.password = response or ""
-            self.step = "binding"
+            self.step = Step.BINDING
             try:
                 self.bind = connect(SEAT["bindSocket"])
                 self.bind.write(
@@ -199,9 +212,9 @@ class Conversation:
             except OSError as e:
                 return self._refuse(f"the bind helper is not reachable ({e})")
             return self._next_from_bind()
-        if self.step == "binding":
+        if self.step is Step.BINDING:
             return self._next_from_bind()
-        if self.step == "refused":
+        if self.step is Step.REFUSED:
             # The refusal was shown as an error message; now the reply that ends the login.
             reason = self.reason
             self._reset()
@@ -210,7 +223,7 @@ class Conversation:
 
     def _refuse(self, reason):
         self._drop_bind()
-        self.step = "refused"
+        self.step = Step.REFUSED
         self.reason = reason
         return auth_message("error", reason)
 
@@ -231,7 +244,7 @@ class Conversation:
             return self._refuse(f"the bind helper said '{kind}'")
         self._drop_bind()
         self.published = msg.get("desktop") or ""
-        self.step = "greetd"
+        self.step = Step.GREETD
         # The walk-up typed their password already: it answers PAM's first secret question, however
         # many messages come before it, and every other question is theirs to answer.
         return self._greetd_reply(
@@ -258,7 +271,7 @@ class Conversation:
         return self.published
 
     def start_session(self, cmd):
-        if self.step != "greetd" or self.greetd is None:
+        if self.step is not Step.GREETD or self.greetd is None:
             return error("no authenticated session to start", "error")
         desktop = self._desktop(cmd)
         home = pwd.getpwnam(self.username).pw_dir
@@ -271,7 +284,7 @@ class Conversation:
 
     def cancel_session(self):
         self._drop_bind()
-        if self.step == "greetd" and self.greetd is not None:
+        if self.step is Step.GREETD and self.greetd is not None:
             reply = self.greetd.request({"type": "cancel_session"})
             self.greetd.close()
             self.greetd = None
