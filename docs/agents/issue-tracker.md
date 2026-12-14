@@ -2,13 +2,16 @@
 
 Issues and PRDs for this repo live on the private forge, as issues on
 [`inkpotmonkey/host-user-contract`](https://forge.palebluebytes.space/inkpotmonkey/host-user-contract/issues).
-Use the `tea` CLI for all operations (the `forge` login is declared by palimpsest's
-`custom.profiles.forge-client`). The forge is tailnet-only.
+Use the `tea` CLI for all operations. It is the developer's own, not the dev shell's: the
+`users` repo's `forge-cli` module wraps tea 0.16 and logs it in through the environment
+(`GITEA_INSTANCE_URL`, `GITEA_TOKEN`, the token read from the vault), so there is no
+`~/.config/tea` login to look for. Older tea cannot open a git worktree
+(`does not support extension: worktreeconfig`). The forge is tailnet-only.
 
 The forge is the contract's home: the source of truth for code and issues. GitHub
 `palebluebytes/host-user-contract` is a **push mirror** — consumers keep pinning
-`github:palebluebytes/host-user-contract`, and CI results live there until a forge runner exists
-(see [`AGENTS.md`](../../AGENTS.md) § Verifying a change). The tracker was imported from GitHub with
+`github:palebluebytes/host-user-contract`. CI runs on the forge's own runners and the mirror runs
+none (see [`AGENTS.md`](../../AGENTS.md) § Verifying a change). The tracker was imported from GitHub with
 **every issue number preserved**, so a `#NNN` in a commit message or ADR still means the same
 ticket. GitHub is no longer the tracker; do not file there.
 
