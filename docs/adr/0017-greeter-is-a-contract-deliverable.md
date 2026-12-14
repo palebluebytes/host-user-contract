@@ -50,9 +50,9 @@ on inert data before any Nix ran, and the account it realized carries the identi
 account the seat itself declares takes the short path — username and password straight to greetd —
 because its home is already followed and there is nothing to fetch.
 
-Running the whole flow as root inside greetd's greeter session was rejected: the UI faces whoever is
-at the keyboard, and a desktop launched from inside the greeter's session gets none of a login's
-session machinery.
+Running the whole flow as root inside greetd's greeter session was rejected: the front end faces
+whoever is at the keyboard, and a desktop launched from inside the greeter's session gets none of a
+login's session machinery.
 
 ## What stays host-side
 
@@ -84,7 +84,7 @@ test of [0002](0002-contract-is-a-standalone-flake.md).
 - **The binding logic in the contract but the greeter module host-side** — rejected: it splits one
   mechanism across the boundary, so the runtime path is half-contract and half-fleet.
 - **A single non-replaceable greeter baked in** — rejected: it makes the contract ship a bespoke
-  privileged binary as a *hard* dependency and forces one greetd/UI choice on every fleet. Shipping
+  privileged binary as a *hard* dependency and forces one greetd front end on every fleet. Shipping
   it as an overridable reference keeps the mechanism canonical while the program stays replaceable.
 - **Ship the rules and a spec, no reference greeter** — rejected: it abandons the north star and
   makes every fleet re-derive the auth flow. A tested reference is the point; replaceability is the

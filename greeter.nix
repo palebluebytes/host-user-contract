@@ -19,7 +19,7 @@
 # hold no power; the steps that touch the store or the account database run as root in a helper
 # reached over a socket only that user can open; and the session is greetd's own, opened through PAM:
 #   1. the FRONT END asks the username — any greetd front end, agreety by default (ADR-0032) — and
-#      the BROKER between it and greetd asks a walk-up the flake URL and password  — ./greeter/broker.nix
+#      the BROKER between it and greetd asks a walk-up the flake URL and password — ./greeter/broker.nix
 #   2. resolve the member's PUBLISHED REVISION, as a follow does — no user Nix } ./greeter/bind.nix
 #   3. SELECT THE MODE: read the member's published index (data) and intersect  } (the root helper,
 #      it with what this seat runs — the same selection a declarative bind      }  one instance per
@@ -80,8 +80,9 @@ let
   walkUpRecords = "/var/lib/contract-greeter/walk-ups";
   enrolledGroups = baselineGroups ++ [ markerGroup ];
 
-  # The shipped programs, one per file (the canonical mechanism + the broker). Each is
-  # a writeShellApplication closed over only what it needs; bind orchestrates the rest.
+  # The shipped programs, one per file (the canonical mechanism + the broker), each closed over
+  # only what it needs: the mechanism's are shell programs (writeShellApplication), the broker and
+  # the bind socket's server Python ones (./greeter/broker.nix); bind orchestrates the rest.
   authScript = import ./greeter/auth.nix {
     inherit pkgs identityFields;
     inherit (published) identityOf;
