@@ -181,7 +181,19 @@ class Conversation:
     def _greetd(self, request):
         if self.greetd is None:
             self.greetd = connect(self.greetd_sock)
-        return self.greetd.request(request)
+        reply = self.greetd.request(request)
+        # A walk-up's password, typed to the broker before the account existed, answers PAM's first
+        # secret question — whatever info or error messages, or visible questions, came first.
+        if (
+            self.password is not None
+            and reply.get("type") == "auth_message"
+            and reply.get("auth_message_type") == "secret"
+        ):
+            password, self.password = self.password, None
+            reply = self.greetd.request(
+                {"type": "post_auth_message_response", "response": password}
+            )
+        return reply
 
     def _greetd_reply(self, reply):
         """greetd's reply, relayed; a failed session is over, so the next request starts afresh."""
@@ -265,18 +277,11 @@ class Conversation:
         self._drop_bind()
         self.published = msg.get("desktop") or ""
         self.step = "greetd"
-        # The walk-up typed their password already: it answers PAM's first secret question, and
-        # every later one is theirs to answer.
-        reply = self._greetd({"type": "create_session", "username": self.username})
-        if (
-            reply.get("type") == "auth_message"
-            and reply.get("auth_message_type") == "secret"
-        ):
-            reply = self._greetd(
-                {"type": "post_auth_message_response", "response": self.password}
-            )
-        self.password = None
-        return self._greetd_reply(reply)
+        # The walk-up typed their password already: it answers PAM's first secret question, however
+        # many messages come before it, and every other question is theirs to answer.
+        return self._greetd_reply(
+            self._greetd({"type": "create_session", "username": self.username})
+        )
 
     # -- the session -------------------------------------------------------------------------------
 

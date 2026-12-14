@@ -202,6 +202,8 @@ let
   oathKey = "cdd4083ef8ff1fa9178c6d46bfb1a3";
   oathCode = "143349";
   wrongCode = "000000";
+  # What the seat's PAM says before it asks anything, on the second-prompt seat.
+  pamNotice = "seat-notice-before-the-password";
   # A session file the system itself carries, which the front end must never be offered.
   leakedSession = "system-session";
 in
@@ -217,9 +219,17 @@ mkSeatVM {
       imports = lib.optional secondPrompt {
         # greetd's PAM service asks for the password, then — only if it was right — a one-time code:
         # pam_unix requisite (a wrong password ends there, as greetd's auth_error), then pam_oath
-        # sufficient (the right code logs in; a wrong one falls through to deny).
+        # sufficient (the right code logs in; a wrong one falls through to deny). And before either,
+        # PAM says something that asks nothing (pam_echo, an info message), so the walk-up's typed
+        # password must still answer the first SECRET question, not merely greetd's first reply.
         security.pam.services.greetd = {
           oathAuth = true;
+          rules.auth.notice = {
+            order = config.security.pam.services.greetd.rules.auth.unix.order - 10;
+            control = "optional";
+            modulePath = "${config.security.pam.package}/lib/security/pam_echo.so";
+            args = [ pamNotice ];
+          };
           rules.auth.unix.control = lib.mkForce "requisite";
           rules.auth.oath = {
             order = config.security.pam.services.greetd.rules.auth.unix.order + 10;
@@ -452,6 +462,10 @@ mkSeatVM {
     if second_prompt:
         walk_up()
         seen = shown_until(lambda: tty_lines()[-1].endswith("(OATH) for `${username}':"))
+        # PAM said something before it asked the password: shown to the person, and the password
+        # they typed to the broker still answered PAM's question — it was never asked again.
+        assert "info:${pamNotice}" in seen, seen[-2000:]
+        assert "Password:" not in seen, seen[-2000:]
         answer_code("${username}", "${wrongCode}")
         refused("${username}")
         walk_up()
