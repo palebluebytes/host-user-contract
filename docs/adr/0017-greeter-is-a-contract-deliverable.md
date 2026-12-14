@@ -21,7 +21,7 @@ package-free ([0002](0002-contract-is-a-standalone-flake.md)).
 | | what | where |
 | --- | --- | --- |
 | **Canonical & mandatory** | the eval-free auth ordering, the mode-selection rule, the account rule, the derived safe set | pure `lib`/modules, no package |
-| **Reference & replaceable** | the greetd integration, the UI, the privileged provisioning helper | the module a host may swap |
+| **Reference & replaceable** | the greetd integration, the broker, the privileged provisioning helper | the module a host may swap |
 
 A replacement greeter is **conformant** iff it (1) authenticates eval-free on inert identity data
 before any user Nix runs, (2) builds the user's own published home through the contract, and
@@ -34,12 +34,14 @@ A host **cannot weaken** the canonical half: it is the contract, not the program
 
 The reference program runs in three parts, and the boundary between them is the point:
 
-- **The UI** runs as greetd's unprivileged `greeter` user. It collects what the person types and
+- **The broker** runs as greetd's unprivileged `greeter` user, between greetd and the **front end** —
+  any program that speaks greetd's protocol, the host's choice
+  ([0032](0032-the-greeter-brokers-greetds-protocol.md)). It collects what the person types and
   holds no power: it never touches the store or the account database.
 - **The bind helper** runs as root, one instance per connection on a socket only the greeter user
   can open. It does the steps that need power — fetch, eval-free authentication, mode selection,
   build, provision — for a walk-up, and answers with the desktop to launch.
-- **The session** is greetd's own. The UI asks greetd to authenticate the user through PAM and start
+- **The session** is greetd's own. The broker asks greetd to authenticate the user through PAM and start
   the session, so it is a real logind session with its own seat, runtime directory and user manager,
   and PAM's session modules (a keyring unlock among them) run as at any login.
 

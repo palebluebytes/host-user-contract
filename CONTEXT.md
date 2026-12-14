@@ -190,7 +190,8 @@ provisioned by the user's own home module.
   the source → **authenticate eval-free** on `users/<u>/identity.json` and the member's signature →
   select the mode from their published index → build that home through `contract.homeBuilder` →
   provision the account → launch the session. Fetch, build and activation are the follow's own
-  steps, run by the same programs. Opt-in per seat; replaceable,
+  steps, run by the same programs. Its programs: a **front end**, the **broker** and the **bind
+  helper**. Opt-in per seat; replaceable,
   as long as a replacement honours the ordering and confers at most the safe set. What it *offers*
   is the machine's own `contract.modes`, frozen to a store file at build time — so a seat without a
   display no longer claims to run a graphical session, which a contract-level constant did.
@@ -214,10 +215,18 @@ provisioned by the user's own home module.
   **pin**. A name the host pins keys for (`contract.trustedSigners.<user>`) is governed by those
   keys, and its record pins no key. An account the seat did not provision — one the host declares,
   say — is no walk-up, and gets no record.
+- **front end** — the program a person at a greeter seat sees and types into: any program that
+  speaks greetd's protocol (agreety by default, ReGreet, tuigreet), chosen by the host. It never
+  knows the contract exists. _Avoid_: "greeter" for this program alone, "login UI".
+- **broker** — the greeter's unprivileged half, between greetd and the **front end**, speaking
+  greetd's protocol to both: it passes a declared account's conversation straight through, holds a
+  walk-up's (URL, password, progress) itself, and chooses the session from the desktop the person
+  picked or, failing a pick, the published one
+  ([0032](docs/adr/0032-the-greeter-brokers-greetds-protocol.md)). _Avoid_: "proxy", "shim".
 - **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
-  connection on a socket only the unprivileged login UI can reach. It fetches and selects the mode,
+  connection on a socket only the **broker** can reach. It fetches and selects the mode,
   then hands the walk-up to the **home-arrival route** with its gate — authentication and
-  provisioning; the UI asks greetd for the session.
+  provisioning; the broker asks greetd for the session.
 - **provision** — the runtime, shell-side equivalent of the realization: it fully realizes the
   account from `identity.json` plus the safe-set grant, so a greeter user realizes identically to a
   build-time one — modulo the `greeter-users` seat marker, which is seat infrastructure rather than

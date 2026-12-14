@@ -25,7 +25,9 @@ or decides wayland versus x11.**
 - **The user carries the choice**: `contract.gui.desktop = "plasma"` — free-form, so the contract is
   DE-agnostic. It travels with the identity and yields the same desktop on every seat that offers
   it, which is the portable-user north star. An un-offered or empty name **degrades to the seat
-  default**, never breaks the login.
+  default**, never breaks the login. At a greeter it is the *default*: a desktop the person picks
+  at the front end overrides it for that login only, and is never written back
+  ([0032](0032-the-greeter-brokers-greetds-protocol.md)).
 - **The seat offers desktops**: `contract.greeter.desktops.<name>.command`, plus a default. The
   operator enables the desktop environments the seat provides and binds each one's session-entry
   command — exactly what a display manager launches. The command is **self-contained**: it sets its
