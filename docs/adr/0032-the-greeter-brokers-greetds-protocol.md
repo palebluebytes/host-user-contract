@@ -55,7 +55,9 @@ the session list the front end sees:
 - a first entry, **Default**, meaning *the user's published desktop*.
 
 The front end is started with an `XDG_DATA_DIRS` under which it finds only these entries, so a
-desktop package's own session file does not appear twice. The broker reads the name from the marker
+desktop package's own session file does not appear twice. The session list comes first; after it
+comes each data dir the broker inherited, with its `wayland-sessions/` and `xsessions/` left out,
+so a graphical front end still finds the system's icon themes, cursors and schemas. The broker reads the name from the marker
 and resolves it against `contract.greeter.desktops` as before. The real command only ever comes
 from the seat.
 

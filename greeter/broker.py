@@ -29,6 +29,8 @@ with open("@seatFile@") as f:
 # means "the user's published desktop".
 MARKER = "contract-desktop"
 DEFAULT = "Default"
+# Where a front end looks for sessions under each of its data dirs: the seat's list alone has them.
+SESSION_LISTS = ("wayland-sessions", "xsessions")
 
 # What the person reads while the bind helper works, one line per stage it reports.
 STAGES = {
@@ -329,6 +331,25 @@ def serve(listener, greetd_sock):
         threading.Thread(target=conversation.run, daemon=True).start()
 
 
+def data_dirs(rundir):
+    """The front end's XDG_DATA_DIRS: the seat's session list first, then everything else the
+    system shares — icon themes, cursors, schemas, which a graphical front end draws with — through
+    a copy of each data dir the broker inherited with its session lists left out, so the seat's are
+    the only sessions the front end finds (ADR-0032)."""
+    dirs = [SEAT["sessions"]]
+    inherited = os.environ.get("XDG_DATA_DIRS") or "/run/current-system/sw/share"
+    for i, d in enumerate(p for p in inherited.split(":") if p):
+        if not os.path.isdir(d):
+            continue
+        farm = os.path.join(rundir, f"share-{i}")
+        os.mkdir(farm)
+        for entry in os.listdir(d):
+            if entry not in SESSION_LISTS:
+                os.symlink(os.path.join(d, entry), os.path.join(farm, entry))
+        dirs.append(farm)
+    return ":".join(dirs)
+
+
 def main():
     greetd_sock = os.environ["GREETD_SOCK"]
     rundir = tempfile.mkdtemp(prefix="contract-greeter-")
@@ -339,7 +360,7 @@ def main():
     threading.Thread(target=serve, args=(listener, greetd_sock), daemon=True).start()
 
     # The front end sees the broker as greetd, and only the seat's own session list.
-    env = dict(os.environ, GREETD_SOCK=path, XDG_DATA_DIRS=SEAT["sessions"])
+    env = dict(os.environ, GREETD_SOCK=path, XDG_DATA_DIRS=data_dirs(rundir))
     try:
         status = subprocess.call(["/bin/sh", "-c", SEAT["frontEnd"]], env=env)
     finally:

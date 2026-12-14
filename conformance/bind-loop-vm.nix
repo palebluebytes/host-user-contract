@@ -202,6 +202,8 @@ let
   oathKey = "cdd4083ef8ff1fa9178c6d46bfb1a3";
   oathCode = "143349";
   wrongCode = "000000";
+  # A session file the system itself carries, which the front end must never be offered.
+  leakedSession = "system-session";
 in
 mkSeatVM {
   name = "contract-greeter-bind-loop" + lib.optionalString secondPrompt "-second-prompt";
@@ -240,6 +242,22 @@ mkSeatVM {
           '';
         };
       };
+
+      # What the system shares, as a seat with a desktop installed shares it: an icon theme, and a
+      # desktop package's own session file, which the front end must not be offered.
+      environment.systemPackages = [
+        pkgs.hicolor-icon-theme
+        (pkgs.writeTextDir "share/wayland-sessions/${leakedSession}.desktop" ''
+          [Desktop Entry]
+          Type=Application
+          Name=${leakedSession}
+          Exec=${leakedSession}
+        '')
+      ];
+      environment.pathsToLink = [
+        "/share/icons"
+        "/share/wayland-sessions"
+      ];
 
       # Runtime nix needs flakes; force offline so the loop proves it runs with no network (the fixture
       # closure is pre-seeded below).
@@ -367,20 +385,31 @@ mkSeatVM {
     machine.succeed("stat -c '%U:%G %a' /run/contract-greeter/bind.sock | grep -qx 'root:greeter 660'")
     machine.fail("runuser -u ${declared} -- ${socat} -u /dev/null UNIX-CONNECT:/run/contract-greeter/bind.sock")
 
-    # The front end finds the seat's session list, and nothing else: Default, then a marker entry per
-    # offered desktop, none of them a desktop's real command.
+    # The front end finds the seat's session list, and no other: Default, then a marker entry per
+    # offered desktop, none of them a desktop's real command — though the system carries a session
+    # file of its own. Every session list under its XDG_DATA_DIRS, as a front end looks them up:
     data_dirs = machine.succeed(
         f"tr '\\0' '\\n' < /proc/{front_end()}/environ | sed -n 's/^XDG_DATA_DIRS=//p'"
-    ).strip()
-    assert ":" not in data_dirs, data_dirs
-    execs = machine.succeed(f"cat {data_dirs}/wayland-sessions/*.desktop | sed -n 's/^Exec=//p'").split("\n")
+    ).strip().split(":")
+    machine.succeed("test -e /run/current-system/sw/share/wayland-sessions/${leakedSession}.desktop")
+    execs = machine.succeed(
+        "runuser -u greeter -- sh -c 'for d in \"$@\"; do cat \"$d\"/wayland-sessions/*.desktop \"$d\"/xsessions/*.desktop; done 2>/dev/null; true' sh "
+        + " ".join(data_dirs)
+        + " | sed -n 's/^Exec=//p'"
+    ).split("\n")
     assert sorted(e for e in execs if e) == [
         "contract-desktop Default",
         "contract-desktop marker",
         "contract-desktop picked",
         "contract-desktop published",
-    ], execs
-    assert machine.succeed(f"ls {data_dirs}").split() == ["wayland-sessions"]
+    ], (data_dirs, execs)
+    # …while the rest of what the system shares — icon themes, cursors, schemas, which a graphical
+    # front end draws with — still resolves through it, as the front end's own user reads it.
+    machine.succeed("test -e /run/current-system/sw/share/icons/hicolor/index.theme")
+    machine.succeed(
+        "runuser -u greeter -- sh -c 'for d in \"$@\"; do test -e \"$d\"/icons/hicolor/index.theme && exit 0; done; exit 1' sh "
+        + " ".join(data_dirs)
+    )
 
     # 0. A member who signed but published no index is refused by name, before any account exists —
     # asked over the helper's socket as the broker asks it: framed messages, a stage, then the refusal.
