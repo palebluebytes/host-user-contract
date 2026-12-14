@@ -15,10 +15,11 @@
 #
 # The flow ("data before code" — authenticate on inert data before running any Nix) is one
 # program per step, each in ./greeter/ so this module stays a thin schema + wiring layer. It is split
-# by PRIVILEGE: the login UI runs as greetd's unprivileged `greeter` user and holds no power; the
-# steps that touch the store or the account database run as root in a helper reached over a socket
-# only that user can open; and the session is greetd's own, opened through PAM:
-#   1. prompt (username; for a walk-up, also flake URL; password) — replaceable UI, ./greeter/ui.nix
+# by PRIVILEGE: the broker and the host's front end run as greetd's unprivileged `greeter` user and
+# hold no power; the steps that touch the store or the account database run as root in a helper
+# reached over a socket only that user can open; and the session is greetd's own, opened through PAM:
+#   1. the FRONT END asks the username — any greetd front end, agreety by default (ADR-0032) — and
+#      the BROKER between it and greetd asks a walk-up the flake URL and password  — ./greeter/broker.nix
 #   2. resolve the member's PUBLISHED REVISION, as a follow does — no user Nix } ./greeter/bind.nix
 #   3. SELECT THE MODE: read the member's published index (data) and intersect  } (the root helper,
 #      it with what this seat runs — the same selection a declarative bind      }  one instance per
@@ -79,7 +80,7 @@ let
   walkUpRecords = "/var/lib/contract-greeter/walk-ups";
   enrolledGroups = baselineGroups ++ [ markerGroup ];
 
-  # The shipped programs, one per file (the canonical mechanism + the replaceable UI). Each is
+  # The shipped programs, one per file (the canonical mechanism + the broker). Each is
   # a writeShellApplication closed over only what it needs; bind orchestrates the rest.
   authScript = import ./greeter/auth.nix {
     inherit pkgs identityFields;
@@ -177,25 +178,35 @@ let
   };
   # The root helper's socket: one bind instance per connection, reachable by the greeter user alone.
   bindSocket = "/run/contract-greeter/bind.sock";
-  # One connection's helper, as the socket hands it over: everything the bind says goes back to the
-  # UI (which shows it) AND to the journal (where an operator reads it).
-  bindServe = pkgs.writeShellApplication {
-    name = "contract-greeter-bind-serve";
-    runtimeInputs = [
-      bindScript
-      pkgs.coreutils
-    ];
-    text = ''
-      contract-greeter-bind 2>&1 | tee >(cat >&2)
-    '';
-  };
 
-  # What the UI needs to know about this seat, frozen to store JSON: the accounts its own config
-  # declares (each with the desktop its bound mode asks for, empty when none), the session launcher,
-  # and the helper's socket. A declared account logs in with its password and nothing else; the
-  # seat already follows its home. The desktop is the account's `requestedDesktop`, the one reader
-  # that may ask whether a bind wrote `modeParams` at all: reading `modeParams` itself would throw
-  # on an account no bind wrote (modules.nix).
+  # THE SESSION LIST the front end sees (ADR-0032): a Default entry — the user's published desktop
+  # — then one per desktop this seat offers, each running the marker `contract-desktop <name>`,
+  # never the desktop's real command. The broker reads the name off the marker; the real command
+  # only ever comes from the seat. The front end is started with XDG_DATA_DIRS set to this alone,
+  # so a desktop package's own session file does not show up beside it.
+  sessionEntry = file: name: comment: ''
+    mkdir -p $out/share/wayland-sessions
+    cat > $out/share/wayland-sessions/${file}.desktop <<'EOF'
+    [Desktop Entry]
+    Type=Application
+    Name=${name}
+    Comment=${comment}
+    Exec=contract-desktop ${name}
+    EOF
+  '';
+  sessions = pkgs.runCommand "contract-greeter-sessions" { } (
+    sessionEntry "00-default" "Default" "The desktop you publish"
+    + lib.concatMapStrings (name: sessionEntry "desktop-${name}" name "The ${name} desktop") (
+      lib.attrNames cfg.desktops
+    )
+  );
+
+  # What the broker needs to know about this seat, frozen to store JSON: the accounts its own
+  # config declares (each with the desktop its bound mode asks for, empty when none), the desktops
+  # it offers, the session launcher, the helper's socket, the front end, and the session list. A
+  # declared account's login is greetd's alone; the seat already follows its home. The desktop is
+  # the account's `requestedDesktop`, the one reader that may ask whether a bind wrote `modeParams`
+  # at all: reading `modeParams` itself would throw on an account no bind wrote (modules.nix).
   seatFile = pkgs.writeText "contract-greeter-seat.json" (
     builtins.toJSON {
       declared = lib.mapAttrs (
@@ -205,11 +216,15 @@ let
         in
         if requested == null then "" else requested
       ) (lib.filterAttrs (_: u: u.isNormalUser) config.users.users);
+      desktops = lib.attrNames cfg.desktops;
       session = lib.getExe sessionScript;
       inherit bindSocket;
+      inherit (cfg) frontEnd;
+      sessions = "${sessions}/share";
     }
   );
-  uiScript = import ./greeter/ui.nix { inherit pkgs seatFile; };
+  # The broker greetd runs, and the framing server in front of the bind helper (one per connection).
+  inherit (import ./greeter/broker.nix { inherit pkgs seatFile bindScript; }) broker bindServe;
 in
 {
   # The builder moved to `contract.homeBuilder`, shared with following: a walk-up login and a
@@ -297,6 +312,26 @@ in
       '';
     };
 
+    frontEnd = lib.mkOption {
+      type = lib.types.str;
+      default = "${pkgs.greetd}/bin/agreety --cmd 'contract-desktop Default'";
+      defaultText = lib.literalExpression ''"''${pkgs.greetd}/bin/agreety --cmd 'contract-desktop Default'"'';
+      example = lib.literalExpression ''"''${pkgs.greetd}/bin/agreety --cmd 'contract-desktop Default'"'';
+      description = ''
+        The FRONT END: the command, run by `sh`, of any program that speaks greetd's protocol —
+        agreety, tuigreet, ReGreet, gtkgreet (ADR-0032). greetd runs the contract's broker, and the
+        broker runs this with `GREETD_SOCK` pointing at itself, so the front end cannot tell it is not
+        talking to greetd. It runs as greetd's unprivileged `greeter` user. The default is agreety,
+        the text greeter in greetd's own package.
+
+        Its session list is the seat's: the front end starts with an `XDG_DATA_DIRS` under which it
+        finds a Default entry (the user's published desktop) and one entry per `desktops` name, each
+        running the marker `contract-desktop <name>`. A front end that asks for a session by command
+        (agreety's `--cmd`, its `!command`) names one the same way; any command that is not a marker
+        starts the published desktop, and never runs.
+      '';
+    };
+
     defaultDesktop = lib.mkOption {
       type = lib.types.str;
       default = "";
@@ -335,13 +370,16 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # greetd runs the login UI as its own unprivileged `greeter` user, and opens every session
-    # itself, through PAM. The default_session command is mkDefault so a host can substitute its own
-    # UI (the replaceable half), which must keep the split: ask the helper, then ask greetd.
+    # greetd runs the BROKER as its own unprivileged `greeter` user, and opens every session itself,
+    # through PAM; the broker runs the front end (ADR-0032). The contract sets nothing else of
+    # greetd's — no [terminal], source_profile or initial_session, and no auto-login: those are the
+    # host's. The command is mkDefault, so a host can set its own, and with it bypass the broker,
+    # its walk-ups and its desktop markers. agreety is a text greeter on the console, so greetd
+    # hands the default session its VT as stdio.
     services.greetd = {
       enable = true;
       useTextGreeter = true;
-      settings.default_session.command = lib.mkDefault (lib.getExe uiScript);
+      settings.default_session.command = lib.mkDefault (lib.getExe broker);
     };
 
     # The privileged half of a walk-up login: root, one instance per connection, on a socket only
@@ -363,7 +401,7 @@ in
       serviceConfig = {
         ExecStart = lib.getExe bindServe;
         StandardInput = "socket";
-        StandardOutput = "socket";
+        StandardOutput = "journal";
         StandardError = "journal";
       };
     };
@@ -374,10 +412,10 @@ in
     # (which may set a gid) merges cleanly.
     users.groups = lib.genAttrs enrolledGroups (_: { });
 
-    # The bind/auth/provision/session scripts are on PATH so the helpers (and a host's own greeter
-    # UI) can call them; provision is the privileged crux greetd invokes pre-session.
+    # The bind/auth/provision/session scripts are on PATH so an operator can drive the helpers by
+    # hand; provision is the privileged crux the bind helper invokes before the session.
     environment.systemPackages = [
-      uiScript
+      broker
       bindScript
       authScript
       gateScript

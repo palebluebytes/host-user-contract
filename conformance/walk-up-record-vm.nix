@@ -15,7 +15,8 @@
 # refused before a mode is selected off its index (`forged`). Then the record's
 # lifecycle: a walk-up with no record (provisioned before seats kept them) is a first login;
 # deleting the account keeps the record, so the name stays pinned — and its own walk-up's next
-# login activates a home again; removing the record is what frees it.
+# login activates a home again, even when the broker's connection drops mid-build: the bind runs to
+# completion (ADR-0032). Removing the record is what frees the name.
 #
 # The homes are the bind-loop VM's minimal ones, built by the contract's default builder from the
 # fixture's own flake (offline, pre-seeded): this VM is about what the seat accepts, not what it builds.
@@ -50,6 +51,9 @@ let
   # any follow's (/var/lib/contract-follow).
   records = "/var/lib/contract-greeter/walk-ups";
   record = "${records}/${username}";
+
+  # The bind socket, spoken as the broker speaks it.
+  bindClient = lib.getExe (import ./bind-client.nix { inherit pkgs; });
 
   # Two keys the seat trusts for ANY name (`contract.greeter.trustedSigners`).
   keys = pkgs.runCommand "walk-up-record-keys" { nativeBuildInputs = [ pkgs.openssh ]; } ''
@@ -335,10 +339,23 @@ mkSeatVM {
     machine.fail("getent passwd ${username}")
 
     # …while its own walk-up comes back to a home: the account that was deleted ran none, whatever
-    # the record says was activated for the name before.
-    status, out = login("newer", "newer-pw")
-    assert status == 0 and "ok " in out, out
+    # the record says was activated for the name before. And it comes back even though the broker
+    # hangs up mid-build — the front end crashed, say: the bind runs to completion, its account
+    # provisioned and its home activated, and no session starts.
+    since = machine.succeed("date +%s").strip()
+    status, out = machine.execute(
+        "runuser -u greeter -- ${bindClient} --drop-after building "
+        + "'git+file://${trees}/newer.git' ${username} newer-pw"
+    )
+    assert status == 3 and out.endswith("progress building\n"), (status, out)
+    machine.wait_until_succeeds(
+        f"journalctl -u 'contract-greeter-bind@*' --since @{since} --no-pager | grep -q 'activated '",
+        timeout=300,
+    )
+    machine.succeed(f"journalctl -u 'contract-greeter-bind@*' --since @{since} --no-pager | grep -q 'connection dropped'")
+    machine.succeed("getent passwd ${username}")
     machine.succeed("grep -qx gui /home/${username}/.walk-up-home")
+    machine.fail("loginctl list-sessions --no-legend | grep -qw ${username}")
 
     # Removing the record is what frees the name: the next login pins afresh.
     machine.succeed("rm -r ${record}")

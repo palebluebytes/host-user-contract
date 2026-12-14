@@ -21,7 +21,7 @@ let
   inherit (toolkit) eval;
 
   # The opt-in greetd + eval-free-bind + provision module. Present-but-UNBOUND must turn nothing
-  # on; ENABLED it wires greetd to the contract bind command, conferring the (empty) safe set.
+  # on; ENABLED it wires greetd to the broker, conferring the (empty) safe set.
   greeterUnbound = eval [ greeterModule ];
   seat =
     modes:
@@ -258,10 +258,21 @@ in
       ok = !greeterUnbound.services.greetd.enable;
     }
     {
-      name = "greeter: enabling it wires greetd to the contract login UI";
+      # greetd runs the BROKER (ADR-0032), never a UI of the contract's own: the front end is the
+      # host's, and by default the stock text greeter from greetd's own package.
+      name = "greeter: enabling it wires greetd to the broker, fronted by agreety by default";
       ok =
         greeterBound.services.greetd.enable
-        && lib.hasSuffix "/bin/contract-greeter" greeterBound.services.greetd.settings.default_session.command;
+        && lib.hasSuffix "/bin/contract-greeter-broker" greeterBound.services.greetd.settings.default_session.command
+        && lib.hasInfix "/bin/agreety " greeterBound.contract.greeter.frontEnd
+        && lib.hasInfix "contract-desktop Default" greeterBound.contract.greeter.frontEnd;
+    }
+    {
+      # What stays host-side (ADR-0032): no auto-login, and greetd's own session settings untouched.
+      name = "greeter: sets no initial_session (no auto-login) and no source_profile";
+      ok =
+        !(greeterBound.services.greetd.settings ? initial_session)
+        && !(greeterBound.services.greetd.settings ? source_profile);
     }
     {
       # The runtime affordance is FIXED to the safe set — not an operator choice,

@@ -890,6 +890,13 @@ let
           exit 2
         }
         say() { echo ${lib.escapeShellArg logName}"[$user]: $*" >&2; }
+        # The stage the route begins, for a caller that asked to hear them on a descriptor of its
+        # own (a greeter's bind helper, whose broker shows them to the person waiting).
+        progress() {
+          if [ -n "''${CONTRACT_PROGRESS_FD:-}" ]; then
+            { echo "progress $1" >&"$CONTRACT_PROGRESS_FD"; } 2>/dev/null || true
+          fi
+        }
         # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
         named() {
           case "$user" in
@@ -1062,6 +1069,7 @@ let
         #    `attempts` times; the next try is the caller's. A commit nobody signed publishes
         #    nothing, so it never fails this; an unsigned publish, or a tree other than the one
         #    signed, is never built.
+        progress verifying
         resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || keep "$resolved"
         src=$(jq -r .path <<<"$resolved")
         rev=$(jq -r .rev <<<"$resolved")
@@ -1127,6 +1135,7 @@ let
 
         if [ "$action" = following ]; then
           if [ -n "$gate" ]; then
+            progress provisioning
             "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
           fi
           if [ -e "$state/home" ]; then scope_profile "$state/home"; fi
@@ -1144,6 +1153,7 @@ let
 
         # 4. BUILD under the tier's posture, and root the home against garbage collection: as the
         #    account's home, or — at a login — as its STAGED home, beside the one it runs.
+        progress building
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
         # A home the account already runs is not staged: there is nothing to activate later, and
         # the activation below records it without activating it.
@@ -1165,11 +1175,13 @@ let
         # 4b. PROVISION, when there is a gate: the account the home is activated into, realized
         #     only once there is a home to activate, so a failed build leaves it as it was.
         if [ -n "$gate" ]; then
+          progress provisioning
           "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
         fi
 
         # 5–7. ACTIVATE, apply program scope, record provenance — and what the name is held to from
         #      now on.
+        progress activating
         activate "$pkg" "$key" "$rev" "$mode"
         record
       '';

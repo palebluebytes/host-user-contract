@@ -1,8 +1,9 @@
 # The PRIVILEGED half of a walk-up login: ties the eval-free ordering together (ADR-0018) and stops
 # short of the session. It runs as root, one instance per connection on the greeter's bind socket
-# (greeter.nix), and reads what the login UI collected — flake URL, username, password, one per line
-# — from its stdin. The UI itself runs unprivileged and never touches the store or the account
-# database; greetd opens the session afterwards, through PAM, as for any login (ADR-0017).
+# (greeter.nix, behind the framing server ./bind_serve.py), and reads what the broker collected —
+# flake URL, username, password, one per line — from its stdin. The broker runs unprivileged and
+# never touches the store or the account database; greetd opens the session afterwards, through PAM,
+# as for any login (ADR-0017, ADR-0032).
 #
 # It is a follow at a login prompt (ADR-0011): the home arrives through the HOME-ARRIVAL ROUTE, the
 # very program a follow runs (`contract-home-arrival`, ../follow.nix), which fetches, verifies,
@@ -11,9 +12,11 @@
 # selecting the mode here, and — through the route's gate (./gate.nix) — authenticating the person
 # and provisioning the account at runtime. The session it prepares is always secret-free (ADR-0003).
 #
-# Its last line on stdout is the answer: `ok <desktop>` once the account is realized and its home
-# activated (the desktop is the selected mode's parameter, possibly empty). Anything else — a
-# refusal, a failed build — ends without that line, and the UI shows what came before it.
+# stdout is the answer channel: a `progress <stage>` line as each stage begins (fetching, verifying,
+# building, provisioning, activating — the last four from the route, through
+# CONTRACT_PROGRESS_FD), then `ok <desktop>` once the account is realized and its home activated (the
+# desktop is the selected mode's parameter, possibly empty). Anything else — a refusal, a failed
+# build — ends without that line, its reason on stderr, which the framing server hands the broker.
 {
   pkgs,
   lib,
@@ -69,7 +72,7 @@ pkgs.writeShellApplication {
     signers=${signersFile}
     system=${lib.escapeShellArg system}
 
-    # 1. what the UI collected, one per line.
+    # 1. what the broker collected, one per line.
     read -r flake
     read -r username
     read -r password
@@ -121,6 +124,7 @@ pkgs.writeShellApplication {
       git+https://* | github:* | gitlab:* | sourcehut:* | git+file:///nix/store/*) ;;
       *) not_fetchable ;;
     esac
+    echo "progress fetching"
     fetchHome=$(mktemp -d)
     trap 'rm -rf "$fetchHome"' EXIT
     uncredentialed() {
@@ -166,9 +170,11 @@ pkgs.writeShellApplication {
     # publishes the mode selected here — verifies it and holds the name to
     # its walk-up record before the gate asks the password (on the route's stdin), builds before
     # the gate provisions the account, then activates, scopes and records — or refuses, saying why.
-    # stdout is the answer channel, so the route's own chatter goes with the diagnostics.
+    # stdout is the answer channel, so the route's own chatter goes with the diagnostics, and the
+    # stages it reports come back on stdout through fd 5.
+    exec 5>&1
     printf '%s\n' "$password" |
-      uncredentialed contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
+      uncredentialed env CONTRACT_PROGRESS_FD=5 contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
         ${lib.getExe gateScript} >&2
 
     # 5. hand back the desktop selected at 3b; greetd opens the session, the launcher renders it.
