@@ -1123,6 +1123,16 @@ let
           if [ -n "$p" ]; then printf '%s\n' "$p" > "$state/key"; fi
         }
 
+        # PROVISION, when there is a gate: realize the account the home is activated into. Once per
+        # arrival, whichever way it goes on from here: the account already runs the published
+        # revision, or a home was just built for it.
+        provision() {
+          if [ -n "$gate" ]; then
+            progress provisioning
+            "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
+          fi
+        }
+
         # 3b. ADMIT, when there is a gate: the tree is published, by a key the name may be held to,
         #     and no older than the name has had — only now is the person asked who they are, and
         #     still before any of their Nix is built.
@@ -1134,10 +1144,7 @@ let
         exec 3<&-
 
         if [ "$action" = following ]; then
-          if [ -n "$gate" ]; then
-            progress provisioning
-            "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
-          fi
+          provision
           if [ -e "$state/home" ]; then scope_profile "$state/home"; fi
           record
           # The account runs the published revision: a home staged before it is stale, never to be
@@ -1174,10 +1181,7 @@ let
 
         # 4b. PROVISION, when there is a gate: the account the home is activated into, realized
         #     only once there is a home to activate, so a failed build leaves it as it was.
-        if [ -n "$gate" ]; then
-          progress provisioning
-          "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
-        fi
+        provision
 
         # 5–7. ACTIVATE, apply program scope, record provenance — and what the name is held to from
         #      now on.
