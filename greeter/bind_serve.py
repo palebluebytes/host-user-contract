@@ -7,7 +7,8 @@ and answers with any number of {"type": "progress", "stage"} messages, then exac
 native-endian u32 length, then the JSON.
 
 A connection that drops does not stop the bind: the helper runs to completion, and only the
-answers nobody is left to read are lost. Everything the helper says goes to the journal.
+answers nobody is left to read are lost. The helper answers on stdout, a line each — `progress
+<stage>`, `refused <reason>`, `ok <desktop>` — and everything it says on stderr goes to the journal.
 """
 
 import json
@@ -58,20 +59,6 @@ class Peer:
             )
 
 
-def reason_of(lines):
-    """Why the bind failed, in the helper's own words: its last verdict, or its last line."""
-    for line in reversed(lines):
-        text = line.strip()
-        if text.startswith("greeter: "):
-            return text[len("greeter: ") :]
-        if text.startswith("contract-greeter[") and "]: " in text:
-            return text.split("]: ", 1)[1]
-    for line in reversed(lines):
-        if line.strip():
-            return line.strip()
-    return "the bind failed"
-
-
 def main():
     peer = Peer(socket.socket(fileno=sys.stdin.fileno()))
     try:
@@ -99,13 +86,11 @@ def main():
         text=True,
         errors="replace",
     )
-    said = []
 
     def journal():
         for line in helper.stderr:
             sys.stderr.write(line)
             sys.stderr.flush()
-            said.append(line)
 
     reader = threading.Thread(target=journal)
     reader.start()
@@ -113,10 +98,13 @@ def main():
     helper.stdin.close()
 
     desktop = None
+    reason = None
     for line in helper.stdout:
         line = line.rstrip("\n")
         if line.startswith("progress "):
             peer.send({"type": "progress", "stage": line[len("progress ") :]})
+        elif line.startswith("refused ") and reason is None:
+            reason = line[len("refused ") :]
         elif line == "ok" or line.startswith("ok "):
             desktop = line[3:]
     status = helper.wait()
@@ -125,7 +113,12 @@ def main():
     if status == 0 and desktop is not None:
         peer.send({"type": "ok", "desktop": desktop})
         return 0
-    peer.send({"type": "refused", "reason": reason_of(said)})
+    peer.send(
+        {
+            "type": "refused",
+            "reason": reason or "the bind failed; the seat's journal says why",
+        }
+    )
     return 1
 
 

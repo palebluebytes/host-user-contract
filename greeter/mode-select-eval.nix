@@ -68,7 +68,11 @@ let
 in
 pkgs.writeShellApplication {
   name = "contract-select-mode";
-  runtimeInputs = [ pkgs.nix ];
+  runtimeInputs = [
+    pkgs.nix
+    pkgs.coreutils
+    pkgs.gnused
+  ];
   text = ''
     subject=''${1:-}
     published=''${2:-}
@@ -84,8 +88,19 @@ pkgs.writeShellApplication {
     # Evaluate the contract's own selection kernel and print the chosen mode. A refusal (no mode in
     # common, or two incomparable rich modes) throws the contract's own named diagnostic and exits
     # non-zero — the same message a declarative bind would print, because it is the same throw.
+    # Nix's whole account of it goes to stderr; the diagnostic alone is printed on stdout instead
+    # of a mode, for the caller to say in its own words (as `contract-resolve-published` does).
     export CONTRACT_SUBJECT="$subject"
     export CONTRACT_PUBLISHED="$published"
-    exec nix eval --impure --raw --extra-experimental-features nix-command -f ${exprFile}
+    err=$(mktemp)
+    trap 'rm -f "$err"' EXIT
+    if nix eval --impure --raw --extra-experimental-features nix-command -f ${exprFile} 2>"$err"; then
+      cat "$err" >&2
+      exit 0
+    fi
+    cat "$err" >&2
+    diagnostic=$(sed -n 's/^[[:space:]]*error:[[:space:]]*\(..*\)$/\1/p' "$err" | tail -n 1)
+    echo "''${diagnostic:-the mode selection failed}"
+    exit 1
   '';
 }

@@ -890,18 +890,22 @@ let
           exit 2
         }
         say() { echo ${lib.escapeShellArg logName}"[$user]: $*" >&2; }
-        # The stage the route begins, for a caller that asked to hear them on a descriptor of its
-        # own (a greeter's bind helper, whose broker shows them to the person waiting).
-        progress() {
-          if [ -n "''${CONTRACT_PROGRESS_FD:-}" ]; then
-            { echo "progress $1" >&"$CONTRACT_PROGRESS_FD"; } 2>/dev/null || true
+        # What the route REPORTS, for a caller that asked to hear it on a descriptor of its own (a
+        # greeter's bind helper, whose broker shows it to the person waiting): `progress <stage>` as
+        # each stage begins, and `refused <reason>` once, when it declines. The journal still gets
+        # the whole story, through `say`.
+        report() {
+          if [ -n "''${CONTRACT_REPORT_FD:-}" ]; then
+            { echo "$*" >&"$CONTRACT_REPORT_FD"; } 2>/dev/null || true
           fi
         }
+        progress() { report progress "$1"; }
         # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
         named() {
           case "$user" in
             "" | .* | -* | *[!A-Za-z0-9._-]*)
               say "'$user' is not an account name a home can arrive for"
+              report refused "'$user' is not an account name a home can arrive for"
               exit 2
               ;;
           esac
@@ -932,6 +936,7 @@ let
           else
             say "$* — keeping the current home"
           fi
+          report refused "$*"
           exit 1
         }
 
@@ -1137,7 +1142,11 @@ let
         #     and no older than the name has had — only now is the person asked who they are, and
         #     still before any of their Nix is built.
         if [ -n "$gate" ]; then
-          "$gate" admit "$src" "$user" <&3 || { say "$rev: $user is not admitted"; exit 1; }
+          "$gate" admit "$src" "$user" <&3 || {
+            say "$rev: $user is not admitted"
+            report refused "$user is not admitted"
+            exit 1
+          }
           admitted=yes
           record
         fi

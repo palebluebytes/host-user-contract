@@ -14,9 +14,11 @@
 #
 # stdout is the answer channel: a `progress <stage>` line as each stage begins (fetching, verifying,
 # building, provisioning, activating — the last four from the route, through
-# CONTRACT_PROGRESS_FD), then `ok <desktop>` once the account is realized and its home activated (the
-# desktop is the selected mode's parameter, possibly empty). Anything else — a refusal, a failed
-# build — ends without that line, its reason on stderr, which the framing server hands the broker.
+# CONTRACT_REPORT_FD), then `ok <desktop>` once the account is realized and its home activated (the
+# desktop is the selected mode's parameter, possibly empty) — or, when it declines, `refused
+# <reason>`, the reason the framing server hands the broker, from this helper or from the route.
+# Either way it exits non-zero without an `ok`. stderr is the journal's: the whole story, Nix's own
+# errors included.
 {
   pkgs,
   lib,
@@ -72,6 +74,14 @@ pkgs.writeShellApplication {
     signers=${signersFile}
     system=${lib.escapeShellArg system}
 
+    # A REFUSAL: why, once on the answer channel — what the broker shows the person — and to the
+    # journal.
+    refuse() {
+      echo "greeter: $*" >&2
+      echo "refused $*"
+      exit 1
+    }
+
     # 1. what the broker collected, one per line.
     read -r flake
     read -r username
@@ -80,8 +90,7 @@ pkgs.writeShellApplication {
     # The name a stranger typed names a walk-up record, a lock and an account: a plain name or none.
     case "$username" in
       "" | .* | -* | *[!A-Za-z0-9._-]*)
-        echo "greeter: '$username' is not a name this seat can give an account" >&2
-        exit 1
+        refuse "'$username' is not a name this seat can give an account"
         ;;
     esac
     # One login per walk-up name at a time, from the record check to the record write — two
@@ -115,8 +124,7 @@ pkgs.writeShellApplication {
     # adds its posture to this NIX_CONFIG rather than replacing it (`contract-build-home`), so the
     # home's own evaluation, too, runs with no netrc and no access token.
     not_fetchable() {
-      echo "greeter: '$flake' is not a source a walk-up login may fetch — give a git+https:// (or github:/gitlab:/sourcehut:) URL" >&2
-      exit 1
+      refuse "'$flake' is not a source a walk-up login may fetch — give a git+https:// (or github:/gitlab:/sourcehut:) URL"
     }
     case "$flake" in
       # A `..` could climb out of the store from a `git+file:` URL, so no URL carries one.
@@ -133,10 +141,7 @@ pkgs.writeShellApplication {
         NIX_CONFIG="access-tokens =
     netrc-file = /dev/null" "$@"
     }
-    resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1) || {
-      echo "greeter: $resolved" >&2
-      exit 1
-    }
+    resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1) || refuse "$resolved"
     src=$(jq -r .path <<<"$resolved")
 
     # 3. SELECT THE MODE — the same selection a declarative bind makes, because it is literally the
@@ -148,12 +153,10 @@ pkgs.writeShellApplication {
     # is refused by name. The route verifies again, and holds the name to its walk-up record,
     # before anybody is admitted.
     index="$src/${publishedIndexOf "$username"}"
-    [ -f "$index" ] || {
-      echo "greeter: $flake publishes no index for '$username' (${publishedIndexOf "<username>"}) — publish it first" >&2
-      exit 1
-    }
+    [ -f "$index" ] ||
+      refuse "$flake publishes no index for '$username' (${publishedIndexOf "<username>"}) — publish it first"
     # A refusal here is the contract's own named diagnostic, thrown by the kernel itself.
-    mode=$(contract-select-mode "$username" "$index")
+    mode=$(contract-select-mode "$username" "$index") || refuse "$mode"
     echo "greeter: binding '$username' in mode '$mode'" >&2
 
     # 3b. the selected mode's own PARAMETERS, off the same index and through its owner — the
@@ -171,10 +174,10 @@ pkgs.writeShellApplication {
     # its walk-up record before the gate asks the password (on the route's stdin), builds before
     # the gate provisions the account, then activates, scopes and records — or refuses, saying why.
     # stdout is the answer channel, so the route's own chatter goes with the diagnostics, and the
-    # stages it reports come back on stdout through fd 5.
+    # stages it reports, and its refusal, come back on stdout through fd 5.
     exec 5>&1
     printf '%s\n' "$password" |
-      uncredentialed env CONTRACT_PROGRESS_FD=5 contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
+      uncredentialed env CONTRACT_REPORT_FD=5 contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
         ${lib.getExe gateScript} >&2
 
     # 5. hand back the desktop selected at 3b; greetd opens the session, the launcher renders it.
