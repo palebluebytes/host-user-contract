@@ -1,9 +1,6 @@
 # The greeter brokers greetd's protocol, and any greetd front end is its UI
 
-**Status:** Accepted (2026-12-14). Makes the replaceable UI of
-[0017](0017-greeter-is-a-contract-deliverable.md) replaceable in practice; the walk-up flow of
-[0018](0018-greeter-runtime-flow.md) and the desktop rule of [0021](0021-display-server-agnostic.md)
-are unchanged except where said.
+**Status:** Accepted (2026-12-14).
 
 [0017](0017-greeter-is-a-contract-deliverable.md) calls the greeter's UI *reference and replaceable*.
 It was replaceable only on paper. The UI was a bespoke Python program, `ui.py`, and the protocol it
@@ -40,7 +37,8 @@ speaks greetd's protocol, and that program — the **front end** — is the host
   still shows why. On success the broker opens the real greetd session and answers PAM's first
   secret prompt with the password already typed; any further prompt goes to the person.
 - **The broker chooses the session.** The front end's `start_session` never runs its `cmd` as
-  written (see below).
+  written (see below), and its `env` is dropped: the front end runs as the unprivileged `greeter`
+  user, and nothing that user says may reach another user's session.
 - **The default front end is agreety**, the text greeter shipped in the `greetd` package. The
   contract still ships no UI code of its own, and the conformance suite drives agreety on a terminal,
   which proves a stock front end works. `ui.py` is gone.
@@ -57,7 +55,9 @@ the session list the front end sees:
 - a first entry, **Default**, meaning *the user's published desktop*.
 
 The front end is started with an `XDG_DATA_DIRS` under which it finds only these entries, so a
-desktop package's own session file does not appear twice. The broker reads the name from the marker
+desktop package's own session file does not appear twice. The session list comes first; after it
+comes each data dir the broker inherited, with its `wayland-sessions/` and `xsessions/` left out,
+so a graphical front end still finds the system's icon themes, cursors and schemas. The broker reads the name from the marker
 and resolves it against `contract.greeter.desktops` as before. The real command only ever comes
 from the seat.
 

@@ -256,7 +256,8 @@ let
     flake = netrcFlake;
     lock = netrcLock;
   };
-  socat = "${pkgs.socat}/bin/socat";
+  # The bind socket, spoken as the broker speaks it.
+  bindClient = pkgs.lib.getExe (import ./bind-client.nix { inherit pkgs; });
 in
 mkSeatVM {
   name = "contract-greeter-host-credentials";
@@ -332,17 +333,23 @@ mkSeatVM {
     machine.fail(f"test -e {leaked}")
     since = machine.succeed("date +%s").strip()
 
-    # The walk-up, asked over the helper's socket as the UI asks it.
+    def refusal(out):
+        """What the helper told the broker: a refusal, and nothing about a session."""
+        assert "\nrefused " in "\n" + out and "ok " not in out, out
+
+    # The walk-up, asked over the helper's socket as the broker asks it.
     out = machine.execute(
-        "printf 'git+file://${tree}\\n${username}\\n${password}\\n' "
-        + "| runuser -u greeter -- ${socat} -t 300 - UNIX-CONNECT:/run/contract-greeter/bind.sock"
+        "runuser -u greeter -- ${bindClient} 'git+file://${tree}' ${username} '${password}'"
     )[1]
     machine.fail(f"test -e {leaked}")
     machine.fail(
         f"journalctl -u sshd --since @{since} --no-pager | grep -q 'Accepted publickey for forge'"
     )
-    assert "ok " not in out, out
-    assert "never fetched over ssh" in out, out
+    refusal(out)
+    # Why, in the helper's own words — the journal has every line of them.
+    machine.succeed(
+        f"journalctl -u 'contract-greeter-bind@*' --since @{since} --no-pager | grep -q 'never fetched over ssh'"
+    )
     machine.fail("test -e /home/${username}/.walk-up-home")
 
     # Root, outside the greeter, reaches the very same lock entry: the fixture is real.
@@ -362,11 +369,10 @@ mkSeatVM {
     ).strip()
     machine.fail(f"test -e {netrc_leaked}")
     out = machine.execute(
-        "printf 'git+file://${netrcTree}\\n${netrcUser}\\n${password}\\n' "
-        + "| runuser -u greeter -- ${socat} -t 300 - UNIX-CONNECT:/run/contract-greeter/bind.sock"
+        "runuser -u greeter -- ${bindClient} 'git+file://${netrcTree}' ${netrcUser} '${password}'"
     )[1]
     machine.fail(f"test -e {netrc_leaked}")
-    assert "ok " not in out, out
+    refusal(out)
     machine.fail("test -e /home/${netrcUser}/.walk-up-home")
 
     # Root, outside the greeter, fetches the very same tree with the seat's netrc: the fixture is real.

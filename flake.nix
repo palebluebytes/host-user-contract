@@ -135,11 +135,12 @@
           inherit system;
         };
 
-        # The FULL real login (issue #2): a seat with greetd running the contract's login UI, typed
-        # at — a walk-up through the root bind helper (archive → eval-free Tier-1 auth → a reference
-        # homeBuilder's real runtime `nix build` → provision) and a declared account, each landing in
-        # a logind session greetd opened through PAM — the one truly-runtime path the other greeter
-        # tests stop short of. Offline; the fixture home is a minimal real derivation (the bind LOOP, not
+        # The FULL real login (issue #2): a seat with greetd running the contract's broker behind
+        # agreety, typed at — a walk-up through the root bind helper (archive → eval-free Tier-1
+        # auth → a reference homeBuilder's real runtime `nix build` → provision), a refused walk-up
+        # whose reason reaches agreety, the session choice (a marker pick, Default, and a command
+        # that never runs) and a declared account, each landing in a logind session greetd opened
+        # through PAM — the one truly-runtime path the other greeter tests stop short of. Offline; the fixture home is a minimal real derivation (the bind LOOP, not
         # a home-manager closure, which the example user flake's package builds already prove).
         greeter-bind-loop = import ./conformance/bind-loop-vm.nix {
           pkgs = nixpkgs.legacyPackages.${system};
@@ -148,6 +149,18 @@
           inherit system;
           inherit (self.lib) mkSourceTools;
           inherit (kit.internal) contractVersion published;
+        };
+        # The same login on a seat whose PAM stack asks a second question after the password (a
+        # one-time code): the broker relays every prompt, so both paths log in with the right answer
+        # and fail with a wrong one.
+        greeter-bind-loop-second-prompt = import ./conformance/bind-loop-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          greeterModule = self.nixosModules.greeter;
+          inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion published;
+          secondPrompt = true;
         };
 
         # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed

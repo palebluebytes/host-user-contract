@@ -1,8 +1,9 @@
 # The PRIVILEGED half of a walk-up login: ties the eval-free ordering together (ADR-0018) and stops
 # short of the session. It runs as root, one instance per connection on the greeter's bind socket
-# (greeter.nix), and reads what the login UI collected — flake URL, username, password, one per line
-# — from its stdin. The UI itself runs unprivileged and never touches the store or the account
-# database; greetd opens the session afterwards, through PAM, as for any login (ADR-0017).
+# (greeter.nix, behind the framing server ./bind_serve.py), and reads what the broker collected —
+# flake URL, username, password, one per line — from its stdin. The broker runs unprivileged and
+# never touches the store or the account database; greetd opens the session afterwards, through PAM,
+# as for any login (ADR-0017, ADR-0032).
 #
 # It is a follow at a login prompt (ADR-0011): the home arrives through the HOME-ARRIVAL ROUTE, the
 # very program a follow runs (`contract-home-arrival`, ../follow.nix), which fetches, verifies,
@@ -11,9 +12,12 @@
 # selecting the mode here, and — through the route's gate (./gate.nix) — authenticating the person
 # and provisioning the account at runtime. The session it prepares is always secret-free (ADR-0003).
 #
-# Its last line on stdout is the answer: `ok <desktop>` once the account is realized and its home
-# activated (the desktop is the selected mode's parameter, possibly empty). Anything else — a
-# refusal, a failed build — ends without that line, and the UI shows what came before it.
+# stdout is the answer channel: a `progress <stage>` line as each stage begins (`stages` below: its
+# own fetch, then the route's, through CONTRACT_REPORT_FD), then `ok <desktop>` once the account is realized and its home activated (the
+# desktop is the selected mode's parameter, possibly empty) — or, when it declines, `refused
+# <reason>`, the reason the framing server hands the broker, from this helper or from the route.
+# Either way it exits non-zero without an `ok`. stderr is the journal's: the whole story, Nix's own
+# errors included.
 {
   pkgs,
   lib,
@@ -52,9 +56,20 @@ let
     [ui]
     ssh = ${lib.getExe noSsh}
   '';
+  # The STAGES this helper reports, each with what the person waiting reads while it runs: its own
+  # fetch, then the route's (../follow.nix). The broker reads them from the seat file.
+  stages = {
+    fetching = "fetching your source";
+  }
+  // homeArrival.stages;
+  stage =
+    name:
+    assert lib.assertMsg (stages ? ${name}) "greeter: no bind stage '${name}'";
+    name;
 in
 pkgs.writeShellApplication {
   name = "contract-greeter-bind";
+  passthru = { inherit stages; };
   runtimeInputs = [
     pkgs.jq
     pkgs.coreutils
@@ -69,7 +84,15 @@ pkgs.writeShellApplication {
     signers=${signersFile}
     system=${lib.escapeShellArg system}
 
-    # 1. what the UI collected, one per line.
+    # A REFUSAL: why, once on the answer channel — what the broker shows the person — and to the
+    # journal.
+    refuse() {
+      echo "greeter: $*" >&2
+      echo "refused $*"
+      exit 1
+    }
+
+    # 1. what the broker collected, one per line.
     read -r flake
     read -r username
     read -r password
@@ -77,8 +100,7 @@ pkgs.writeShellApplication {
     # The name a stranger typed names a walk-up record, a lock and an account: a plain name or none.
     case "$username" in
       "" | .* | -* | *[!A-Za-z0-9._-]*)
-        echo "greeter: '$username' is not a name this seat can give an account" >&2
-        exit 1
+        refuse "'$username' is not a name this seat can give an account"
         ;;
     esac
     # One login per walk-up name at a time, from the record check to the record write — two
@@ -112,8 +134,7 @@ pkgs.writeShellApplication {
     # adds its posture to this NIX_CONFIG rather than replacing it (`contract-build-home`), so the
     # home's own evaluation, too, runs with no netrc and no access token.
     not_fetchable() {
-      echo "greeter: '$flake' is not a source a walk-up login may fetch — give a git+https:// (or github:/gitlab:/sourcehut:) URL" >&2
-      exit 1
+      refuse "'$flake' is not a source a walk-up login may fetch — give a git+https:// (or github:/gitlab:/sourcehut:) URL"
     }
     case "$flake" in
       # A `..` could climb out of the store from a `git+file:` URL, so no URL carries one.
@@ -121,6 +142,7 @@ pkgs.writeShellApplication {
       git+https://* | github:* | gitlab:* | sourcehut:* | git+file:///nix/store/*) ;;
       *) not_fetchable ;;
     esac
+    echo "progress ${stage "fetching"}"
     fetchHome=$(mktemp -d)
     trap 'rm -rf "$fetchHome"' EXIT
     uncredentialed() {
@@ -129,10 +151,7 @@ pkgs.writeShellApplication {
         NIX_CONFIG="access-tokens =
     netrc-file = /dev/null" "$@"
     }
-    resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1) || {
-      echo "greeter: $resolved" >&2
-      exit 1
-    }
+    resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1) || refuse "$resolved"
     src=$(jq -r .path <<<"$resolved")
 
     # 3. SELECT THE MODE — the same selection a declarative bind makes, because it is literally the
@@ -144,12 +163,10 @@ pkgs.writeShellApplication {
     # is refused by name. The route verifies again, and holds the name to its walk-up record,
     # before anybody is admitted.
     index="$src/${publishedIndexOf "$username"}"
-    [ -f "$index" ] || {
-      echo "greeter: $flake publishes no index for '$username' (${publishedIndexOf "<username>"}) — publish it first" >&2
-      exit 1
-    }
+    [ -f "$index" ] ||
+      refuse "$flake publishes no index for '$username' (${publishedIndexOf "<username>"}) — publish it first"
     # A refusal here is the contract's own named diagnostic, thrown by the kernel itself.
-    mode=$(contract-select-mode "$username" "$index")
+    mode=$(contract-select-mode "$username" "$index") || refuse "$mode"
     echo "greeter: binding '$username' in mode '$mode'" >&2
 
     # 3b. the selected mode's own PARAMETERS, off the same index and through its owner — the
@@ -166,9 +183,11 @@ pkgs.writeShellApplication {
     # publishes the mode selected here — verifies it and holds the name to
     # its walk-up record before the gate asks the password (on the route's stdin), builds before
     # the gate provisions the account, then activates, scopes and records — or refuses, saying why.
-    # stdout is the answer channel, so the route's own chatter goes with the diagnostics.
+    # stdout is the answer channel, so the route's own chatter goes with the diagnostics, and the
+    # stages it reports, and its refusal, come back on stdout through fd 5.
+    exec 5>&1
     printf '%s\n' "$password" |
-      uncredentialed contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
+      uncredentialed env CONTRACT_REPORT_FD=5 contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
         ${lib.getExe gateScript} >&2
 
     # 5. hand back the desktop selected at 3b; greetd opens the session, the launcher renders it.

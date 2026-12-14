@@ -21,7 +21,7 @@ let
   inherit (toolkit) eval;
 
   # The opt-in greetd + eval-free-bind + provision module. Present-but-UNBOUND must turn nothing
-  # on; ENABLED it wires greetd to the contract bind command, conferring the (empty) safe set.
+  # on; ENABLED it wires greetd to the broker, conferring the (empty) safe set.
   greeterUnbound = eval [ greeterModule ];
   seat =
     modes:
@@ -38,6 +38,24 @@ let
   # existed they could not.
   greeterBound = seat [ "gui" ];
   greeterHeadless = seat [ ];
+
+  # Whether a seat offering a desktop under `name` evaluates as far as the program greetd runs,
+  # whose seat file carries every desktop name and whose session list runs `contract-desktop
+  # <name>` for each. A name the marker round-trip cannot carry must stop the seat here, at eval.
+  seatOffers =
+    name:
+    (builtins.tryEval (
+      builtins.seq
+        (eval [
+          greeterModule
+          {
+            contract.greeter.enable = true;
+            contract.homeBuilder = "/run/current-system/sw/bin/true";
+            contract.greeter.desktops.${name}.command = "true";
+          }
+        ]).services.greetd.settings.default_session.command
+        true
+    )).success;
 
   # The auth-flow EXECUTION test (the CANONICAL eval-free auth): pull the
   # actual shipped `contract-greeter-auth` script out of the enabled greeter's systemPackages and
@@ -258,10 +276,36 @@ in
       ok = !greeterUnbound.services.greetd.enable;
     }
     {
-      name = "greeter: enabling it wires greetd to the contract login UI";
+      # greetd runs the BROKER (ADR-0032), never a UI of the contract's own: the front end is the
+      # host's, and by default the stock text greeter from greetd's own package.
+      name = "greeter: enabling it wires greetd to the broker, fronted by agreety by default";
       ok =
         greeterBound.services.greetd.enable
-        && lib.hasSuffix "/bin/contract-greeter" greeterBound.services.greetd.settings.default_session.command;
+        && lib.hasSuffix "/bin/contract-greeter-broker" greeterBound.services.greetd.settings.default_session.command
+        && lib.hasInfix "/bin/agreety " greeterBound.contract.greeter.frontEnd
+        && lib.hasInfix "contract-desktop Default" greeterBound.contract.greeter.frontEnd;
+    }
+    {
+      # A desktop's NAME is one word of a marker command (`contract-desktop <name>`), which a front
+      # end hands back and greetd re-parses with `sh`: a name with a blank, a quote or any other
+      # shell syntax would come back as something else. And `Default` is the session list's own
+      # entry, the published desktop, so no desktop may take it.
+      name = "greeter: a desktop's name is a plain word the session list can carry, never Default";
+      ok =
+        seatOffers "plasma"
+        && seatOffers "gnome-46.x_wayland"
+        && !(seatOffers "my desktop")
+        && !(seatOffers "x;touch")
+        && !(seatOffers "it's")
+        && !(seatOffers "-dash")
+        && !(seatOffers "Default");
+    }
+    {
+      # What stays host-side (ADR-0032): no auto-login, and greetd's own session settings untouched.
+      name = "greeter: sets no initial_session (no auto-login) and no source_profile";
+      ok =
+        !(greeterBound.services.greetd.settings ? initial_session)
+        && !(greeterBound.services.greetd.settings ? source_profile);
     }
     {
       # The runtime affordance is FIXED to the safe set — not an operator choice,

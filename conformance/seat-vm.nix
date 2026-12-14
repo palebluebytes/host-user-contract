@@ -60,7 +60,8 @@ let
   # autologin them into the session launcher, which — running AS the user in greetd's seat session —
   # resolves + execs the bound desktop (greeter-session / -sequence / -desktop).
   # A third posture, LIVE GREETER (`liveGreeter = true`): no wiring at all, so greetd runs the
-  # contract's own login UI on tty1 exactly as a seat does, and the test types at it (bind-loop).
+  # contract's broker and its front end on tty1 exactly as a seat does, and the test types at it
+  # (bind-loop).
   greetdWiring =
     autologin:
     if autologin == null then
@@ -120,7 +121,7 @@ in
       greeter ? true,
       graphical ? false,
       autologin ? null,
-      # Run greetd as a seat runs it, with the contract's login UI on tty1 (see `greetdWiring`).
+      # Run greetd as a seat runs it, with the broker and its front end on tty1 (see `greetdWiring`).
       liveGreeter ? false,
       seat ? { },
       # WHAT THIS MACHINE CAN RUN. Defaults to a seat with a display, because that is what this

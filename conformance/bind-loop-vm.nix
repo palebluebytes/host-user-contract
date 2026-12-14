@@ -1,19 +1,31 @@
 # Runtime VM: the FULL real login — the one truly-runtime path every other greeter test stops short
 # of. greeter-provision-vm/integration-vm drive `provision`/`session` directly with a pre-built home;
-# this boots a seat with greetd running the contract's own login UI on tty1 and TYPES at it, as a
-# person would, through both of the UI's paths:
+# this boots a seat with greetd running the contract's broker on tty1, fronted by the stock front end
+# — agreety, from greetd's own package (ADR-0032) — and TYPES at it, as a person would, through both
+# of the broker's paths:
 #
-#   - a WALK-UP (alice): flake URL + username + password → the unprivileged UI hands them over the
-#     bind socket to the root helper → fetch (real fetch of a local flake) → mode selection → the
-#     home-arrival route: Tier-1 signature verification → eval-free password auth → the default
-#     builder (a REAL runtime `nix build`) → GC root → provision (account realization) → activation
-#     → program scope → provenance → greetd opens the session through PAM.
-#   - a DECLARED account (carol, in the seat's own config): username + password → greetd's PAM →
-#     session. Nothing is fetched or built at the prompt.
+#   - a WALK-UP (alice): username at agreety, then the broker's flake URL + password questions → the
+#     unprivileged broker hands them over the bind socket to the root helper → fetch (real fetch of
+#     a local flake) → mode selection → the home-arrival route: Tier-1 signature verification →
+#     eval-free password auth → the default builder (a REAL runtime `nix build`) → GC root →
+#     provision (account realization) → activation → program scope → provenance, each stage shown
+#     at agreety as info → greetd opens the session through PAM, the broker answering its password
+#     question. A walk-up the helper refuses shows agreety the helper's reason.
+#   - a DECLARED account (carol, in the seat's own config): its whole conversation is greetd's PAM,
+#     relayed unchanged → session. Nothing is fetched or built at the prompt.
 #
 # Each session is observed as what it must be: a logind session of class `user` on seat0, owned by
 # the user, with their user manager running — not a desktop run from inside greetd's own session.
-# And the UI holds no power: it runs as `greeter`, and the helper's socket admits nobody else.
+# And the broker and its front end hold no power: they run as `greeter`, and the helper's socket
+# admits nobody else.
+#
+# THE SESSION CHOICE, too: the front end sees only the seat's session list (Default, then a marker
+# entry per offered desktop). Default starts the desktop the walk-up publishes, a marker pick starts
+# the desktop picked, and a command that is no marker starts the published desktop and never runs.
+#
+# With `secondPrompt` (the greeter-bind-loop-second-prompt check) the seat's PAM stack asks a
+# one-time code after the password, so both paths prove the broker relays every PAM prompt: a wrong
+# code fails the login with no session, the right one logs in.
 #
 # One thing it needs that the contract leaves to the host: a desktop binding. The home is built by
 # the contract's own default builder, from the fixture source's flake: a MINIMAL home — an
@@ -35,6 +47,10 @@
   contractVersion,
   # The published index's owner (./published.nix): the fixture's index is rendered through it.
   published,
+  # A seat whose PAM stack asks a SECOND question after the password — a one-time code (pam_oath) —
+  # so the broker must relay every prompt rather than answer one. Both paths then log in only with the
+  # right code, and a wrong one fails the login without opening a session.
+  secondPrompt ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -117,10 +133,13 @@ let
   );
 
   # The member's published index: both modes, on this system.
+  # It publishes a desktop, too — not the seat's default — so a login that starts "the published
+  # desktop" is told apart from one that fell back to the seat's.
   publishedIndex = builtins.toJSON (
     published.renderPublished {
       ${system} = {
         modes = fixtureModes;
+        modeParams.${selectedMode}.desktop = publishedDesktop;
         contractPackages = homes;
       };
     }
@@ -164,22 +183,92 @@ let
       '';
   userRepo = "git+file://${repos}/user.git";
   unpublishedRepo = "git+file://${repos}/unpublished.git";
-  # The desktop both sessions launch: it records who it runs as and in which logind session, then
-  # stays up, so the session can be inspected while it is live.
-  markerDesktop = ''echo "$(id -un) $XDG_SESSION_ID" > "$HOME/.bind-loop-session"; exec sleep infinity'';
+  # The desktops the seat offers: each records who it runs as, in which logind session, and which
+  # desktop it is, then stays up, so the session can be inspected while it is live. `marker` is the
+  # seat's default, `published` the one alice publishes, `picked` one nobody publishes.
+  desktopNamed =
+    name:
+    ''echo "$(id -un) $XDG_SESSION_ID ${name}" > "$HOME/.bind-loop-session"; exec sleep infinity'';
+  publishedDesktop = "published";
+  # The bind socket, spoken as the broker speaks it.
+  bindClient = lib.getExe (import ./bind-client.nix { inherit pkgs; });
   declared = "carol";
   declaredPassword = "declared-pw";
   socat = "${pkgs.socat}/bin/socat";
+
+  # The second question's key and codes: nixpkgs' own pam-oath-login test's, HOTP counter 0 for
+  # every user (each user's line in the users file keeps its own counter, and a wrong code does not
+  # advance it).
+  oathKey = "cdd4083ef8ff1fa9178c6d46bfb1a3";
+  oathCode = "143349";
+  wrongCode = "000000";
+  # What the seat's PAM says before it asks anything, on the second-prompt seat.
+  pamNotice = "seat-notice-before-the-password";
+  # A session file the system itself carries, which the front end must never be offered.
+  leakedSession = "system-session";
 in
 mkSeatVM {
-  name = "contract-greeter-bind-loop";
+  name = "contract-greeter-bind-loop" + lib.optionalString secondPrompt "-second-prompt";
 
-  # greetd runs the contract's login UI on tty1, and the test types at it.
+  # greetd runs the contract's broker on tty1, agreety in front of it, and the test types at it.
   liveGreeter = true;
 
   seat =
-    { lib, ... }:
+    { config, lib, ... }:
     {
+      imports = lib.optional secondPrompt {
+        # greetd's PAM service asks for the password, then — only if it was right — a one-time code:
+        # pam_unix requisite (a wrong password ends there, as greetd's auth_error), then pam_oath
+        # sufficient (the right code logs in; a wrong one falls through to deny). And before either,
+        # PAM says something that asks nothing (pam_echo, an info message), so the walk-up's typed
+        # password must still answer the first SECRET question, not merely greetd's first reply.
+        security.pam.services.greetd = {
+          oathAuth = true;
+          rules.auth.notice = {
+            order = config.security.pam.services.greetd.rules.auth.unix.order - 10;
+            control = "optional";
+            modulePath = "${config.security.pam.package}/lib/security/pam_echo.so";
+            args = [ pamNotice ];
+          };
+          rules.auth.unix.control = lib.mkForce "requisite";
+          rules.auth.oath = {
+            order = config.security.pam.services.greetd.rules.auth.unix.order + 10;
+            control = lib.mkForce "sufficient";
+          };
+        };
+        security.pam.oath.window = 10;
+        # pam_oath rewrites its users file (the counter), so it is a root-only regular file written
+        # at boot, not a store path: one line for the walk-up, one for the declared account.
+        systemd.services.oath-users = {
+          wantedBy = [ "greetd.service" ];
+          before = [ "greetd.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            install -m600 /dev/null ${config.security.pam.oath.usersFile}
+            printf 'HOTP/E/6 %s - ${oathKey}\n' ${username} ${declared} > ${config.security.pam.oath.usersFile}
+          '';
+        };
+      };
+
+      # What the system shares, as a seat with a desktop installed shares it: an icon theme, and a
+      # desktop package's own session file, which the front end must not be offered.
+      environment.systemPackages = [
+        pkgs.hicolor-icon-theme
+        (pkgs.writeTextDir "share/wayland-sessions/${leakedSession}.desktop" ''
+          [Desktop Entry]
+          Type=Application
+          Name=${leakedSession}
+          Exec=${leakedSession}
+        '')
+      ];
+      environment.pathsToLink = [
+        "/share/icons"
+        "/share/wayland-sessions"
+      ];
+
       # Runtime nix needs flakes; force offline so the loop proves it runs with no network (the fixture
       # closure is pre-seeded below).
       nix.settings.experimental-features = [
@@ -192,7 +281,9 @@ mkSeatVM {
       # anchor — pinned for THIS principal, the same pin a follow verifies against.
       contract.greeter.tier = "tier1";
       contract.trustedSigners.${username} = [ signerPub ];
-      contract.greeter.desktops.marker.command = markerDesktop;
+      contract.greeter.desktops = lib.genAttrs [ "marker" "picked" publishedDesktop ] (n: {
+        command = desktopNamed n;
+      });
       contract.greeter.defaultDesktop = "marker";
       # Program scope applies to a walk-up as to a follow (ADR-0016): hello and jq are allowed, and
       # the home declares hello and curl, so its profile is hello alone.
@@ -219,19 +310,75 @@ mkSeatVM {
 
   testScript = ''
     def session_of(user):
-        """The live session a login opened: who its desktop runs as, and the logind session it is in."""
+        """The live session a login opened: who its desktop runs as, the logind session it is in, and
+        which desktop it is."""
         machine.wait_for_file(f"/home/{user}/.bind-loop-session", timeout=600)
-        who, sid = machine.succeed(f"cat /home/{user}/.bind-loop-session").split()
+        who, sid, desktop = machine.succeed(f"cat /home/{user}/.bind-loop-session").split()
         assert who == user, f"the desktop runs as {who}, not {user}"
         show = lambda p: machine.succeed(f"loginctl show-session {sid} -p {p} --value").strip()
         assert show("Name") == user, show("Name")
         assert show("Class") == "user", show("Class")
         assert show("Seat") == "seat0", show("Seat")
         machine.wait_for_unit(f"user@{machine.succeed(f'id -u {user}').strip()}.service")
-        return sid
+        return sid, desktop
+
+    def end_session(user, sid):
+        """Log out, and wait for the seat to be the greeter's again."""
+        machine.succeed(f"loginctl terminate-session {sid}")
+        machine.succeed(f"rm -f /home/{user}/.bind-loop-session")
+        greeter_waiting()
+
+    def front_end():
+        return machine.succeed("pgrep -u greeter -x agreety").split()[0]
 
     def greeter_waiting():
-        machine.wait_until_succeeds("pgrep -u greeter -f bin/contract-greeter")
+        machine.wait_until_succeeds("pgrep -u greeter -f bin/contract-greeter-broker")
+        machine.wait_until_succeeds("pgrep -u greeter -x agreety")
+
+    def tty_lines():
+        return [l.rstrip() for l in machine.get_tty_text("1").splitlines() if l.strip()]
+
+    def screen():
+        """tty1 with every blank removed, so a line the console wrapped still reads whole."""
+        return "".join(machine.get_tty_text("1").split())
+
+    def tty_at(prompt):
+        """Wait until tty1's last line ends with `prompt`: the question asked NOW, not one on the
+        screen that was already answered."""
+        retry(lambda _: (lines := tty_lines()) != [] and lines[-1].endswith(prompt), 600)
+
+    def walk_up(repo="${userRepo}", command=None):
+        tty_at("login:")
+        if command is not None:
+            # agreety's own way to name the session: `!<command>` at its login prompt.
+            machine.send_chars(f"!{command}\n")
+            tty_at("login:")
+        machine.send_chars("${username}\n")
+        tty_at("flake URL:")
+        machine.send_chars(f"{repo}\n")
+        tty_at("password:")
+        machine.send_chars("${password}\n")
+
+    def declared_login():
+        tty_at("login:")
+        machine.send_chars("${declared}\n")
+        # greetd's PAM asks this one, not the broker: relayed as it was asked.
+        tty_at("Password:")
+        machine.send_chars("${declaredPassword}\n")
+
+    def answer_code(user, code):
+        """The second question, asked once the password was right: shown to the person, who answers."""
+        tty_at(f"One-time password (OATH) for `{user}':")
+        machine.send_chars(f"{code}\n")
+
+    def refused(user):
+        """A login that failed: agreety is back at its prompt, says so, and no session opened."""
+        tty_at("login:")
+        assert "Login incorrect" in tty_lines()[-2], tty_lines()
+        machine.fail(f"loginctl list-sessions --no-legend | grep -qw {user}")
+        machine.fail(f"test -e /home/{user}/.bind-loop-session")
+
+    second_prompt = ${if secondPrompt then "True" else "False"}
 
     machine.start()
     machine.wait_for_unit("greetd.service")
@@ -240,32 +387,96 @@ mkSeatVM {
     # The external user does not exist at build time — NixOS users are declarative.
     machine.fail("getent passwd ${username}")
 
-    # The UI holds no power: it runs as greetd's `greeter`, and the helper's socket — the only way to
-    # the privileged half — admits that group and root alone.
+    # The broker and its front end hold no power: they run as greetd's `greeter`, and the helper's
+    # socket — the only way to the privileged half — admits that group and root alone.
     greeter_waiting()
-    machine.fail("pgrep -u root -f bin/contract-greeter$")
+    machine.fail("pgrep -u root -f bin/contract-greeter-broker")
+    machine.fail("pgrep -u root -x agreety")
     machine.succeed("stat -c '%U:%G %a' /run/contract-greeter/bind.sock | grep -qx 'root:greeter 660'")
     machine.fail("runuser -u ${declared} -- ${socat} -u /dev/null UNIX-CONNECT:/run/contract-greeter/bind.sock")
 
-    # 0. A member who signed but published no index is refused by name, before any account exists —
-    # asked over the helper's socket as the UI asks it.
-    out = machine.succeed(
-        "printf '${unpublishedRepo}\\n${username}\\n${password}\\n' "
-        # `-t`: socat otherwise closes half a second after its stdin ends, before the helper answers.
-        + "| runuser -u greeter -- ${socat} -t 120 - UNIX-CONNECT:/run/contract-greeter/bind.sock"
+    # The front end finds the seat's session list, and no other: Default, then a marker entry per
+    # offered desktop, none of them a desktop's real command — though the system carries a session
+    # file of its own. Every session list under its XDG_DATA_DIRS, as a front end looks them up:
+    data_dirs = machine.succeed(
+        f"tr '\\0' '\\n' < /proc/{front_end()}/environ | sed -n 's/^XDG_DATA_DIRS=//p'"
+    ).strip().split(":")
+    machine.succeed("test -e /run/current-system/sw/share/wayland-sessions/${leakedSession}.desktop")
+    execs = machine.succeed(
+        "runuser -u greeter -- sh -c 'for d in \"$@\"; do cat \"$d\"/wayland-sessions/*.desktop \"$d\"/xsessions/*.desktop; done 2>/dev/null; true' sh "
+        + " ".join(data_dirs)
+        + " | sed -n 's/^Exec=//p'"
+    ).split("\n")
+    assert sorted(e for e in execs if e) == [
+        "contract-desktop Default",
+        "contract-desktop marker",
+        "contract-desktop picked",
+        "contract-desktop published",
+    ], (data_dirs, execs)
+    # …while the rest of what the system shares — icon themes, cursors, schemas, which a graphical
+    # front end draws with — still resolves through it, as the front end's own user reads it.
+    machine.succeed("test -e /run/current-system/sw/share/icons/hicolor/index.theme")
+    machine.succeed(
+        "runuser -u greeter -- sh -c 'for d in \"$@\"; do test -e \"$d\"/icons/hicolor/index.theme && exit 0; done; exit 1' sh "
+        + " ".join(data_dirs)
     )
-    assert "publishes no index" in out, out
+
+    # 0. A member who signed but published no index is refused by name, before any account exists —
+    # asked over the helper's socket as the broker asks it: framed messages, a stage, then the refusal.
+    status, out = machine.execute(
+        "runuser -u greeter -- ${bindClient} '${unpublishedRepo}' ${username} '${password}'"
+    )
+    assert status == 1, (status, out)
+    assert out.startswith("progress fetching\n"), out
+    assert "\nrefused " in out and "publishes no index" in out, out
     assert "ok " not in out, out
     machine.fail("getent passwd ${username}")
 
-    # 1. A WALK-UP, typed at the greeter: flake URL, username, password.
-    machine.wait_until_tty_matches("1", "login: ")
-    machine.send_chars("${username}\n")
-    machine.wait_until_tty_matches("1", "flake URL: ")
-    machine.send_chars("${userRepo}\n")
-    machine.wait_until_tty_matches("1", "password: ")
-    machine.send_chars("${password}\n")
-    sid = session_of("${username}")
+    # …and the same refusal, typed at agreety: its reason reaches the front end.
+    walk_up("${unpublishedRepo}")
+    refused("${username}")
+    assert "info:fetchingyoursource" in screen(), tty_lines()
+    assert "error:" in screen() and "publishesnoindexfor'${username}'" in screen(), tty_lines()
+    machine.fail("getent passwd ${username}")
+
+    if second_prompt:
+        # greetd's PAM asks the password, then a one-time code — and a wrong password stops there.
+        auth = [l.split() for l in machine.succeed("cat /etc/pam.d/greetd").splitlines() if l.startswith("auth ")]
+        rules = [(a[1], a[2].rsplit("/", 1)[-1]) for a in auth]
+        unix, oath = ("requisite", "pam_unix.so"), ("sufficient", "pam_oath.so")
+        assert unix in rules and oath in rules and rules.index(unix) < rules.index(oath), rules
+
+    # 1. A WALK-UP, typed at agreety: username, then the broker's flake URL and password — and, on a
+    # seat that asks one, the second answer, which the person gives: a wrong one fails the login, the
+    # right one opens the session. agreety asks for "contract-desktop Default": the published desktop.
+    def shown_until(done):
+        """Everything tty1 showed until `done()`: the session clears the screen when it starts."""
+        seen = ""
+        for _ in range(3000):
+            if done():
+                return seen
+            seen += screen()
+        raise Exception("the login never got there")
+
+    # The first walk-up is the one that builds: each stage is shown to the person as it begins.
+    if second_prompt:
+        walk_up()
+        seen = shown_until(lambda: tty_lines()[-1].endswith("(OATH) for `${username}':"))
+        # PAM said something before it asked the password: shown to the person, and the password
+        # they typed to the broker still answered PAM's question — it was never asked again.
+        assert "info:${pamNotice}" in seen, seen[-2000:]
+        assert "Password:" not in seen, seen[-2000:]
+        answer_code("${username}", "${wrongCode}")
+        refused("${username}")
+        walk_up()
+        answer_code("${username}", "${oathCode}")
+    else:
+        walk_up()
+        seen = shown_until(lambda: machine.execute("test -e /home/${username}/.bind-loop-session")[0] == 0)
+    for stage in ["fetchingyoursource", "verifyingyourpublish", "buildingyourhome", "settingupyouraccount", "activatingyourhome"]:
+        assert f"info:{stage}" in seen, (stage, seen[-2000:])
+    sid, desktop = session_of("${username}")
+    assert desktop == "${publishedDesktop}", desktop
 
     # The helper realized the account and activated the BUILT home before greetd opened the session.
     machine.succeed("getent passwd ${username}")
@@ -293,15 +504,32 @@ mkSeatVM {
     assert hello == "${pkgs.hello}/bin/hello", hello
 
     # Ending the session gives the seat back to the greeter.
-    machine.succeed(f"loginctl terminate-session {sid}")
-    greeter_waiting()
+    end_session("${username}", sid)
 
-    # 2. A DECLARED account: username and password, nothing fetched.
-    machine.sleep(2)
-    machine.send_chars("${declared}\n")
-    machine.sleep(2)
-    machine.send_chars("${declaredPassword}\n")
-    session_of("${declared}")
+    if not second_prompt:
+        # THE SESSION CHOICE. A marker pick starts the desktop picked, for this login only…
+        walk_up(command="contract-desktop picked")
+        sid, desktop = session_of("${username}")
+        assert desktop == "picked", desktop
+        end_session("${username}", sid)
+        # …and a command that is no marker starts the published desktop: it never runs as written.
+        walk_up(command="touch /tmp/ran-as-written")
+        sid, desktop = session_of("${username}")
+        assert desktop == "${publishedDesktop}", desktop
+        machine.fail("test -e /tmp/ran-as-written")
+        end_session("${username}", sid)
+
+    # 2. A DECLARED account: username and password (and the second answer), nothing fetched. It
+    # publishes no desktop, so Default is the seat's.
+    if second_prompt:
+        declared_login()
+        answer_code("${declared}", "${wrongCode}")
+        refused("${declared}")
+    declared_login()
+    if second_prompt:
+        answer_code("${declared}", "${oathCode}")
+    _, desktop = session_of("${declared}")
+    assert desktop == "marker", desktop
     machine.fail("journalctl -u 'contract-greeter-bind@*' --no-pager | grep -q ${declared}")
   '';
 }

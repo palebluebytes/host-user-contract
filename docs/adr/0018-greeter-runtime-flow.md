@@ -5,7 +5,8 @@ ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
 
 ## The flow
 
-1. **Prompt** — flake URL, username, password.
+1. **Prompt** — username at the host's front end, then flake URL and password from the broker
+   between it and greetd ([0032](0032-the-greeter-brokers-greetds-protocol.md)).
 2. **Fetch the source** as data, exactly as a follow fetches it — no registry, no cache to answer
    from — and no flake *output* is evaluated, so no user Nix has run. A stranger typed the URL and
    the helper is root, so the fetch reaches only what anyone could: a remote source over https (or

@@ -864,10 +864,24 @@ let
         builder = if homeBuilder == null then "default" else "${homeBuilder}";
         inherit programs;
       };
+      # The STAGES the route reports (`progress <stage>`, CONTRACT_REPORT_FD), each with what a
+      # person waiting on it reads while it runs. The one list: the route reports from it, and a
+      # greeter's broker shows it (../greeter/bind.nix, ../greeter.nix).
+      stages = {
+        verifying = "verifying your publish";
+        building = "building your home";
+        provisioning = "setting up your account";
+        activating = "activating your home";
+      };
+      # A stage's name, as the script reports it: one the list carries, or an eval error.
+      stage =
+        name:
+        assert lib.assertMsg (stages ? ${name}) "follow: no route stage '${name}'";
+        name;
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
-      passthru = { inherit resolve terms; };
+      passthru = { inherit resolve terms stages; };
       runtimeInputs = [
         pkgs.nix
         pkgs.jq
@@ -890,11 +904,22 @@ let
           exit 2
         }
         say() { echo ${lib.escapeShellArg logName}"[$user]: $*" >&2; }
+        # What the route REPORTS, for a caller that asked to hear it on a descriptor of its own (a
+        # greeter's bind helper, whose broker shows it to the person waiting): `progress <stage>` as
+        # each stage begins, and `refused <reason>` once, when it declines. The journal still gets
+        # the whole story, through `say`.
+        report() {
+          if [ -n "''${CONTRACT_REPORT_FD:-}" ]; then
+            { echo "$*" >&"$CONTRACT_REPORT_FD"; } 2>/dev/null || true
+          fi
+        }
+        progress() { report progress "$1"; }
         # The name becomes a state path, and a greeter's walk-up typed it: a plain name or none.
         named() {
           case "$user" in
             "" | .* | -* | *[!A-Za-z0-9._-]*)
               say "'$user' is not an account name a home can arrive for"
+              report refused "'$user' is not an account name a home can arrive for"
               exit 2
               ;;
           esac
@@ -925,6 +950,7 @@ let
           else
             say "$* — keeping the current home"
           fi
+          report refused "$*"
           exit 1
         }
 
@@ -1062,6 +1088,7 @@ let
         #    `attempts` times; the next try is the caller's. A commit nobody signed publishes
         #    nothing, so it never fails this; an unsigned publish, or a tree other than the one
         #    signed, is never built.
+        progress ${stage "verifying"}
         resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || keep "$resolved"
         src=$(jq -r .path <<<"$resolved")
         rev=$(jq -r .rev <<<"$resolved")
@@ -1115,20 +1142,32 @@ let
           if [ -n "$p" ]; then printf '%s\n' "$p" > "$state/key"; fi
         }
 
+        # PROVISION, when there is a gate: realize the account the home is activated into. Once per
+        # arrival, whichever way it goes on from here: the account already runs the published
+        # revision, or a home was just built for it.
+        provision() {
+          if [ -n "$gate" ]; then
+            progress ${stage "provisioning"}
+            "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
+          fi
+        }
+
         # 3b. ADMIT, when there is a gate: the tree is published, by a key the name may be held to,
         #     and no older than the name has had — only now is the person asked who they are, and
         #     still before any of their Nix is built.
         if [ -n "$gate" ]; then
-          "$gate" admit "$src" "$user" <&3 || { say "$rev: $user is not admitted"; exit 1; }
+          "$gate" admit "$src" "$user" <&3 || {
+            say "$rev: $user is not admitted"
+            report refused "$user is not admitted"
+            exit 1
+          }
           admitted=yes
           record
         fi
         exec 3<&-
 
         if [ "$action" = following ]; then
-          if [ -n "$gate" ]; then
-            "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
-          fi
+          provision
           if [ -e "$state/home" ]; then scope_profile "$state/home"; fi
           record
           # The account runs the published revision: a home staged before it is stale, never to be
@@ -1144,6 +1183,7 @@ let
 
         # 4. BUILD under the tier's posture, and root the home against garbage collection: as the
         #    account's home, or — at a login — as its STAGED home, beside the one it runs.
+        progress ${stage "building"}
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
         # A home the account already runs is not staged: there is nothing to activate later, and
         # the activation below records it without activating it.
@@ -1164,12 +1204,11 @@ let
 
         # 4b. PROVISION, when there is a gate: the account the home is activated into, realized
         #     only once there is a home to activate, so a failed build leaves it as it was.
-        if [ -n "$gate" ]; then
-          "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
-        fi
+        provision
 
         # 5–7. ACTIVATE, apply program scope, record provenance — and what the name is held to from
         #      now on.
+        progress ${stage "activating"}
         activate "$pkg" "$key" "$rev" "$mode"
         record
       '';

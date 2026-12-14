@@ -249,6 +249,7 @@ a single system need not say.
   contract.greeter.enable = true;
   contract.greeter.trustedSigners = [ "ssh-ed25519 …" ];   # who may publish, for any name
   contract.greeter.desktops.plasma.command = "…";
+  # contract.greeter.frontEnd = "…";   # any greetd front end; agreety by default
 }
 ```
 
