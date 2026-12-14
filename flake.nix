@@ -279,8 +279,9 @@
       );
 
       # Dev shell: the project's tools (`nix develop`). Formatting (treefmt + the per-language
-      # formatters) and linting (statix/deadnix for Nix, ruff for Python, shellcheck for shell), plus
-      # tea for the forge issue tracker. The shellHook points git at the committed pre-commit hook.
+      # formatters) and linting (statix/deadnix for Nix, ruff for Python, shellcheck for shell). No
+      # tea: the forge CLI is the developer's own, and a copy pinned here falls behind it. The
+      # shellHook points git at the committed pre-commit hook.
       devShells = forAllSystems (
         system:
         let
@@ -289,7 +290,6 @@
         {
           default = p.mkShellNoCC {
             packages = [
-              p.tea
               # The release job (knope.toml, docs/adr/0024) and its PR script.
               p.knope
               p.jq

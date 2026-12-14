@@ -61,6 +61,7 @@ an earlier section — read the sections, not the number ranges.
 | [0031](0031-a-seat-remembers-its-walk-ups.md) | A seat remembers its walk-ups: no replayed tree, and a walk-up's key pinned on first use |
 | [0020](0020-runtime-evaluates-the-kernels.md) | Runtime realization evaluates the contract's own kernels |
 | [0021](0021-display-server-agnostic.md) | The contract is display-server agnostic; the seat offers desktops |
+| [0032](0032-the-greeter-brokers-greetds-protocol.md) | The greeter brokers greetd's protocol, and any greetd front end is its UI |
 
 ## VI — Proof, and two closed questions
 
