@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 (2026-12-14)
+
+### Breaking Changes
+
+- the `contract-greeter` login UI (greeter/ui.py) is gone;
+greetd's default_session runs `contract-greeter-broker`, and the UI is
+whatever `contract.greeter.frontEnd` names. The bind socket
+/run/contract-greeter/bind.sock no longer speaks three lines in and free
+text out: it speaks length-prefixed JSON framed as greetd frames its own.
+
+### Features
+
+- broker greetd's protocol so any greetd front end is the UI
+
+### Fixes
+
+- relay every PAM prompt instead of treating a second one as failure
+- a desktop's name is a plain word the session list can carry
+- the bind helper says why it refuses on its answer channel
+- a front end still finds the system's icons, cursors and schemas
+- a walk-up's password answers PAM's first secret question, whatever came first
+
 ## 0.3.0 (2026-12-10)
 
 ### Breaking Changes
