@@ -149,6 +149,18 @@
           inherit (self.lib) mkSourceTools;
           inherit (kit.internal) contractVersion published;
         };
+        # The same login on a seat whose PAM stack asks a second question after the password (a
+        # one-time code): the UI relays every prompt, so both paths log in with the right answer
+        # and fail with a wrong one.
+        greeter-bind-loop-second-prompt = import ./conformance/bind-loop-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          greeterModule = self.nixosModules.greeter;
+          inherit system;
+          inherit (self.lib) mkSourceTools;
+          inherit (kit.internal) contractVersion published;
+          secondPrompt = true;
+        };
 
         # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed
         # tree of a returning walk-up and a tree for their name by another wildcard key are both

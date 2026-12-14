@@ -15,6 +15,10 @@
 # the user, with their user manager running — not a desktop run from inside greetd's own session.
 # And the UI holds no power: it runs as `greeter`, and the helper's socket admits nobody else.
 #
+# With `secondPrompt` (the greeter-bind-loop-second-prompt check) the seat's PAM stack asks a
+# one-time code after the password, so both paths prove the UI relays every PAM prompt: a wrong code
+# fails the login with no session, the right one logs in.
+#
 # One thing it needs that the contract leaves to the host: a desktop binding. The home is built by
 # the contract's own default builder, from the fixture source's flake: a MINIMAL home — an
 # `$out/activate` and its manifest — with no nixpkgs/home-manager input, so the test isolates the
@@ -35,6 +39,10 @@
   contractVersion,
   # The published index's owner (./published.nix): the fixture's index is rendered through it.
   published,
+  # A seat whose PAM stack asks a SECOND question after the password — a one-time code (pam_oath) —
+  # so the UI must relay every prompt rather than answer one. Both paths then log in only with the
+  # right code, and a wrong one fails the login without opening a session.
+  secondPrompt ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -170,16 +178,52 @@ let
   declared = "carol";
   declaredPassword = "declared-pw";
   socat = "${pkgs.socat}/bin/socat";
+
+  # The second question's key and codes: nixpkgs' own pam-oath-login test's, HOTP counter 0 for
+  # every user (each user's line in the users file keeps its own counter, and a wrong code does not
+  # advance it).
+  oathKey = "cdd4083ef8ff1fa9178c6d46bfb1a3";
+  oathCode = "143349";
+  wrongCode = "000000";
 in
 mkSeatVM {
-  name = "contract-greeter-bind-loop";
+  name = "contract-greeter-bind-loop" + lib.optionalString secondPrompt "-second-prompt";
 
   # greetd runs the contract's login UI on tty1, and the test types at it.
   liveGreeter = true;
 
   seat =
-    { lib, ... }:
+    { config, lib, ... }:
     {
+      imports = lib.optional secondPrompt {
+        # greetd's PAM service asks for the password, then — only if it was right — a one-time code:
+        # pam_unix requisite (a wrong password ends there, as greetd's auth_error), then pam_oath
+        # sufficient (the right code logs in; a wrong one falls through to deny).
+        security.pam.services.greetd = {
+          oathAuth = true;
+          rules.auth.unix.control = lib.mkForce "requisite";
+          rules.auth.oath = {
+            order = config.security.pam.services.greetd.rules.auth.unix.order + 10;
+            control = lib.mkForce "sufficient";
+          };
+        };
+        security.pam.oath.window = 10;
+        # pam_oath rewrites its users file (the counter), so it is a root-only regular file written
+        # at boot, not a store path: one line for the walk-up, one for the declared account.
+        systemd.services.oath-users = {
+          wantedBy = [ "greetd.service" ];
+          before = [ "greetd.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            install -m600 /dev/null ${config.security.pam.oath.usersFile}
+            printf 'HOTP/E/6 %s - ${oathKey}\n' ${username} ${declared} > ${config.security.pam.oath.usersFile}
+          '';
+        };
+      };
+
       # Runtime nix needs flakes; force offline so the loop proves it runs with no network (the fixture
       # closure is pre-seeded below).
       nix.settings.experimental-features = [
@@ -233,6 +277,42 @@ mkSeatVM {
     def greeter_waiting():
         machine.wait_until_succeeds("pgrep -u greeter -f bin/contract-greeter")
 
+    def tty_lines():
+        return [l.rstrip() for l in machine.get_tty_text("1").splitlines() if l.strip()]
+
+    def tty_at(prompt):
+        """Wait until tty1's last line ends with `prompt`: the question asked NOW, not one on the
+        screen that was already answered."""
+        retry(lambda _: (lines := tty_lines()) != [] and lines[-1].endswith(prompt), 600)
+
+    def walk_up():
+        tty_at("login:")
+        machine.send_chars("${username}\n")
+        tty_at("flake URL:")
+        machine.send_chars("${userRepo}\n")
+        tty_at("password:")
+        machine.send_chars("${password}\n")
+
+    def declared_login():
+        tty_at("login:")
+        machine.send_chars("${declared}\n")
+        tty_at("password:")
+        machine.send_chars("${declaredPassword}\n")
+
+    def answer_code(user, code):
+        """The second question, asked once the password was right: shown to the person, who answers."""
+        tty_at(f"One-time password (OATH) for `{user}':")
+        machine.send_chars(f"{code}\n")
+
+    def refused(user):
+        """A login that failed: the greeter is back at its prompt, says so, and no session opened."""
+        tty_at("login:")
+        assert "login failed" in tty_lines()[-2], tty_lines()
+        machine.fail(f"loginctl list-sessions --no-legend | grep -qw {user}")
+        machine.fail(f"test -e /home/{user}/.bind-loop-session")
+
+    second_prompt = ${if secondPrompt then "True" else "False"}
+
     machine.start()
     machine.wait_for_unit("greetd.service")
     machine.wait_for_unit("contract-greeter-bind.socket")
@@ -258,13 +338,23 @@ mkSeatVM {
     assert "ok " not in out, out
     machine.fail("getent passwd ${username}")
 
-    # 1. A WALK-UP, typed at the greeter: flake URL, username, password.
-    machine.wait_until_tty_matches("1", "login: ")
-    machine.send_chars("${username}\n")
-    machine.wait_until_tty_matches("1", "flake URL: ")
-    machine.send_chars("${userRepo}\n")
-    machine.wait_until_tty_matches("1", "password: ")
-    machine.send_chars("${password}\n")
+    if second_prompt:
+        # greetd's PAM asks the password, then a one-time code — and a wrong password stops there.
+        auth = [l.split() for l in machine.succeed("cat /etc/pam.d/greetd").splitlines() if l.startswith("auth ")]
+        rules = [(a[1], a[2].rsplit("/", 1)[-1]) for a in auth]
+        unix, oath = ("requisite", "pam_unix.so"), ("sufficient", "pam_oath.so")
+        assert unix in rules and oath in rules and rules.index(unix) < rules.index(oath), rules
+
+    # 1. A WALK-UP, typed at the greeter: flake URL, username, password — and, on a seat that asks
+    # one, the second answer, which the person gives: a wrong one fails the login, the right one
+    # opens the session.
+    if second_prompt:
+        walk_up()
+        answer_code("${username}", "${wrongCode}")
+        refused("${username}")
+    walk_up()
+    if second_prompt:
+        answer_code("${username}", "${oathCode}")
     sid = session_of("${username}")
 
     # The helper realized the account and activated the BUILT home before greetd opened the session.
@@ -296,11 +386,14 @@ mkSeatVM {
     machine.succeed(f"loginctl terminate-session {sid}")
     greeter_waiting()
 
-    # 2. A DECLARED account: username and password, nothing fetched.
-    machine.sleep(2)
-    machine.send_chars("${declared}\n")
-    machine.sleep(2)
-    machine.send_chars("${declaredPassword}\n")
+    # 2. A DECLARED account: username and password (and the second answer), nothing fetched.
+    if second_prompt:
+        declared_login()
+        answer_code("${declared}", "${wrongCode}")
+        refused("${declared}")
+    declared_login()
+    if second_prompt:
+        answer_code("${declared}", "${oathCode}")
     session_of("${declared}")
     machine.fail("journalctl -u 'contract-greeter-bind@*' --no-pager | grep -q ${declared}")
   '';

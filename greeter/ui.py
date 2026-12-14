@@ -63,22 +63,26 @@ def walk_up(url, username, password):
 
 
 def login(username, password, desktop):
-    """Authenticate through greetd's PAM and start the session; True once it has started."""
+    """Authenticate through greetd's PAM and start the session; True once it has started.
+
+    greetd makes no promise about how many questions PAM asks (greetd-ipc(7)): the first secret one
+    is the password already typed, and every later one — a one-time code, say — is the person's to
+    answer. A wrong answer is greetd's error reply, never another question."""
     greetd = Greetd()
     reply = greetd.request({"type": "create_session", "username": username})
-    answered = False
+    password_sent = False
     while reply["type"] == "auth_message":
         kind = reply["auth_message_type"]
-        if kind in ("secret", "visible"):
-            if answered:
-                # PAM asking again means the password was refused.
-                greetd.request({"type": "cancel_session"})
-                print("greeter: login failed")
-                return False
-            answered = True
+        message = reply["auth_message"]
+        if kind == "secret" and not password_sent:
+            password_sent = True
             response = password
+        elif kind == "secret":
+            response = getpass.getpass(message)
+        elif kind == "visible":
+            response = input(message)
         else:
-            print(reply["auth_message"])
+            print(message)
             response = None
         reply = greetd.request(
             {"type": "post_auth_message_response", "response": response}
