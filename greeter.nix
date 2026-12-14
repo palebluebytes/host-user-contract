@@ -179,11 +179,27 @@ let
   # The root helper's socket: one bind instance per connection, reachable by the greeter user alone.
   bindSocket = "/run/contract-greeter/bind.sock";
 
+  # The session list's MARKER command and its first entry, spelled here alone: the session list,
+  # the default front end and the broker (through the seat file) all read them from these.
+  marker = "contract-desktop";
+  defaultEntry = "Default";
+  # A desktop's name is one word of a marker command, which a front end hands back and greetd
+  # re-parses with `sh`: a plain word, so it comes back as it went out — and never the Default
+  # entry's, which means the published desktop.
+  desktopName =
+    lib.types.addCheck (lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9._-]*") (n: n != defaultEntry)
+    // {
+      description = "a plain word (letters, digits, `.`, `_` and `-`, starting with a letter or digit) other than `${defaultEntry}`";
+    };
+  # The desktops' names, each read through the option that checks it.
+  desktopNames = map (d: d.name) (lib.attrValues cfg.desktops);
+
   # THE SESSION LIST the front end sees (ADR-0032): a Default entry — the user's published desktop
   # — then one per desktop this seat offers, each running the marker `contract-desktop <name>`,
   # never the desktop's real command. The broker reads the name off the marker; the real command
-  # only ever comes from the seat. The front end is started with XDG_DATA_DIRS set to this alone,
-  # so a desktop package's own session file does not show up beside it.
+  # only ever comes from the seat. The broker puts this first in the front end's XDG_DATA_DIRS and
+  # leaves every other session list out of it, so a desktop package's own session file does not
+  # show up beside it.
   sessionEntry = file: name: comment: ''
     mkdir -p $out/share/wayland-sessions
     cat > $out/share/wayland-sessions/${file}.desktop <<'EOF'
@@ -191,14 +207,14 @@ let
     Type=Application
     Name=${name}
     Comment=${comment}
-    Exec=contract-desktop ${name}
+    Exec=${marker} ${name}
     EOF
   '';
   sessions = pkgs.runCommand "contract-greeter-sessions" { } (
-    sessionEntry "00-default" "Default" "The desktop you publish"
-    + lib.concatMapStrings (name: sessionEntry "desktop-${name}" name "The ${name} desktop") (
-      lib.attrNames cfg.desktops
-    )
+    sessionEntry "00-default" defaultEntry "The desktop you publish"
+    + lib.concatMapStrings (
+      name: sessionEntry "desktop-${name}" name "The ${name} desktop"
+    ) desktopNames
   );
 
   # What the broker needs to know about this seat, frozen to store JSON: the accounts its own
@@ -216,7 +232,7 @@ let
         in
         if requested == null then "" else requested
       ) (lib.filterAttrs (_: u: u.isNormalUser) config.users.users);
-      desktops = lib.attrNames cfg.desktops;
+      desktops = desktopNames;
       session = lib.getExe sessionScript;
       inherit bindSocket;
       inherit (cfg) frontEnd;
@@ -288,14 +304,23 @@ in
 
     desktops = lib.mkOption {
       type = lib.types.attrsOf (
-        lib.types.submodule {
-          options = {
-            command = lib.mkOption {
-              type = lib.types.str;
-              description = "The self-contained command that launches this desktop's session (its `wayland-sessions`/`xsessions` Exec). The SEAT owns the session type: if the desktop needs `XDG_SESSION_TYPE` or other session env, the command sets it itself — the contract does not know wayland vs x11.";
+        lib.types.submodule (
+          { name, ... }:
+          {
+            options = {
+              name = lib.mkOption {
+                type = desktopName;
+                default = name;
+                readOnly = true;
+                description = "The desktop's name, as the session list offers it and a user asks for it: its attribute name, checked to be a plain word.";
+              };
+              command = lib.mkOption {
+                type = lib.types.str;
+                description = "The self-contained command that launches this desktop's session (its `wayland-sessions`/`xsessions` Exec). The SEAT owns the session type: if the desktop needs `XDG_SESSION_TYPE` or other session env, the command sets it itself — the contract does not know wayland vs x11.";
+              };
             };
-          };
-        }
+          }
+        )
       );
       default = { };
       example = lib.literalExpression ''
@@ -305,8 +330,9 @@ in
         }
       '';
       description = ''
-        Host BINDING: the desktops this seat offers, keyed by the free-form name a user asks for
-        via `contract.gui.desktop` in their `user.nix`. The contract ships no desktop; the seat enables its DEs and
+        Host BINDING: the desktops this seat offers, keyed by the name a user asks for via
+        `contract.gui.desktop` in their `user.nix` — a plain word (letters, digits, `.`, `_` and
+        `-`), and never `${defaultEntry}`, the session list's entry for the published desktop. The contract ships no desktop; the seat enables its DEs and
         binds each one's session-entry command here, exactly as a display manager launches them. A
         requested name this seat does not offer degrades to `defaultDesktop`.
       '';

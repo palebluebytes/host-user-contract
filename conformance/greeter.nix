@@ -39,6 +39,24 @@ let
   greeterBound = seat [ "gui" ];
   greeterHeadless = seat [ ];
 
+  # Whether a seat offering a desktop under `name` evaluates as far as the program greetd runs,
+  # whose seat file carries every desktop name and whose session list runs `contract-desktop
+  # <name>` for each. A name the marker round-trip cannot carry must stop the seat here, at eval.
+  seatOffers =
+    name:
+    (builtins.tryEval (
+      builtins.seq
+        (eval [
+          greeterModule
+          {
+            contract.greeter.enable = true;
+            contract.homeBuilder = "/run/current-system/sw/bin/true";
+            contract.greeter.desktops.${name}.command = "true";
+          }
+        ]).services.greetd.settings.default_session.command
+        true
+    )).success;
+
   # The auth-flow EXECUTION test (the CANONICAL eval-free auth): pull the
   # actual shipped `contract-greeter-auth` script out of the enabled greeter's systemPackages and
   # run it against the PORTABLE reference user's real identity.json. It must accept the right
@@ -266,6 +284,21 @@ in
         && lib.hasSuffix "/bin/contract-greeter-broker" greeterBound.services.greetd.settings.default_session.command
         && lib.hasInfix "/bin/agreety " greeterBound.contract.greeter.frontEnd
         && lib.hasInfix "contract-desktop Default" greeterBound.contract.greeter.frontEnd;
+    }
+    {
+      # A desktop's NAME is one word of a marker command (`contract-desktop <name>`), which a front
+      # end hands back and greetd re-parses with `sh`: a name with a blank, a quote or any other
+      # shell syntax would come back as something else. And `Default` is the session list's own
+      # entry, the published desktop, so no desktop may take it.
+      name = "greeter: a desktop's name is a plain word the session list can carry, never Default";
+      ok =
+        seatOffers "plasma"
+        && seatOffers "gnome-46.x_wayland"
+        && !(seatOffers "my desktop")
+        && !(seatOffers "x;touch")
+        && !(seatOffers "it's")
+        && !(seatOffers "-dash")
+        && !(seatOffers "Default");
     }
     {
       # What stays host-side (ADR-0032): no auto-login, and greetd's own session settings untouched.
