@@ -11,45 +11,27 @@ answers nobody is left to read are lost. The helper answers on stdout, a line ea
 <stage>`, `refused <reason>`, `ok <desktop>` — and everything it says on stderr goes to the journal.
 """
 
-import json
 import socket
-import struct
 import subprocess
 import sys
 import threading
+
+from greetd_framing import Framed
 
 BIND = "@bind@"
 FIELDS = ("url", "username", "password")
 
 
-class Peer:
+class Peer(Framed):
     """The broker's end of the connection; writes to it fail quietly once it has gone."""
 
-    def __init__(self, sock):
-        self.sock = sock
-        self.gone = False
-
-    def _read(self, n):
-        buf = b""
-        while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
-            if not chunk:
-                raise ConnectionError("the connection closed before the request")
-            buf += chunk
-        return buf
-
-    def read(self):
-        (n,) = struct.unpack("=I", self._read(4))
-        if n > 65536:
-            raise ValueError("the request is too long")
-        return json.loads(self._read(n))
+    gone = False
 
     def send(self, msg):
         if self.gone:
             return
-        body = json.dumps(msg).encode()
         try:
-            self.sock.sendall(struct.pack("=I", len(body)) + body)
+            self.write(msg)
         except OSError:
             self.gone = True
             print(
@@ -62,7 +44,7 @@ class Peer:
 def main():
     peer = Peer(socket.socket(fileno=sys.stdin.fileno()))
     try:
-        request = peer.read()
+        request = peer.read(limit=65536)
         fields = [request[k] for k in FIELDS]
         if request.get("type") != "request" or not all(
             isinstance(f, str) for f in fields

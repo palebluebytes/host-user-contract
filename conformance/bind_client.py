@@ -7,10 +7,9 @@ Prints each message the helper sends, one per line — `progress <stage>`, `refu
 helper reports that stage, as a broker whose front end crashed would (exit 3).
 """
 
-import json
-import socket
-import struct
 import sys
+
+from greetd_framing import connect
 
 SOCKET = "/run/contract-greeter/bind.sock"
 
@@ -20,26 +19,21 @@ def main(argv):
     if argv[:1] == ["--drop-after"]:
         drop_after, argv = argv[1], argv[2:]
     url, username, password = argv
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect(SOCKET)
-    body = json.dumps(
+    bind = connect(SOCKET)
+    bind.write(
         {"type": "request", "url": url, "username": username, "password": password}
-    ).encode()
-    sock.sendall(struct.pack("=I", len(body)) + body)
-    stream = sock.makefile("rb")
+    )
     while True:
-        head = stream.read(4)
-        if len(head) < 4:
+        try:
+            msg = bind.read()
+        except (ConnectionError, ValueError):
             print("closed without an answer", flush=True)
             return 2
-        (n,) = struct.unpack("=I", head)
-        msg = json.loads(stream.read(n))
         kind = msg["type"]
         if kind == "progress":
             print(f"progress {msg['stage']}", flush=True)
             if msg["stage"] == drop_after:
-                stream.close()
-                sock.close()
+                bind.close()
                 return 3
         elif kind == "refused":
             print(f"refused {msg['reason']}", flush=True)

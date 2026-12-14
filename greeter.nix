@@ -220,7 +220,8 @@ let
 
   # What the broker needs to know about this seat, frozen to store JSON: the accounts its own
   # config declares (each with the desktop its bound mode asks for, empty when none), the desktops
-  # it offers, the session launcher, the helper's socket, the front end, and the session list. A
+  # it offers, the session launcher, the helper's socket, the front end, and the session list with
+  # its marker spelling; and what the person reads for each stage the bind helper reports. A
   # declared account's login is greetd's alone; the seat already follows its home. The desktop is
   # the account's `requestedDesktop`, the one reader that may ask whether a bind wrote `modeParams`
   # at all: reading `modeParams` itself would throw on an account no bind wrote (modules.nix).
@@ -234,6 +235,8 @@ let
         if requested == null then "" else requested
       ) (lib.filterAttrs (_: u: u.isNormalUser) config.users.users);
       desktops = desktopNames;
+      inherit marker defaultEntry;
+      inherit (bindScript) stages;
       session = lib.getExe sessionScript;
       inherit bindSocket;
       inherit (cfg) frontEnd;
@@ -341,7 +344,7 @@ in
 
     frontEnd = lib.mkOption {
       type = lib.types.str;
-      default = "${pkgs.greetd}/bin/agreety --cmd 'contract-desktop Default'";
+      default = "${pkgs.greetd}/bin/agreety --cmd '${marker} ${defaultEntry}'";
       defaultText = lib.literalExpression ''"''${pkgs.greetd}/bin/agreety --cmd 'contract-desktop Default'"'';
       example = lib.literalExpression ''"''${pkgs.greetd}/bin/agreety --cmd 'contract-desktop Default'"'';
       description = ''

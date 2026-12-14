@@ -12,9 +12,8 @@
 # selecting the mode here, and — through the route's gate (./gate.nix) — authenticating the person
 # and provisioning the account at runtime. The session it prepares is always secret-free (ADR-0003).
 #
-# stdout is the answer channel: a `progress <stage>` line as each stage begins (fetching, verifying,
-# building, provisioning, activating — the last four from the route, through
-# CONTRACT_REPORT_FD), then `ok <desktop>` once the account is realized and its home activated (the
+# stdout is the answer channel: a `progress <stage>` line as each stage begins (`stages` below: its
+# own fetch, then the route's, through CONTRACT_REPORT_FD), then `ok <desktop>` once the account is realized and its home activated (the
 # desktop is the selected mode's parameter, possibly empty) — or, when it declines, `refused
 # <reason>`, the reason the framing server hands the broker, from this helper or from the route.
 # Either way it exits non-zero without an `ok`. stderr is the journal's: the whole story, Nix's own
@@ -57,9 +56,20 @@ let
     [ui]
     ssh = ${lib.getExe noSsh}
   '';
+  # The STAGES this helper reports, each with what the person waiting reads while it runs: its own
+  # fetch, then the route's (../follow.nix). The broker reads them from the seat file.
+  stages = {
+    fetching = "fetching your source";
+  }
+  // homeArrival.stages;
+  stage =
+    name:
+    assert lib.assertMsg (stages ? ${name}) "greeter: no bind stage '${name}'";
+    name;
 in
 pkgs.writeShellApplication {
   name = "contract-greeter-bind";
+  passthru = { inherit stages; };
   runtimeInputs = [
     pkgs.jq
     pkgs.coreutils
@@ -132,7 +142,7 @@ pkgs.writeShellApplication {
       git+https://* | github:* | gitlab:* | sourcehut:* | git+file:///nix/store/*) ;;
       *) not_fetchable ;;
     esac
-    echo "progress fetching"
+    echo "progress ${stage "fetching"}"
     fetchHome=$(mktemp -d)
     trap 'rm -rf "$fetchHome"' EXIT
     uncredentialed() {

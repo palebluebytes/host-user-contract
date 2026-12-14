@@ -14,77 +14,32 @@ import pwd
 import shlex
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
 import threading
+
+from greetd_framing import Framed, connect
 
 # What the seat offers, frozen to store JSON by greeter.nix, which writes its path in place of the
 # placeholder when it installs this program.
 with open("@seatFile@") as f:
     SEAT = json.load(f)
 
-# The marker command every entry of the seat's session list runs (greeter.nix), and the entry that
-# means "the user's published desktop".
-MARKER = "contract-desktop"
-DEFAULT = "Default"
+# The marker command every entry of the seat's session list runs, and the entry that means "the
+# user's published desktop" — both spelled by greeter.nix alone.
+MARKER = SEAT["marker"]
+DEFAULT = SEAT["defaultEntry"]
 # Where a front end looks for sessions under each of its data dirs: the seat's list alone has them.
 SESSION_LISTS = ("wayland-sessions", "xsessions")
 
-# What the person reads while the bind helper works, one line per stage it reports.
-STAGES = {
-    "fetching": "fetching your source",
-    "verifying": "verifying your publish",
-    "building": "building your home",
-    "provisioning": "setting up your account",
-    "activating": "activating your home",
-}
+# What the person reads while the bind helper works, one line per stage it reports: the helper's
+# own list (greeter/bind.nix and the route's in follow.nix), carried in the seat file.
+STAGES = SEAT["stages"]
 
 
 def warn(message):
     print(f"greeter: {message}", file=sys.stderr, flush=True)
-
-
-class Framed:
-    """greetd's framing: a native-endian u32 length, then a JSON message, each way."""
-
-    def __init__(self, sock):
-        self.sock = sock
-
-    def _read(self, n):
-        buf = b""
-        while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
-            if not chunk:
-                raise ConnectionError("the connection closed")
-            buf += chunk
-        return buf
-
-    def read(self):
-        (n,) = struct.unpack("=I", self._read(4))
-        return json.loads(self._read(n))
-
-    def write(self, msg):
-        body = json.dumps(msg).encode()
-        self.sock.sendall(struct.pack("=I", len(body)) + body)
-
-    def request(self, msg):
-        self.write(msg)
-        return self.read()
-
-    def close(self):
-        self.sock.close()
-
-
-def connect(path):
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        sock.connect(path)
-    except OSError:
-        sock.close()
-        raise
-    return Framed(sock)
 
 
 def auth_message(kind, message):

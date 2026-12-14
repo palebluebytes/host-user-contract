@@ -864,10 +864,24 @@ let
         builder = if homeBuilder == null then "default" else "${homeBuilder}";
         inherit programs;
       };
+      # The STAGES the route reports (`progress <stage>`, CONTRACT_REPORT_FD), each with what a
+      # person waiting on it reads while it runs. The one list: the route reports from it, and a
+      # greeter's broker shows it (../greeter/bind.nix, ../greeter.nix).
+      stages = {
+        verifying = "verifying your publish";
+        building = "building your home";
+        provisioning = "setting up your account";
+        activating = "activating your home";
+      };
+      # A stage's name, as the script reports it: one the list carries, or an eval error.
+      stage =
+        name:
+        assert lib.assertMsg (stages ? ${name}) "follow: no route stage '${name}'";
+        name;
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
-      passthru = { inherit resolve terms; };
+      passthru = { inherit resolve terms stages; };
       runtimeInputs = [
         pkgs.nix
         pkgs.jq
@@ -1074,7 +1088,7 @@ let
         #    `attempts` times; the next try is the caller's. A commit nobody signed publishes
         #    nothing, so it never fails this; an unsigned publish, or a tree other than the one
         #    signed, is never built.
-        progress verifying
+        progress ${stage "verifying"}
         resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || keep "$resolved"
         src=$(jq -r .path <<<"$resolved")
         rev=$(jq -r .rev <<<"$resolved")
@@ -1133,7 +1147,7 @@ let
         # revision, or a home was just built for it.
         provision() {
           if [ -n "$gate" ]; then
-            progress provisioning
+            progress ${stage "provisioning"}
             "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
           fi
         }
@@ -1169,7 +1183,7 @@ let
 
         # 4. BUILD under the tier's posture, and root the home against garbage collection: as the
         #    account's home, or — at a login — as its STAGED home, beside the one it runs.
-        progress building
+        progress ${stage "building"}
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
         # A home the account already runs is not staged: there is nothing to activate later, and
         # the activation below records it without activating it.
@@ -1194,7 +1208,7 @@ let
 
         # 5–7. ACTIVATE, apply program scope, record provenance — and what the name is held to from
         #      now on.
-        progress activating
+        progress ${stage "activating"}
         activate "$pkg" "$key" "$rev" "$mode"
         record
       '';
