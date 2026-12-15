@@ -126,12 +126,14 @@ job. It keeps every rule above:
 - **A generated `CHANGELOG.md`.** Breaking changes, features and fixes, plus `perf`, `refactor` and
   `docs` as extra sections; `test`, `chore`, `ci`, `build` and `style` stay out. knope writes a
   plainer heading (`## 0.3.0 (date)`, no compare link) under release-please's old sections.
-- **A tag.** Merging the release PR makes the next push to `main` tag `v<version>` and create the
-  Forgejo release; the tag reaches GitHub through the push mirror. release-please's tags were
+- **A tag.** Merging the release PR makes the next push to `main` tag `v<version>` on the commit that
+  set it; the tag reaches GitHub through the push mirror. Only a tag, with no Forgejo release: the
+  forge has Releases switched off everywhere, and the notes are `CHANGELOG.md`. release-please's tags were
   `host-user-contract-v<version>`, which knope cannot read; the job aliases them to `v<version>`
   inside its own clone, so no old release is re-tagged on the forge.
 
-Two knope gaps are covered by the job, not by configuration. Its `CreatePullRequest` step finds an
+Three knope gaps are covered by the job, not by configuration. Its `Release` step makes a forge
+release, which this forge refuses, so the job tags with plain git instead. Its `CreatePullRequest` step finds an
 existing PR by GitHub's `owner:branch` head filter, which Forgejo does not understand, so
 `ci/release-pr.sh` opens or updates the PR instead. And `prepare-release` exits non-zero when
 nothing is releasable, which the job treats as success.
