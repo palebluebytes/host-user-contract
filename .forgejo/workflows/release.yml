@@ -1,9 +1,10 @@
 # The release job (docs/adr/0024): knope (knope.toml) cuts releases from the Conventional Commits on
 # main. On every push to main:
 #
-#  1. `knope release` tags the version on main and makes its Forgejo release, if that version has
-#     no tag yet, which happens only on the push that merges the release PR. On any other push it
-#     finds nothing to do. The tag reaches GitHub through the push mirror.
+#  1. If the version in version.nix has no `v<version>` tag yet, which happens only on the push
+#     that merges the release PR, tag the commit that set it and push the tag. On any other push
+#     there is nothing to do. The tag reaches GitHub through the push mirror. Only a tag: this
+#     forge has Releases switched off (it is git + issues), and the changelog is CHANGELOG.md.
 #  2. `knope prepare-release` brings the release PR (branch `release`) up to date with what main
 #     has gained. With nothing releasable it fails, which is not an error here.
 #
@@ -13,7 +14,7 @@
 # It runs on the always-on aarch64 lane: it builds nothing, so the architecture does not matter.
 #
 # Needs the RELEASE_TOKEN secret for a real run: a token of a release-bot user with write access to
-# this repository (push `release`, open the PR, make the release). A dry run falls back to the
+# this repository (push `release`, open the PR, push the tag). A dry run falls back to the
 # job's own read token. knope sends the token to the API as a URL query, so it stays a secret.
 name: release
 
@@ -39,7 +40,8 @@ jobs:
       JOB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       DRY_RUN_INPUT: ${{ inputs.dry_run }}
     steps:
-      # The whole history and its tags: knope reads the commits since the last tag.
+      # The whole history and its tags: knope reads the commits since the last tag, and the tag step
+      # looks for this version's.
       - name: checkout
         run: |
           set -euo pipefail
@@ -69,12 +71,28 @@ jobs:
               git tag "${t#host-user-contract-}" "$t^{commit}"
           done
 
-      - name: tag and publish a merged release
+      # Plain git, not `knope release`: knope's Release step makes a forge release, which this forge
+      # refuses. The tag goes on the main commit that last changed version.nix, the release PR's
+      # merge, so a run missed on that push still tags the release and not what main gained since.
+      - name: tag a merged release
         working-directory: src
         run: |
           set -euo pipefail
-          export GITEA_TOKEN="${RELEASE_TOKEN:-$JOB_TOKEN}"
-          nix develop --command knope release --verbose ${DRY_RUN:-}
+          tag="v$(nix eval --raw --file version.nix)"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag is already tagged: nothing to release"
+            exit 0
+          fi
+          commit=$(git log -1 --first-parent --format=%H -- version.nix)
+          if [ -n "${DRY_RUN:-}" ]; then
+            echo "dry run: would tag $tag on $commit and push it"
+            exit 0
+          fi
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x:%s' "$RELEASE_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git tag -a "$tag" -m "$tag" "$commit"
+          git push origin "refs/tags/$tag"
 
       # knope exits 1 when nothing on main is releasable (the push that merged the release PR, or
       # only docs and chores): that is fine; any other failure is not.

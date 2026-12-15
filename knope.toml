@@ -1,5 +1,6 @@
 # Releases are cut by knope from Conventional Commits on main (docs/adr/0024). The release job,
-# .forgejo/workflows/release.yml, runs the two workflows below on the forge runner.
+# .forgejo/workflows/release.yml, runs the workflow below on the forge runner, and
+# tags a merged release itself.
 #
 # ONE version: every file below carries it, and knope moves them all together. knope refuses to
 # run if they disagree, so a fixture left behind fails the release job rather than `main`.
@@ -72,16 +73,6 @@ command = "git push --force origin release"
 type = "Command"
 command = "ci/release-pr.sh"
 
-# After the release PR is merged: the version on main has no tag yet, so tag it and make its
-# Forgejo release. On any other push this finds nothing to do. The tag reaches GitHub through the
-# push mirror.
-[[workflows]]
-name = "release"
-
-[[workflows.steps]]
-type = "Release"
-
-[gitea]
-owner = "inkpotmonkey"
-repo = "host-user-contract"
-host = "https://forge.palebluebytes.space"
+# There is no `release` workflow and no forge section: the release job tags a merged release itself
+# with plain git, because knope's Release step makes a forge release and this forge has Releases
+# switched off (docs/adr/0024).

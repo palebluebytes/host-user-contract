@@ -50,8 +50,8 @@ on `main` to compute the version bump and generate `CHANGELOG.md` (ADR-0024).
 **The release job** is `.forgejo/workflows/release.yml`, running knope from `knope.toml` on the
 forge runner. On every push to `main` it keeps one release PR (branch `release`) up to date: the
 next version in `version.nix` and every file below, and the new `CHANGELOG.md` section. Merging that
-PR (with a merge commit) is the only way to cut a release: the next push tags `v<version>` and makes
-the Forgejo release, and the tag reaches GitHub through the push mirror. To see what the next
+PR (with a merge commit) is the only way to cut a release: the next push tags `v<version>` (only a
+tag: the forge has Releases off), and the tag reaches GitHub through the push mirror. To see what the next
 release would be, run the workflow by hand (a dry run by default), or locally:
 `nix develop --command knope prepare-release --dry-run` (it needs a `v<last version>` tag; the job
 aliases release-please's `host-user-contract-v*` tags itself).
