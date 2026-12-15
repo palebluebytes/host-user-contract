@@ -62,6 +62,7 @@ an earlier section — read the sections, not the number ranges.
 | [0020](0020-runtime-evaluates-the-kernels.md) | Runtime realization evaluates the contract's own kernels |
 | [0021](0021-display-server-agnostic.md) | The contract is display-server agnostic; the seat offers desktops |
 | [0032](0032-the-greeter-brokers-greetds-protocol.md) | The greeter brokers greetd's protocol, and any greetd front end is its UI |
+| [0033](0033-a-user-declares-a-personal-space-and-a-host-chooses-to-hold-it.md) | A user declares a personal space, and a host chooses to hold it (proposed) |
 
 ## VI — Proof, and two closed questions
 
