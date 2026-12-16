@@ -81,7 +81,7 @@ aliases release-please's `host-user-contract-v*` tags itself).
 ## Agent skills
 
 - **Issue tracker** — issues and PRDs live on the forge (`inkpotmonkey/host-user-contract`), via the
-  `tea` CLI. GitHub `palebluebytes/host-user-contract` is a push mirror; do not file issues there.
+  `gt` CLI. GitHub `palebluebytes/host-user-contract` is a push mirror; do not file issues there.
   See [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 - **Triage labels** — `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
   `wontfix`. Each canonical role maps to a label of the same name.

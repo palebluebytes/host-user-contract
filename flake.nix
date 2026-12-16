@@ -293,7 +293,7 @@
 
       # Dev shell: the project's tools (`nix develop`). Formatting (treefmt + the per-language
       # formatters) and linting (statix/deadnix for Nix, ruff for Python, shellcheck for shell). No
-      # tea: the forge CLI is the developer's own, and a copy pinned here falls behind it. The
+      # forge CLI (`gt`): it is the developer's own, and a copy pinned here falls behind it. The
       # shellHook points git at the committed pre-commit hook.
       devShells = forAllSystems (
         system:
