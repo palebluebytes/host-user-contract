@@ -556,6 +556,11 @@ let
               else ""') || { echo "cannot read $1 as a source" >&2; exit 1; }
             [ -n "$url" ] || { echo "$1 has no revisions to publish: give a git source's URL" >&2; exit 1; }
           fi
+          # A bound on connecting, so an attempt at an unreachable `git+ssh:` host fails in seconds
+          # rather than at the kernel's TCP timeout (about two minutes), and `attempts` stays a
+          # bound on time. Only when the host sets no ssh command of its own: one it sets is
+          # used as it is, so it carries its own ConnectTimeout.
+          export GIT_SSH_COMMAND="''${GIT_SSH_COMMAND:-ssh -o ConnectTimeout=15}"
           cache=$(mktemp -d)
           trap 'rm -rf "$cache"' EXIT
           attempt=1
