@@ -517,6 +517,8 @@ mkSeatVM {
         sid, desktop = session_of("${username}")
         assert desktop == "${publishedDesktop}", desktop
         machine.fail("test -e /tmp/ran-as-written")
+        # The broker says so, and in the journal: its own stdio is tty1, which nothing keeps.
+        machine.succeed("journalctl -t contract-greeter-broker --no-pager | grep -q 'touch /tmp/ran-as-written.* is not a session this seat offers'")
         end_session("${username}", sid)
 
     # 2. A DECLARED account: username and password (and the second answer), nothing fetched. It
