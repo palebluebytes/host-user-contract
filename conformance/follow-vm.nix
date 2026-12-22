@@ -261,9 +261,11 @@ mkSeatVM {
     otto_activations = "wc -l < /home/otto/.contract-activated"
     unit = "contract-follow-testuser.service"
     otto = "contract-follow-otto.service"
-    # A real login as the user: SSH, which opens a PAM session like any login does.
+    # A real login as the user: SSH, which opens a PAM session like any login does. `-n`: ssh reads
+    # nothing, so it never touches the console the driver's shell runs on — a login that once came
+    # back without the driver ever seeing its result hung this test until its global timeout.
     login = (
-        "ssh -i /root/login-key -o BatchMode=yes -o StrictHostKeyChecking=no "
+        "ssh -n -i /root/login-key -o BatchMode=yes -o StrictHostKeyChecking=no "
         + "-o UserKnownHostsFile=/dev/null testuser@localhost"
     )
 
@@ -390,7 +392,7 @@ mkSeatVM {
     ${followSeat.signServed}
     machine.succeed("install -m600 ${loginKey}/key /root/login-key")
     machine.wait_for_unit("sshd.service")
-    machine.succeed(f"{login} true")
+    machine.succeed(f"{login} true", timeout=120)
     machine.wait_until_succeeds(activations + " | grep -qx 3")
     assert machine.succeed(f"systemctl show -p InvocationID --value user@{uid}.service").strip() == manager
 
@@ -537,7 +539,7 @@ mkSeatVM {
     assert machine.succeed(activations).strip() == "5"
     assert machine.succeed(f"cat {active}") == provenance
     # Logging in again while it is staged builds nothing more: already staged.
-    machine.succeed(f"{login} true")
+    machine.succeed(f"{login} true", timeout=120)
     machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'already staged {rev}'")
     follow_done()
     assert machine.succeed(activations).strip() == "5"
@@ -555,7 +557,7 @@ mkSeatVM {
     hold_session()
     machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
     assert machine.succeed(activations).strip() == "6"
-    machine.succeed(f"{login} contract-follow")
+    machine.succeed(f"{login} contract-follow", timeout=600)
     assert machine.succeed(activations).strip() == "7"
     machine.succeed(f"grep -qx 'rev={rev}' {active}")
     machine.succeed(f"test ! -e {staged}")
