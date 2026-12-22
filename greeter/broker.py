@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import syslog
 import tempfile
 import threading
 
@@ -52,8 +53,14 @@ class Step(enum.Enum):
     REFUSED = enum.auto()
 
 
+# The broker's stdio is greetd's: the seat's VT, which nothing keeps. So what it has to say goes to
+# the journal as well, under its own name, where a failed login can be read afterwards.
+syslog.openlog("contract-greeter-broker", 0, syslog.LOG_AUTH)
+
+
 def warn(message):
     print(f"greeter: {message}", file=sys.stderr, flush=True)
+    syslog.syslog(syslog.LOG_WARNING, message)
 
 
 def auth_message(kind, message):
@@ -138,6 +145,7 @@ class Conversation:
             if kind == "cancel_session":
                 return self.cancel_session()
         except (ConnectionError, OSError, ValueError) as e:
+            warn(f"{kind or 'a request'} failed: {e}")
             self._drop_bind()
             self._drop_greetd()
             self._reset()
@@ -222,6 +230,7 @@ class Conversation:
         return error("no session is being created", "error")
 
     def _refuse(self, reason):
+        warn(f"walk-up refused: {reason}")
         self._drop_bind()
         self.step = Step.REFUSED
         self.reason = reason
@@ -336,6 +345,8 @@ def main():
     env = dict(os.environ, GREETD_SOCK=path, XDG_DATA_DIRS=data_dirs(rundir))
     try:
         status = subprocess.call(["/bin/sh", "-c", SEAT["frontEnd"]], env=env)
+        if status != 0:
+            warn(f"the front end exited with status {status}: {SEAT['frontEnd']}")
     finally:
         listener.close()
         shutil.rmtree(rundir, ignore_errors=True)
