@@ -1511,7 +1511,10 @@ let
           TimeoutStartSec = followTimeout;
         };
       };
-      status = followStatus.mkStatus pkgs { inherit runDir stateDir; };
+      status = followStatus.mkStatus pkgs {
+        inherit runDir stateDir;
+        unitPrefix = unitPrefix.stage;
+      };
       # `contract-follow [user]`: follow now, and activate what was published. A user may start
       # their OWN follow (the polkit rule below), so seeing a published change needs neither sudo
       # nor a logout. When it fails it says why, from the status that very run recorded — systemd's

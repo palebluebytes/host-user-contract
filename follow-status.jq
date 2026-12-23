@@ -4,6 +4,9 @@
 def why: $causes[0][.cause // "error"] // $causes[0].error;
 def sentence: (.[:1] | ascii_upcase) + .[1:] + ".";
 
+# A follow that failed may still have activated the home staged before it.
+def is_applied: . != null and (.state == "failed" or .state == "retrying") and .applied;
+
 def says:
   if . == null then "no follow has run since this machine started"
   elif .state == "verifying" then "checking your source for a newer home"
@@ -19,6 +22,10 @@ def tells:
   if . == null or .state == "verifying" or .state == "activating" then "", "", ""
   elif .state == "building" then
     "building", "Your new home is being built", "You can go on working."
+  elif is_applied then
+    "applied:\(.state):\(.cause)", "Your new home is active",
+    "Looking for a newer one failed: \(why)." +
+      (if .state == "retrying" then " It is tried again on its own." else "" end)
   elif .state == "retrying" then
     "retrying:\(.cause)", "Your home could not be updated", "\(why | sentence) It is tried again on its own."
   elif .state == "failed" then
@@ -33,12 +40,16 @@ def tells:
 $record
 | if $form == "notify" then tells
   elif $form == "failure" then
-    if . == null or .run != $run then empty
-    elif .state == "retrying" then "\(why); a follow in the background tries again"
-    elif .state == "failed" then why
-    else empty end
+    if . == null or .run != $run or (.state != "failed" and .state != "retrying") then empty
+    else
+      (if is_applied then "the home that was ready is active now, but looking for a newer one failed: "
+       else "" end)
+      + why
+      + (if .state == "retrying" then "; a follow in the background tries again" else "" end)
+    end
   else
     says,
+    if is_applied then "the home that was ready is active now" else empty end,
     # A home that is being activated is no longer waiting.
     if $staged and (. == null or .state != "activating") then
       "a new home is ready: it applies when you log out, or run `contract-follow` to apply it now"

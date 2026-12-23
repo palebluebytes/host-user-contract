@@ -8,6 +8,7 @@
 #               follow ended: "done", "failed" or "retrying"
 #   cause       why it failed, one of `causes`, or null
 #   inSession   it activated a first home while a session of the account's was open
+#   applied     it activated a home that was staged before it
 #
 # It holds CODES, never text: the words are the readers', from the tables here, so nothing the home's
 # Nix prints or the source says can reach a notification or a login screen through it. It says
@@ -19,8 +20,9 @@
 #
 # IT CANNOT LIE FOR LONG. A record belongs to the run that began it, and no other run changes it: one
 # with something to say begins its own. A follow that is killed leaves its record unfinished, and
-# systemd's ExecStopPost — which runs however the follow died — SETTLES it. A machine that goes down
-# takes it along: it is under /run.
+# systemd's ExecStopPost — which runs however the follow died — SETTLES it. One that waits to be tried
+# again has no run left to settle it if somebody stops the unit, so for that a reader asks systemd.
+# A machine that goes down takes the record along: it is under /run.
 { lib }:
 let
   # Why a follow failed: each as the person reads it, after a colon or as a sentence. "older", "key"
@@ -65,6 +67,9 @@ let
       # Where the records are, one directory per account; and the follow's state.
       runDir,
       stateDir,
+      # The unit whose failed fetch is tried again: `<unitPrefix>-<user>`.
+      unitPrefix,
+      systemctl ? "${pkgs.systemd}/bin/systemctl",
     }:
     let
       causesFile = pkgs.writeText "contract-follow-causes.json" (builtins.toJSON causes);
@@ -77,6 +82,7 @@ let
       #   stage <stage>       the route began a stage
       #   cause <cause>       why it is about to fail; the first one stands
       #   in-session          it activated a first home under an open session
+      #   applied             it activated a home staged before it
       #   end <state>         how the run ended, one of `ends`
       #   settle              ExecStopPost: the run is over (`$SERVICE_RESULT`), whatever it wrote
       recorder = pkgs.writeShellApplication {
@@ -107,7 +113,7 @@ let
             --argjson ends ${lib.escapeShellArg (builtins.toJSON ends)} '
             def why($c): if $causes[0][$c] then .cause //= $c else error("no cause \($c)") end;
             def is_open: .state as $s | $unfinished | index($s) != null;
-            if $event == "begin" then { $run, state: "verifying", cause: null, inSession: false }
+            if $event == "begin" then { $run, state: "verifying", cause: null, inSession: false, applied: false }
             elif $old == null or $old.run != $run then empty
             elif $event == "settle" then
               $old | if is_open then
@@ -118,6 +124,7 @@ let
             elif $event == "stage" then $old | .state = $arg
             elif $event == "cause" then $old | why($arg)
             elif $event == "in-session" then $old | .inSession = true
+            elif $event == "applied" then $old | .applied = true
             elif $event == "end" then
               if $ends | index($arg) then $old | .state = $arg else error("no end \($arg)") end
             else error("no event \($event)") end' > "$tmp"
@@ -132,6 +139,7 @@ let
       # key, a summary and a body. The key changes when there is something else to say; none means
       # nothing new, and "settled" is worth saying only to somebody who was told something before.
       # With --failure <run>, why that very run failed, or nothing if it is not the one recorded.
+      # With --retrying, nothing at all: it succeeds when a failed fetch is waiting to be tried again.
       reader = pkgs.writeShellApplication {
         name = "contract-follow-status";
         runtimeInputs = [ pkgs.jq ];
@@ -141,6 +149,7 @@ let
           case "''${1:-}" in
             --notify) form=notify; shift ;;
             --failure) form=failure; run=$2; shift 2 ;;
+            --retrying) form=retrying; shift ;;
           esac
           user=$1
           dir=${lib.escapeShellArg runDir}/$user
@@ -149,6 +158,16 @@ let
           if [ -e "$dir/status" ]; then
             [ -r "$dir/status" ] || { echo "only $user and root can read $user's status" >&2; exit 1; }
             record=$(jq -c . "$dir/status")
+          fi
+          # A record says "retrying" for as long as systemd has the next try in hand.
+          if [ "$(jq -r .state <<<"$record")" = retrying ]; then
+            case "$(${systemctl} show -P ActiveState "${unitPrefix}-$user.service" 2>/dev/null || true)" in
+              inactive | failed) record=$(jq -c '.state = "failed"' <<<"$record") ;;
+            esac
+          fi
+          if [ "$form" = retrying ]; then
+            [ "$(jq -r .state <<<"$record")" = retrying ]
+            exit
           fi
           staged=false
           if [ -e ${lib.escapeShellArg stateDir}/"$user"/staged/key ]; then staged=true; fi

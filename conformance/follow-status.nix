@@ -12,6 +12,9 @@ let
   status = followStatus.mkStatus pkgs {
     runDir = "run";
     stateDir = "state";
+    unitPrefix = "contract-follow";
+    # systemd's stand-in: what it says of the unit is what the test wrote.
+    systemctl = "${pkgs.writeShellScript "systemctl" "cat active"}";
   };
   proof =
     pkgs.runCommand "contract-follow-status-test"
@@ -25,6 +28,9 @@ let
       ''
         # The account is the build's own user: the recorder hands the record to it.
         me=$(id -un)
+        # What systemd says of the unit that is tried again: in between tries unless said otherwise.
+        unit_is() { echo "$1" > active; }
+        unit_is activating
         fresh() { rm -rf run state; mkdir -p "run/$me" "state/$me"; }
         rec() { INVOCATION_ID=''${RUN_ID:-run-1} contract-follow-record "$me" "$@"; }
         says() { # <every line --status prints>
@@ -74,6 +80,31 @@ let
         rec begin; rec stage building; rec cause build; stage_a_home; rec end failed
         says "the last follow failed: your home could not be built" "$ready"
         tells failed:build "Your home could not be updated" "Your home could not be built."
+
+        echo "# a home staged before, applied though a newer one could not be had"
+        rec begin; rec cause fetch; rec applied; rm -r "state/$me/staged"; rec end failed
+        says "the last follow failed: can't reach your source" "the home that was ready is active now"
+        tells applied:failed:fetch "Your new home is active" "Looking for a newer one failed: can't reach your source."
+        [ "$(contract-follow-status --failure run-1 "$me")" = \
+          "the home that was ready is active now, but looking for a newer one failed: can't reach your source" ]
+        rec end retrying
+        tells applied:retrying:fetch "Your new home is active" \
+          "Looking for a newer one failed: can't reach your source. It is tried again on its own."
+        rec begin; rec applied; rec end done; says "your home is up to date"
+
+        echo "# stopped between tries: it is not tried again, whatever the record says"
+        retrying() { contract-follow-status --retrying "$me"; }
+        rec begin; rec cause fetch; rec end retrying; stage_a_home; retrying
+        for state in inactive failed; do
+          unit_is "$state"
+          says "the last follow failed: can't reach your source" "$ready"
+          refuses retrying
+        done
+        unit_is ""; retrying # nobody to ask: the record stands
+        unit_is activating
+        rec end failed; refuses retrying
+        fresh; refuses retrying
+        rec begin; stage_a_home; rec end done
 
         echo "# only a cause with words of ours is taken, and one from elsewhere is not repeated"
         rec begin
