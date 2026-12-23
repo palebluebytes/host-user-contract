@@ -1281,6 +1281,8 @@ let
       signers,
       homeBuilder,
       allowedPrograms,
+      # Whether the account's desktop is told what a follow of its home is doing.
+      notify,
     }:
     let
       unit = unitOf "stage" username;
@@ -1555,6 +1557,20 @@ let
         "d ${runDir} 0755 root root -"
         "d ${runDir}/${username} 0755 root root -"
       ];
+      # The DESKTOP is told by a service of the user's own that starts with their graphical session,
+      # rather than by the follow, which often starts before anything can show a notification. It
+      # only reads the status, so nothing waits on it and nothing depends on it.
+      systemd.user.services = lib.mkIf notify {
+        "contract-follow-notify-${username}" = {
+          description = "Say what is happening to ${username}'s published home";
+          wantedBy = [ "graphical-session.target" ];
+          partOf = [ "graphical-session.target" ];
+          after = [ "graphical-session.target" ];
+          # Every user's manager has the unit; one account is told.
+          unitConfig.ConditionUser = username;
+          serviceConfig.ExecStart = lib.getExe status.notifier;
+        };
+      };
       # The home's user services must outlive the activation's login session, which a follow at boot
       # opens with nobody logged in (ADR-0011).
       users.users.${username}.linger = true;

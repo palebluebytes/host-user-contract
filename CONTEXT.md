@@ -320,7 +320,7 @@ provisioned by the user's own home module.
 - **follow status** — the one record a follow keeps of what it is doing
   (`/run/contract-follow/<user>/status`): the run, its stage or how it ended, and the cause when it
   failed. It holds codes and never text, belongs to the run that began it, and is gone after a
-  reboot. `contract-follow --status` reads it. It
+  reboot. `contract-follow --status`, and the desktop notification read it. It
   does not say whether a home is **staged**: the follow's state does. _Avoid_: "progress file".
 - **staged home** — a home a follow has fetched, verified, built and GC-rooted for a bound account
   but not activated, because a session is using the home: what a login's follow leaves. It is

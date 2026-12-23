@@ -108,6 +108,15 @@ let
     affordances.sudo = true;
   };
 
+  # …and one whose host does not want its desktops notified of a follow.
+  guiUntold = eval [
+    {
+      contract.modes = [ "gui" ];
+      contract.follow.notifications = false;
+    }
+    (bindMember { index = bothModesIndex; })
+  ];
+
   # PER-USER, ON ONE HOST: two binds on one machine, two different affordance sets, two different
   # accounts — while the machine capability is stated once and applies to both. This is what
   # moving the affordances onto the bind buys, and it needs no second mechanism.
@@ -892,6 +901,22 @@ in
         retriedOn "contract-follow" == never // { force = 75; }
         && retriedOn "contract-follow-now" == never
         && retriedOn "contract-follow-logout" == never;
+    }
+    {
+      # A desktop is told what a follow is doing (ADR-0011): the account's own, in its own graphical
+      # session, unless the host says no. An account with no desktop has nobody to tell.
+      name = "bindContractUser: a gui account's desktop is told of its follows, and the host option turns it off";
+      ok =
+        let
+          notifier = seat: seat.systemd.user.services."contract-follow-notify-${portableName}" or null;
+          told = notifier selGui;
+        in
+        told != null
+        && told.unitConfig.ConditionUser == portableName
+        && told.partOf == [ "graphical-session.target" ]
+        && told.wantedBy == [ "graphical-session.target" ]
+        && notifier selFloor == null
+        && notifier guiUntold == null;
     }
     {
       name = "XDG fold: a granted gui surface links the XDG portal/applications dirs";

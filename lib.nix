@@ -1573,6 +1573,7 @@ let
               ;
             homeBuilder = config.contract.homeBuilder;
             inherit (config.contract.packagePolicy) allowedPrograms;
+            notify = mode == "gui" && config.contract.follow.notifications;
           })
         ];
     };

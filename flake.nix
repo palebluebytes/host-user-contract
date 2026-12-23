@@ -259,6 +259,17 @@
           inherit (kit.internal) mkHomeTools contractVersion published;
         };
 
+        # Runtime proof that a graphical account is TOLD what a follow of its home is doing
+        # (ADR-0011): one notification, replaced in place, from a service of its own that a desktop
+        # without a notification server neither waits for nor fails on.
+        follow-notify-vm = import ./conformance/follow-notify-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          inherit system;
+          inherit (self.lib) bindContractUser mkSourceTools;
+          inherit (kit.internal) contractVersion published;
+        };
+
         # Runtime proof of package policy + daemon restriction (ADR-0016, issue #17) on a followed
         # home: host denies nix-daemon, sets allowedPrograms = ["hello"]; contractPackage declares
         # hello and curl; after the follow hello works from PATH and curl does not.

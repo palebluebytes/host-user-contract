@@ -86,7 +86,9 @@ login's follow keeps the home it has and tries again: at once, then from about 3
 15 minutes, for about 24 hours awake. `contract-follow` tries now, and says why if it cannot.
 
 `contract-follow --status` says what the last follow did or is doing — building, failed and why,
-trying again — and whether a new home is staged and when it applies.
+trying again — and whether a new home is staged and when it applies. A user bound in `gui` mode is
+told the same in a desktop notification that updates in place, on a desktop that reaches
+`graphical-session.target`; `contract.follow.notifications = false` turns it off.
 
 A user's **first** home on a machine is activated as soon as it is ready, even in a session, which
 they then log out of and back in to see all of it.

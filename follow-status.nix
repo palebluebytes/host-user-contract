@@ -63,7 +63,7 @@ let
     let
       causesFile = pkgs.writeText "contract-follow-causes.json" (builtins.toJSON causes);
     in
-    {
+    rec {
       # contract-follow-record <user> <event>: what just happened to the follow running now
       # (`$INVOCATION_ID`), into the record.
       #
@@ -146,6 +146,46 @@ let
           if [ -e ${lib.escapeShellArg stateDir}/"$user"/staged/key ]; then staged=true; fi
           jq -nr --arg form "$form" --arg run "$run" --argjson record "$record" --argjson staged "$staged" \
             --slurpfile causes ${causesFile} --from-file ${./follow-status.jq}
+        '';
+      };
+
+      # contract-follow-notify: tell the calling user's desktop what is happening to their home, in
+      # one notification that is replaced in place, for as long as it runs. It sleeps until the
+      # record changes (the kernel says so, inotify), and says nothing when there is nothing new. A
+      # desktop with nobody listening for notifications — yet, or at all — is tried for half a
+      # minute, and again at the next change.
+      notifier = pkgs.writeShellApplication {
+        name = "contract-follow-notify";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.inotify-tools
+          pkgs.libnotify
+          reader
+        ];
+        text = ''
+          user=$(id -un)
+          id=
+          shown=
+          tell() {
+            local told
+            mapfile -t told < <(contract-follow-status --notify "$user")
+            case "''${told[0]:-}:$shown" in
+              :* | settled: | settled:arrived | "$shown:$shown") return 0 ;;
+            esac
+            id=$(timeout 10 notify-send --app-name=contract --print-id ''${id:+--replace-id="$id"} \
+              -- "''${told[1]}" "''${told[2]:-}") || { id=; return 1; }
+            shown=''${told[0]}
+          }
+          # Watching before the first look, so no change falls between the two.
+          exec 3< <(exec inotifywait -m -e moved_to --format changed ${lib.escapeShellArg runDir}/"$user" 2>&1)
+          until [ "''${line:-}" = "Watches established." ]; do read -r line <&3; done
+          while
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if tell; then break; fi
+              sleep 3
+            done
+            read -r line <&3
+          do :; done
         '';
       };
     };

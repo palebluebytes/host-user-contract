@@ -39,6 +39,8 @@
   # Who is bound, out of the pin's members (./fixtures/sources/follow-seat): the first is
   # `username`, the account a VM is about.
   members ? [ "testuser" ],
+  # The pin: identity and published index, nothing else. The committed one by default.
+  pinned ? ./fixtures/sources/follow-seat,
   # EITHER the package a stand-in builder answers with: `$out/activate` and a `contract-manifest.json`…
   contractPackage ? null,
   # …OR the source's own flake: `{ flake; lock; seed; }` — its `flake.nix` and `flake.lock` files, and
@@ -48,8 +50,6 @@
 assert (contractPackage == null) != (source == null);
 let
   username = builtins.head members;
-  # The pin: identity and published index, nothing else (./fixtures/sources/follow-seat).
-  pinned = ./fixtures/sources/follow-seat;
   # The publisher's working tree, and the remote it pushes to (what a follow fetches).
   served = "/srv/users";
   remote = "/srv/users.git";

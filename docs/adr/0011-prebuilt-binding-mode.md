@@ -160,7 +160,8 @@ The first two designs each got one of these wrong.
 - **Says what it is doing, in one place.** A follow keeps one record per account,
   `/run/contract-follow/<user>/status`: which run it is, the stage it is in or how it ended, and why
   it failed. `contract-follow --status` tells the user from it, over SSH and on a console too, and a
-  failed `contract-follow` gives its reason rather than systemd's. Whether a home is **staged** is read from the follow's state, where it
+  failed `contract-follow` gives its reason rather than systemd's; the notification
+  reads the same record. Whether a home is **staged** is read from the follow's state, where it
   already is, and not recorded twice.
   - The record holds **codes, never text**: every word is the contract's, so nothing a home's Nix
     prints reaches a desktop or a login screen. The account and root can read it, and only root can
@@ -168,6 +169,12 @@ The first two designs each got one of these wrong.
   - It **survives a killed follow honestly**. Only the run that began the record writes to it, and
     systemd runs a last step however that run ended, which marks an unfinished one as stopped, or as
     having taken too long. A reboot clears it.
+  - **A graphical account is notified** when a home starts to build, when it is staged and how to
+    apply it, and when a follow fails or is tried again: one notification, replaced in place, and none
+    when there is nothing new. A user service that starts with `graphical-session.target` sends it,
+    because a boot's or a login's follow often starts before anything can show one. It only reads the
+    record, so no session waits on it or fails with it. A desktop that never reaches that target has
+    `--status` alone. `contract.follow.notifications = false` turns it off.
 - **Never touches the account.** A newer revision's identity or modes reach the account only
   through the pin. Following can change what a home contains, never who gets in or what they may do.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
@@ -300,6 +307,8 @@ repo they control; that adds nothing to what write access already gave them.
 - **Stage a first home like any other** — the behaviour until 2026-12-23. It protected a session
   that had nothing in it, and a new user's first sight of the machine was an empty desktop with no
   word of why.
+- **Notify from the follow itself** — rejected: it runs as root outside the session, and mostly
+  before the desktop can show anything.
 - **Ask for a follow from the user's own manager at login** — the first login trigger, replaced:
   the account lingers, so its manager starts once at boot and no later login reaches it. Login was
   boot-only in practice, and only a PAM session hook sees every session open.
