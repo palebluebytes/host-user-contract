@@ -266,8 +266,9 @@ repo they control; that adds nothing to what write access already gave them.
   would lock itself out whenever that source is down.
 - **A periodic timer** — rejected: it swaps homes mid-session for no reason the handshake has.
   Boot, login and on demand are the three moments.
-- **Follow when the network comes up** — rejected: "online" is not "the source answers". The machine
-  this was decided on had a network minutes before its VPN could reach the forge. Trying the fetch
+- **Follow when the network comes up** — rejected: "online" is not "the source answers". On
+  the boot this was decided from, `network-online` was reached while the forge's name did not yet
+  resolve, and the VPN it sits behind still had no connection eight minutes later. Trying the fetch
   is the only test of the fetch.
 - **Queue a second follow behind the one a login finds running** — rejected: the second would most
   likely fail as the first did, and only a login would ever ask for it.
