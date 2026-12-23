@@ -1,7 +1,7 @@
 # A bind binds an account; the home is followed from the user's signed source
 
-**Status:** Accepted (2026-08-20, revised 2026-12-08, twice 2026-12-10, and twice 2026-12-23). The seam
-between the two repos of [0001](0001-host-user-contract.md).
+**Status:** Accepted (2026-08-20, revised 2026-12-08, twice 2026-12-10, and three times
+2026-12-23). The seam between the two repos of [0001](0001-host-user-contract.md).
 
 Two parties meet at a bound account, and each owns part of it. The **host** decides who may get in
 and what they may do: the identity it realizes, the keys it accepts, the mode a seat runs, the
@@ -60,14 +60,19 @@ The first two designs each got one of these wrong.
   - **Boot activates.** With nobody logged in, the boot's follow activates the newest published
     home, or — when it cannot reach or verify one — the home staged before it, verified when it was
     staged. A session open by the time the build is done makes it stage instead.
-  - **`contract-follow` activates now**, session or not, because the user asked. A user may run it
-    for themselves without privilege — a polkit rule lets each user start their own follow and no
-    other.
+  - **`contract-follow` activates now**, session or not, because the user asked. When it cannot get a
+    newer home it activates the staged one, which was verified when it was staged, and still fails,
+    saying that there may be a newer one. A user may run it for themselves without privilege — a
+    polkit rule lets each user start their own follow and no other.
 
   **An account's FIRST home is activated as soon as it is ready, at any of them.** One that has no
-  home here — nothing activated in it, and none rooted to restore — has nothing under its session to
-  rewrite, and staging would leave its user in an empty session until they logged out of it. They
-  are advised to log out and back in, since what is already running started without the home. Every
+  home here has nothing under its session to rewrite, and staging would leave its user in an empty
+  session until they logged out of it. They are advised to log out and back in, since what is already
+  running started without the home. **Having a home means one was successfully activated here**: its
+  mark is in the account's home, or, in one wiped since, the follow's state holds the edge key it
+  wrote once an activation had succeeded, beside the root to restore. A root alone says nothing,
+  because it is made before the activation. So a first home whose activation is under way is waited
+  for, and one whose activation failed or was cut off is activated again by the next follow. Every
   later home is staged as above. And **a login at the greeter waits for a first home**, for ten
   minutes at most and never to the point of refusing the login: the one session that waits on a
   follow, since it is the one with nothing to open on
@@ -134,21 +139,20 @@ The first two designs each got one of these wrong.
   is none of these: the follow succeeds, already following.
   **The last home is the last *rooted* home**, not whatever the home directory holds. A host whose
   `/home` is tmpfs has no current home after a reboot, so a follow that finds nothing activated in
-  the account's home first activates again the home it last activated and rooted for the name,
-  before it fetches and whatever the fetch does; a home staged meanwhile, or a newer published
-  revision, then replaces it as usual. The host must persist the follow's state directory for
-  that — with it go the GC root and the serial *never goes back* holds to — and one that does not
-  gets the fallback below.
-  A machine that has never followed has the account with an empty home until it can. So does a
-  home whose package carries no manifest this contract can read, or one for another user or mode:
-  without it the mode check and program scope would have nothing to check. Each is a
-  **failed follow**, said as one — the follow's unit fails — so a follow that reports success means
-  the account runs the user's published revision. An unreachable source fails only after attempts
-  that outlast a boot whose names resolve late, and a follow fetches with no cache to answer from,
-  so it never reports a stale publish as current.
-  A follow that runs past its start timeout — a fetch that never answers, an evaluation that never
-  ends — is killed and failed too: a start joins the follow already running, so one that hung would
-  hold every later one. The timeout is generous enough for a first build from source.
+  the account's home first activates again the home it last rooted for the name, if any was ever
+  activated here, before it fetches and whatever the fetch does; a home staged meanwhile, or a
+  newer published revision, then replaces it as usual. The host must persist the follow's state
+  directory for that — with it go the GC root and the serial *never goes back* holds to — and one
+  that does not gets the fallback below. A machine that has never followed has the account with an
+  empty home until it can. So does a home whose package carries no manifest this contract can read,
+  or one for another user or mode: without it the mode check and program scope would have nothing
+  to check. Each is a **failed follow**, said as one — the follow's unit fails — so a follow that
+  reports success means the account runs the user's published revision. An unreachable source fails
+  only after attempts that outlast a boot whose names resolve late, and a follow fetches with no
+  cache to answer from, so it never reports a stale publish as current. A follow that runs past its
+  start timeout — a fetch that never answers, an evaluation that never ends — is killed and failed
+  too: a start joins the follow already running, so one that hung would hold every later one. The
+  timeout is generous enough for a first build from source.
 - **Tries a failed fetch again, and nothing else.** A machine that boots or logs somebody in before
   its network is up would otherwise keep the old home until the next boot or login. So when the
   follow a boot or a login asked for could not **fetch** — main's head, the published revision, or an
@@ -156,10 +160,17 @@ The first two designs each got one of these wrong.
   that it is trying again, then quietly, after about 30 seconds and rising to every 15 minutes. After
   about 24 hours awake it says it gave up, until the next boot, login or `contract-follow`. A bad
   signature, a refused publish or a failed build is not retried: trying again would answer the same.
+  Nor is a source that is no flake, or whose lock is incomplete, though the command that fetches its
+  inputs fails on it too: Nix is asked again offline, where a sound flake can be read and a broken
+  one cannot.
   - Each try is a failed follow of its own, so the boot is released at the first, and between tries
     nothing runs and nothing is locked: a login during the wait starts a follow at once, and
     `contract-follow` and the last logout go ahead as ever. A staged home is activated after a failed
     try as after any failed follow.
+  - **A login starts the schedule afresh**, whatever the tries before it had come to: its follow says
+    that it is trying again, and does so five seconds later. systemd counts a plain start during the
+    wait as one more retry of the schedule under way, so the login hook *restarts* a unit that is
+    waiting, which stops nothing, and resets the count of one that is running, which it joins.
   - `contract-follow` never retries. The user asked, so it fails, says why, and they ask again.
 - **Says what it is doing, in one place.** A follow keeps one record per account,
   `/run/contract-follow/<user>/status`: which run it is, the stage it is in or how it ended, and why
@@ -172,7 +183,11 @@ The first two designs each got one of these wrong.
     write it.
   - It **survives a killed follow honestly**. Only the run that began the record writes to it, and
     systemd runs a last step however that run ended, which marks an unfinished one as stopped, or as
-    having taken too long. A reboot clears it.
+    having taken too long. A reboot clears it. Between two tries there is no run, so whether there
+    will be another is asked of systemd: a unit stopped during the wait reads as failed, not as being
+    tried again. (A notification already shown says so only at the next change.) And a last logout
+    that activates a staged home during the wait leaves the record alone, since what it says of the
+    source is still so.
   - **A graphical account is notified** when a home starts to build, when it is staged and how to
     apply it, and when a follow fails or is tried again: one notification, replaced in place, and none
     when there is nothing new. A user service that starts with `graphical-session.target` sends it,

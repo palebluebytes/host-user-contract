@@ -190,11 +190,11 @@ provisioned by the user's own home module.
   the source → **authenticate eval-free** on `users/<u>/identity.json` and the member's signature →
   select the mode from their published index → build that home through `contract.homeBuilder` →
   provision the account → launch the session. Fetch, build and activation are the follow's own
-  steps, run by the same programs. Its programs: a **front end**, the **broker** and the **bind
-  helper**. Opt-in per seat; replaceable,
-  as long as a replacement honours the ordering and confers at most the safe set. What it *offers*
-  is the machine's own `contract.modes`, frozen to a store file at build time — so a seat without a
-  display no longer claims to run a graphical session, which a contract-level constant did.
+  steps, run by the same programs. Its programs: a **front end**, the **broker**, the **bind
+  helper** and the **first-home helper**. Opt-in per seat; replaceable, as long as a replacement
+  honours the ordering and confers at most the safe set. What it *offers* is the machine's own
+  `contract.modes`, frozen to a store file at build time — so a seat without a display no longer
+  claims to run a graphical session, which a contract-level constant did.
 - **data before code** — authenticate on inert data before any of the user's Nix is evaluated. Eval
   is not a sandbox.
 - **homeBuilder** — `contract.homeBuilder`, invoked as `<builder> <src> <username> <mode>` by a
@@ -225,15 +225,15 @@ provisioned by the user's own home module.
   nobody gave to that question), and chooses the session from the desktop the person picked or,
   failing a pick, the published one
   ([0032](docs/adr/0032-the-greeter-brokers-greetds-protocol.md)). _Avoid_: "proxy", "shim".
-- **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
-  connection on a socket only the **broker** can reach. It fetches and selects the mode,
-  then hands the walk-up to the **home-arrival route** with its gate — authentication and
+- **bind helper** — one of the greeter's two privileged programs (`contract-greeter-bind`), root,
+  one instance per connection on a socket only the **broker** can reach. It fetches and selects the
+  mode, then hands the walk-up to the **home-arrival route** with its gate — authentication and
   provisioning; the broker asks greetd for the session. Between the stages it reports, its server
   says how far along one is, from the counts in Nix's log and never its names.
-- **first-home helper** — the greeter's other privileged half (`contract-greeter-first-home`), root,
-  one instance per connection on a socket only the **broker** can reach. It starts the **follow** of
-  one followed account that has no home here yet and says how it goes, from its **follow status**. It
-  answers for no other account, and every way it can end opens the session.
+- **first-home helper** — the other privileged program (`contract-greeter-first-home`), root, one
+  instance per connection on a socket only the **broker** can reach. It starts the **follow** of
+  one followed account that has no home here yet and says how it goes, from its **follow status**.
+  It answers for no other account, and every way it can end opens the session.
 - **provision** — the runtime, shell-side equivalent of the realization: it fully realizes the
   account from `identity.json` plus the safe-set grant, so a greeter user realizes identically to a
   build-time one — modulo the `greeter-users` seat marker, which is seat infrastructure rather than
@@ -319,22 +319,25 @@ provisioned by the user's own home module.
   alone is **retried**, for a boot's or a login's follow: at once, then less and less often for
   about a day awake; `contract-follow` fails and is asked again. Also a verb: a host *follows* a
   user's home. A follow is the first caller of the **home-arrival route**.
-- **first home** — the home a follow brings a bound account that has none on this machine: no
-  **active home**, and no **last rooted home** to restore. It is activated as soon as it is ready,
-  session or not, and a login at a greeter waits for it, for a while. A home wiped by a reboot is not
-  one.
+- **first home** — the home a follow brings a bound account that has none on this machine: none was
+  ever successfully ACTIVATED here. It is activated as soon as it is ready, session or not, and a
+  login at a greeter waits, for a while, until it is active. A home that is only rooted — its
+  activation under way, failed or cut off — is still a first one; a home wiped by a reboot is not,
+  since the **last rooted home** comes back.
 - **follow status** — the one record a follow keeps of what it is doing
   (`/run/contract-follow/<user>/status`): the run, its stage or how it ended, and the cause when it
   failed. It holds codes and never text, belongs to the run that began it, and is gone after a
-  reboot. `contract-follow --status`, the desktop notification and the greeter's wait all read it. It
-  does not say whether a home is **staged**: the follow's state does. _Avoid_: "progress file".
+  reboot. That a failed fetch is still being **retried** is read off systemd beside it.
+  `contract-follow --status`, the desktop notification and the greeter's wait all read it. It does
+  not say whether a home is **staged**: the follow's state does. _Avoid_: "progress file".
 - **staged home** — a home a follow has fetched, verified, built and GC-rooted for a bound account
   but not activated, because a session is using the home: what a login's follow leaves. It is
   recorded under the follow's state (`/var/lib/contract-follow/<user>/staged/`) with its own
   provenance, apart from the **active home**'s (`/var/lib/contract-follow/<user>/provenance`), and
   activated at a moment no session uses the home — when the user's last session closes, or at boot
-  with nobody logged in — or at once by `contract-follow`, which the user asked for. A follow that
-  finds the account already running the published revision discards it. _Avoid_: "pending home".
+  with nobody logged in — or at once by `contract-follow`, which the user asked for, even when that
+  cannot reach the source for a newer one. A follow that finds the account already running the
+  published revision discards it. _Avoid_: "pending home".
 - **last rooted home** — the home a follow last activated for a name, rooted against garbage
   collection in the follow's state (`/var/lib/contract-follow/<user>/home`). It is the "last home" a
   failed follow keeps: a follow that finds nothing activated in the account's home — no

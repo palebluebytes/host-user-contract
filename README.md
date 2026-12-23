@@ -83,7 +83,8 @@ yours. Your `users` pin moves only when an account changes; a home changes when 
 
 When the source cannot be reached — a machine that boots before its network is up — a boot's or a
 login's follow keeps the home it has and tries again: at once, then from about 30 seconds up to every
-15 minutes, for about 24 hours awake. `contract-follow` tries now, and says why if it cannot.
+15 minutes, for about 24 hours awake. `contract-follow` tries now; if it cannot, it
+says why, and still applies a home that was ready.
 
 `contract-follow --status` says what the last follow did or is doing — building, failed and why,
 trying again — and whether a new home is staged and when it applies. A user bound in a mode with a

@@ -1,6 +1,6 @@
 # The greeter brokers greetd's protocol, and any greetd front end is its UI
 
-**Status:** Accepted (2026-12-14, revised twice 2026-12-23).
+**Status:** Accepted (2026-12-14, revised three times 2026-12-23).
 
 [0017](0017-greeter-is-a-contract-deliverable.md) calls the greeter's UI *reference and replaceable*.
 It was replaceable only on paper. The UI was a bespoke Python program, `ui.py`, and the protocol it
@@ -115,14 +115,18 @@ A declared account whose home has not reached this machine yet used to log in to
 So once **greetd has accepted the login**, and only then, the broker holds that success back while the
 account's first home arrives, and shows it arriving as it does a walk-up's.
 
-- **Who waits**: a declared account this seat follows, with no active home and none to restore. A
-  home wiped by a tmpfs `/home` is restored in a moment and is not a first one
-  ([0011](0011-prebuilt-binding-mode.md)). Every other declared login passes straight through. A
-  wrong password never gets this far, so it learns nothing about the account's home.
+- **Who waits**: a declared account this seat follows, for which no home was ever successfully
+  activated here. One whose first home is being activated as they log in waits for the end of that,
+  and one whose first activation failed waits on a new follow. A home wiped by a tmpfs `/home` is
+  restored in a moment and is not a first one ([0011](0011-prebuilt-binding-mode.md)). Every other
+  declared login passes straight through. A wrong password never gets this far, so it learns
+  nothing about the account's home.
 - **What is waited for** is the account's own follow, the one its login asks for anyway. It is
-  systemd's, so nothing that happens to the login stops it.
+  systemd's, so nothing that happens to the login stops it. It may say nothing for a while, waiting
+  for the network or for another follow of the account's to finish, so the person reads *waiting
+  for your home* at once, and how long it has been, like any stage.
 - **Every way out opens the session.** The home arrived; the source is out of reach, tried once more
-  as below; the build or anything else failed; or ten minutes passed, which is not a host option.
+  as above; the build or anything else failed; or ten minutes passed, which is not a host option.
   Without a home the person reads *couldn't get your home, starting without it*, and why, or that it
   is taking long, for a few seconds before the session clears the screen. A helper that is missing, dies
   or says nothing sensible is one more way out: the wait can never lock anybody out. The follow goes
