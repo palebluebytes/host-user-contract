@@ -53,6 +53,13 @@ RETRY = FIRST_HOME["fetchPause"]
 # How a follow ends, in its record; before that it is in one of the route's stages.
 ENDS = FIRST_HOME["ends"]
 
+# The two messages a wait can end with.
+OK = {"type": "ok"}
+
+
+def refused(reason):
+    return {"type": "refused", "reason": reason}
+
 
 def journal(message):
     print(f"greeter: {message}", file=sys.stderr, flush=True)
@@ -132,7 +139,7 @@ class Wait:
         while not self.peer.hung_up():
             now = time.monotonic()
             if now >= self.until:
-                return TOO_LONG
+                return refused(TOO_LONG)
             record = self.follow.record()
             if record is not None and record != self.before:
                 end = self._heard(record)
@@ -146,7 +153,7 @@ class Wait:
                 was_over, over = over, self.again is None and self.follow.over()
                 if was_over and over and self.follow.record() == record:
                     journal(f"{self.follow.unit} ended without saying how")
-                    return WITHOUT
+                    return refused(WITHOUT)
                 ask = now + ASK
             if self.report.due() == 0:
                 self.report.update()
@@ -155,10 +162,10 @@ class Wait:
         return None
 
     def _heard(self, record):
-        """What `record` says that was not said yet; how the wait ends, if it does: "" for a home."""
+        """Say what `record` says that was not said yet; the message that ends the wait, if it does."""
         state = record["state"]
         if state == "done":
-            return "" if self.follow.has_home() else WITHOUT
+            return OK if self.follow.has_home() else refused(WITHOUT)
         if state in ENDS:
             cause = record.get("cause")
             why = CAUSES[cause if cause in CAUSES else "error"]
@@ -171,7 +178,7 @@ class Wait:
                     return None
             elif state == "retrying":
                 return None
-            return f"{WITHOUT}: {why}"
+            return refused(f"{WITHOUT}: {why}")
         if (record["run"], state) != (self.run, self.report.name):
             if record["run"] != self.run and INTERVAL is not None:
                 # Each run writes a log of its own.
@@ -182,14 +189,15 @@ class Wait:
 
 
 def answer(peer):
+    """The one message that ends the connection, or None when nobody is left to read it."""
     request = peer.read(limit=4096)
     user = request["username"]
     if request["type"] != "first-home" or user not in FIRST_HOME["accounts"]:
         journal("asked for the first home of an account this seat does not follow")
-        return WITHOUT
+        return refused(WITHOUT)
     follow = Follow(user)
     if follow.has_home():
-        return ""
+        return OK
     journal(f"'{user}' has no home here yet: waiting for the first one")
     return Wait(peer, follow).answer()
 
@@ -200,9 +208,9 @@ def main():
         end = answer(peer)
     except Exception as e:  # noqa: BLE001 — whatever it is, the session opens
         journal(f"cannot wait for a first home: {type(e).__name__}: {e}")
-        end = WITHOUT
+        end = refused(WITHOUT)
     if end is not None:
-        peer.send({"type": "refused", "reason": end} if end else {"type": "ok"})
+        peer.send(end)
     return 0
 
 
