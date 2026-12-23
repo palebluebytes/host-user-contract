@@ -22,6 +22,7 @@ the journal.
 import json
 import os
 import queue
+import re
 import signal
 import socket
 import subprocess
@@ -29,10 +30,11 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 from greetd_framing import Peer
 from nix_log import Tail
-from progress import Stage, retry_line
+from progress import Stage
 
 BIND = "@bind@"
 FIELDS = ("url", "username", "password")
@@ -47,6 +49,31 @@ INTERVAL = SEAT["progressInterval"]
 
 def journal(message):
     print(f"greeter: {message}", file=sys.stderr, flush=True)
+
+
+# The forges a source may name by a scheme of their own, and the host each means.
+FORGES = {"github": "github.com", "gitlab": "gitlab.com", "sourcehut": "git.sr.ht"}
+
+
+def _host(url):
+    """The host a source's URL names, never the credentials beside it; None if not a plain one."""
+    try:
+        parts = urlsplit(url)
+        if parts.scheme in FORGES:
+            host = parse_qs(parts.query).get("host", [FORGES[parts.scheme]])[0]
+        else:
+            host = parts.hostname or ""
+    except ValueError:
+        return None
+    return host if re.fullmatch(r"[A-Za-z0-9.-]{1,40}", host) else None
+
+
+def retry_line(url, inputs):
+    """What the person reads when a fetch failed and is tried once more: their source at `url`, or,
+    when `inputs`, something that source names in turn."""
+    if inputs:
+        return "can't fetch your home's sources, trying again"
+    return f"can't reach {_host(url) or 'your source'}, trying again"
 
 
 class Relay:

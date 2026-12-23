@@ -232,45 +232,5 @@ class Untrusted(unittest.TestCase):
                     self.assertLessEqual(len(line), ROOM, line)
 
 
-class Retry(unittest.TestCase):
-    def test_it_names_the_host_alone(self):
-        for url, host in {
-            "git+https://forge.example.com/me/users.git": "forge.example.com",
-            "git+https://me:s3cret@forge.example.com:8443/u?ref=main": "forge.example.com",
-            "github:me/users": "github.com",
-            "github:me/users?host=ghe.example.com": "ghe.example.com",
-            "gitlab:me/users": "gitlab.com",
-            "sourcehut:~me/users": "git.sr.ht",
-        }.items():
-            self.assertEqual(
-                progress.retry_line(url, inputs=False),
-                f"can't reach {host}, trying again",
-            )
-
-    def test_a_host_it_cannot_name_is_your_source(self):
-        for url in (
-            "git+file:///nix/store/x/user.git",
-            "git+https://\x1b[31m/x",
-            "git+https://[::1/x",
-            "git+https://" + "a" * 200 + "/x",
-            "github:me/users?host=%1b%5b31m",
-            "github:me/users?host=ghe.example.com%0a",
-            "",
-        ):
-            self.assertEqual(
-                progress.retry_line(url, inputs=False),
-                "can't reach your source, trying again",
-            )
-
-    def test_an_input_is_not_the_source(self):
-        line = progress.retry_line("github:me/users", inputs=True)
-        self.assertEqual(line, "can't fetch your home's sources, trying again")
-
-    def test_it_fits(self):
-        line = progress.retry_line("git+https://" + "a" * 40 + "/x", inputs=False)
-        self.assertIn("a" * 40, line)
-        self.assertLessEqual(len(line), ROOM)
-
-
 if __name__ == "__main__":
     unittest.main()

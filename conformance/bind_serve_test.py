@@ -35,7 +35,7 @@ class Serve(unittest.TestCase):
         self.tmp = os.path.join(self.dir, "tmp")
         os.mkdir(self.tmp)
 
-    def serve(self, helper, interval):
+    def serve(self, helper, interval, url=URL):
         """Start the server on a request; the broker's end of the connection."""
         with open(os.path.join(self.dir, "seat.json"), "w") as f:
             json.dump({"stages": STAGES, "progressInterval": interval}, f)
@@ -51,12 +51,12 @@ class Serve(unittest.TestCase):
         self.addCleanup(ours.close)
         broker = Framed(ours)
         broker.write(
-            {"type": "request", "url": URL, "username": "alice", "password": "pw"}
+            {"type": "request", "url": url, "username": "alice", "password": "pw"}
         )
         return broker
 
-    def answers(self, helper, interval):
-        broker = self.serve(helper, interval)
+    def answers(self, helper, interval, url=URL):
+        broker = self.serve(helper, interval, url)
         said = []
         while not said or said[-1]["type"] not in ("ok", "refused"):
             said.append(broker.read())
@@ -148,6 +148,38 @@ say("progress fetching"); say("refused the last why"); sys.exit(1)
                     {"type": "refused", "reason": "the last why"},
                 ],
             )
+
+    def retried(self, url):
+        said = self.answers('say("retrying"); say("ok ")', None, url)
+        self.assertEqual(said[0]["type"], "notice")
+        return said[0]["text"]
+
+    def test_a_retry_names_the_host_alone(self):
+        for url, host in {
+            "git+https://forge.example.com/me/users.git": "forge.example.com",
+            "git+https://me:s3cret@forge.example.com:8443/u?ref=main": "forge.example.com",
+            "github:me/users": "github.com",
+            "github:me/users?host=ghe.example.com": "ghe.example.com",
+            "gitlab:me/users": "gitlab.com",
+            "sourcehut:~me/users": "git.sr.ht",
+            "git+https://" + "a" * 40 + "/x": "a" * 40,
+        }.items():
+            line = self.retried(url)
+            self.assertEqual(line, f"can't reach {host}, trying again")
+            # On an 80-column console, after agreety's `info: `.
+            self.assertLessEqual(len(line), 74)
+
+    def test_a_host_it_cannot_name_is_your_source(self):
+        for url in (
+            "git+file:///nix/store/x/user.git",
+            "git+https://\x1b[31m/x",
+            "git+https://[::1/x",
+            "git+https://" + "a" * 200 + "/x",
+            "github:me/users?host=%1b%5b31m",
+            "github:me/users?host=ghe.example.com%0a",
+            "",
+        ):
+            self.assertEqual(self.retried(url), "can't reach your source, trying again")
 
     def test_a_retry_that_works_is_no_refusal(self):
         said = self.answers(

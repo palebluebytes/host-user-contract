@@ -17,9 +17,7 @@ taken from it, a line that is not what Nix writes is skipped, and what is rememb
 
 import json
 import math
-import re
 from collections import deque
-from urllib.parse import parse_qs, urlsplit
 
 # What fits an 80-column console after agreety's `info: `.
 WIDTH = 74
@@ -234,28 +232,3 @@ class Stage:
         return (
             f"{self.words} {bar} {done}/{expected} built, {_so_far(now - self.began)}"
         )
-
-
-# The forges a source may name by a scheme of their own, and the host each means.
-FORGES = {"github": "github.com", "gitlab": "gitlab.com", "sourcehut": "git.sr.ht"}
-
-
-def _host(url):
-    """The host a source's URL names, never the credentials beside it; None if not a plain one."""
-    try:
-        parts = urlsplit(url)
-        if parts.scheme in FORGES:
-            host = parse_qs(parts.query).get("host", [FORGES[parts.scheme]])[0]
-        else:
-            host = parts.hostname or ""
-    except ValueError:
-        return None
-    return host if re.fullmatch(r"[A-Za-z0-9.-]{1,40}", host) else None
-
-
-def retry_line(url, inputs):
-    """What the person reads when a fetch failed and is tried once more: their source at `url`, or,
-    when `inputs`, something that source names in turn."""
-    if inputs:
-        return "can't fetch your home's sources, trying again"
-    return f"can't reach {_host(url) or 'your source'}, trying again"
