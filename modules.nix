@@ -141,7 +141,7 @@
       options.contract.follow.notifications = lib.mkOption {
         type = lib.types.bool;
         default = true;
-        description = "Whether an account bound in `gui` mode gets a desktop notification, one that updates in place, when a new home of theirs starts to build, when it is ready and how to apply it, and when a follow fails. It is sent by a user service that starts with `graphical-session.target`, so a desktop that never reaches that target gets none; `contract-follow --status` says the same anywhere.";
+        description = "Whether an account bound in a mode with a display (`gui`) gets a desktop notification, one that updates in place, when a new home of theirs starts to build, when it is ready and how to apply it, and when a follow fails. It is sent by a user service that starts with `graphical-session.target`, so a desktop that never reaches that target gets none; `contract-follow --status` says the same anywhere.";
       };
 
       # The host's half of program scope (ADR-0016): after each FOLLOW the profile is replaced with

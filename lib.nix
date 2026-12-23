@@ -1576,7 +1576,8 @@ let
             # The greeter module is the host's to import, so its options may not be there.
             logProgress =
               (config.contract.greeter.enable or false) && config.contract.greeter.progressInterval != null;
-            notify = mode == "gui" && config.contract.follow.notifications;
+            # A desktop to tell is what a mode with a display has, by the registry's own flag (ADR-0009).
+            notify = (modeRegistry.${mode}.display or false) && config.contract.follow.notifications;
           })
         ];
     };
