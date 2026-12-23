@@ -30,7 +30,7 @@ import time
 
 from greetd_framing import Peer
 from nix_log import Tail
-from progress import Stage
+from reporter import Reporter
 
 SYSTEMCTL = "@systemctl@"
 
@@ -120,11 +120,7 @@ class Wait:
         if self.before is not None and self.before["state"] not in ENDS:
             self.before = None
         self.run = None
-        self.name = None
-        self.stage = Stage("", time.monotonic())
-        self.log = None
-        self.announced = set()
-        self.said = time.monotonic()
+        self.report = Reporter(peer, STAGES, INTERVAL)
         # The runs that could not fetch, and when the follow is asked for again.
         self.failed = set()
         self.again = None
@@ -152,7 +148,8 @@ class Wait:
                     journal(f"{self.follow.unit} ended without saying how")
                     return WITHOUT
                 ask = now + ASK
-            self._update()
+            if self.report.due() == 0:
+                self.report.update()
             time.sleep(LOOK)
         journal("the login was abandoned; the follow goes on")
         return None
@@ -168,49 +165,20 @@ class Wait:
             if state == "retrying" and record["run"] not in self.failed:
                 self.failed.add(record["run"])
                 if len(self.failed) == 1:
-                    self._say(f"{why}, trying again")
-                    self.name = None
+                    self.report.say(f"{why}, trying again")
+                    self.report.name = None
                     self.again = time.monotonic() + RETRY
                     return None
             elif state == "retrying":
                 return None
             return f"{WITHOUT}: {why}"
-        if (record["run"], state) != (self.run, self.name):
-            self._begin(record["run"], state)
+        if (record["run"], state) != (self.run, self.report.name):
+            if record["run"] != self.run and INTERVAL is not None:
+                # Each run writes a log of its own.
+                self.report.log = self.follow.log()
+            self.run = record["run"]
+            self.report.begin(state)
         return None
-
-    def _begin(self, run, name):
-        self._read()
-        if run != self.run:
-            # Each run writes a log of its own.
-            self.log = None if INTERVAL is None else self.follow.log()
-        self.run, self.name = run, name
-        self.stage = self.stage.then(STAGES[name], time.monotonic())
-        # A retry goes through its stages again; each is announced once.
-        if name not in self.announced:
-            self.announced.add(name)
-            self.peer.send({"type": "progress", "stage": name})
-            self.said = time.monotonic()
-
-    def _say(self, text):
-        self.peer.send({"type": "notice", "text": text})
-        self.said = time.monotonic()
-
-    def _update(self):
-        now = time.monotonic()
-        if INTERVAL is None or self.name is None or now < self.said + INTERVAL:
-            return
-        self._read()
-        self.peer.update(self.stage.line(now))
-        self.said = now
-
-    def _read(self):
-        try:
-            for line in self.log.read() if self.log is not None else ():
-                self.stage.feed(line)
-        except OSError as e:
-            # A line for the eye never costs the login.
-            journal(f"cannot read Nix's log, so only the time is shown: {e}")
 
 
 def answer(peer):

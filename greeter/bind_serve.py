@@ -29,12 +29,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from urllib.parse import parse_qs, urlsplit
 
 from greetd_framing import Peer
 from nix_log import Tail
-from progress import Stage
+from reporter import Reporter
 
 BIND = "@bind@"
 FIELDS = ("url", "username", "password")
@@ -80,14 +79,8 @@ class Relay:
     """What the helper says, as the broker's messages, and how far along it is in between."""
 
     def __init__(self, peer, url, log):
-        self.peer = peer
         self.url = url
-        # Nix's log (`Tail`), or None when nobody asked for progress within a stage.
-        self.log = log
-        self.name = None
-        self.stage = Stage("", time.monotonic())
-        self.announced = set()
-        self.said = time.monotonic()
+        self.report = Reporter(peer, STAGES, INTERVAL, log)
         self.desktop = None
         self.reason = None
 
@@ -102,56 +95,26 @@ class Relay:
         threading.Thread(target=read, daemon=True).start()
         while True:
             try:
-                line = lines.get(timeout=self._until_update())
+                line = lines.get(timeout=self.report.due())
             except queue.Empty:
-                self._update()
+                self.report.update()
                 continue
             if line is None:
                 return
             self._heard(line)
 
-    def _until_update(self):
-        if self.log is None or self.name is None:
-            return None
-        return max(0, self.said + INTERVAL - time.monotonic())
-
-    def _update(self):
-        self._read()
-        self.peer.update(self.stage.line(time.monotonic()))
-        self.said = time.monotonic()
-
-    def _read(self):
-        """What Nix logged since the last time, for the stage under way."""
-        try:
-            for line in self.log.read() if self.log is not None else ():
-                self.stage.feed(line)
-        except OSError as e:
-            # A line for the eye never costs the login.
-            journal(f"cannot read Nix's log, so only the time is shown: {e}")
-
     def _heard(self, line):
         if line.startswith("progress "):
-            self._begin(line[len("progress ") :])
+            self.report.begin(line[len("progress ") :])
         elif line == "retrying":
             # The refusal that led to this is not the login's answer.
             self.reason = None
-            text = retry_line(self.url, inputs=self.name == "building")
-            self.peer.send({"type": "notice", "text": text})
-            self.said = time.monotonic()
+            inputs = self.report.name == "building"
+            self.report.say(retry_line(self.url, inputs))
         elif line.startswith("refused ") and self.reason is None:
             self.reason = line[len("refused ") :]
         elif line == "ok" or line.startswith("ok "):
             self.desktop = line[3:]
-
-    def _begin(self, name):
-        self._read()
-        self.name = name
-        self.stage = self.stage.then(STAGES.get(name, name), time.monotonic())
-        # A retry goes through its stages again; each is announced once.
-        if name not in self.announced:
-            self.announced.add(name)
-            self.peer.send({"type": "progress", "stage": name})
-            self.said = time.monotonic()
 
 
 def bind(peer, fields, log):
