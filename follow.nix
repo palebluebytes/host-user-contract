@@ -974,8 +974,9 @@ let
         # What the route REPORTS, for a caller that asked to hear it on a descriptor of its own (a
         # greeter's bind helper, whose broker shows it to the person waiting): `progress <stage>` as
         # each stage begins, and `cause <cause>` (./follow-status.nix) then `refused <reason>` once,
-        # when it declines; and to a follow, `first-home` once it has activated an account's first home.
-        # The journal still gets the whole story, through `say`.
+        # when it declines; and to a follow, `applied` once it has activated a staged home, and
+        # `first-home` once it has activated an account's first home. The journal still gets the whole
+        # story, through `say`.
         report() {
           if [ -n "''${CONTRACT_REPORT_FD:-}" ]; then
             { echo "$*" >&"$CONTRACT_REPORT_FD"; } 2>/dev/null || true
@@ -1092,6 +1093,7 @@ let
           progress ${stage "activating"}
           read_provenance "$state/staged/provenance"
           activate "$pkg" "$(cat "$state/staged/key")" "$rev" "$mode"
+          report applied
           exit 0
         fi
 
@@ -1347,7 +1349,9 @@ let
       #           if no session of the user's is open — so at boot, and after a login that has
       #           already ended. When the follow fails — the source unreachable at boot, say — a home
       #           staged before is activated all the same: it was verified when it was staged.
-      #   now     `contract-follow`: the user asked, so the home is activated now, session or not.
+      #   now     `contract-follow`: the user asked, so the home is activated now, session or not —
+      #           and when the follow fails, the home staged before is, which is still a failed follow:
+      #           there may be a newer one.
       #   logout  a session closed: activate the staged home if it was the last one.
       #
       # The three share the follow's state, so they run one at a time, in the order they were asked.
@@ -1421,6 +1425,7 @@ let
                 case "$what" in
                   progress) record stage "$arg" ;;
                   cause) record cause "$arg" ;;
+                  applied) record applied ;;
                   first-home) if in_session; then record in-session; fi ;;
                   over) break ;;
                 esac
@@ -1442,6 +1447,9 @@ let
             now)
               record begin
               arrive "''${args[@]}" || status=$?
+              if [ "$status" != 0 ] && [ -e "$state/staged/key" ]; then
+                arrive --activate-staged "$user" || say "the staged home could not be activated"
+              fi
               # What the user asked for is not tried again, but a boot's or a login's follow may be.
               if [ "$status" = ${toString fetchFailed} ] &&
                 [ "$(systemctl show -P SubState ${unit}.service)" = auto-restart ]; then

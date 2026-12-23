@@ -46,7 +46,7 @@
 #     activated while the session is open; a second login builds nothing more; the last session
 #     closing activates it;
 #   - `contract-follow`, run by the user in a session, activates at once, a first home with the same
-#     advice as any other way;
+#     advice as any other way; with the source out of reach it applies the staged home, and still fails;
 #   - a home staged before the machine went down is activated at the next boot, though the source
 #     is gone by then;
 #   - a WIPED home comes back from the last ROOTED home: /home is tmpfs here, as on an impermanent
@@ -105,7 +105,7 @@ let
   # whose `activate` the contract's mark names, so a publish that should activate must publish a
   # home the account does not run. The source publishes the generation its member's `generation`
   # file names (the first, with none), so the test moves a home by editing that file.
-  generations = 9;
+  generations = 10;
   homeOf =
     username: generation:
     pkgs.runCommand "follow-vm-home-${username}-${toString generation}" { } ''
@@ -775,6 +775,25 @@ mkSeatVM {
     says(["your home is active: log out and back in to see all of it"])
     end_session()
 
+    # `contract-follow` with THE SOURCE OUT OF REACH applies the home that is staged, as the user was
+    # told it would, and still fails: it cannot say there is no newer one.
+    publish_generation(10, "staged-offline")
+    rev = published_now()
+    hold_session()
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
+    follow_done()
+    ${followSeat.vanish}
+    out = machine.fail("runuser -u testuser -- contract-follow 2>&1")
+    assert out == (
+        "contract-follow: the home that was ready is active now, but looking for a newer one failed:"
+        + " can't reach your source\n"
+    ), out
+    assert machine.succeed(activations).strip() == "9"
+    machine.succeed(f"grep -qx 'rev={rev}' {active}", f"test ! -e {staged}")
+    says(["the last follow failed: can't reach your source", "the home that was ready is active now"])
+    end_session()
+    machine.succeed("mv ${remote}.gone ${remote}")
+
     # A STAGED HOME IS ACTIVATED AT THE NEXT BOOT. Staged during a session, and the machine goes down
     # hard, so no logout activates it — and the source is gone by the time it is back, so the boot's
     # follow fails, and still activates the home it had staged.
@@ -783,7 +802,7 @@ mkSeatVM {
     hold_session()
     machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
     follow_done()
-    assert machine.succeed(activations).strip() == "8"
+    assert machine.succeed(activations).strip() == "9"
     ${followSeat.vanish}
     machine.succeed("sync")
     machine.crash()
