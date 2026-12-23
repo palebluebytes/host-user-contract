@@ -7,8 +7,12 @@
 #     shows the fetch being tried once more, says why there is no home, and opens the session;
 #   - with the wait's helper GONE, the login says there is no home and opens the session: whatever
 #     breaks, nobody is locked out;
+#   - with a home that does NOT BUILD, the login says so and opens the session;
 #   - with the source up, a first login shows the home being built and opens a session that has it from
 #     the start, and the next login of that account waits for nothing;
+#   - a home that is ROOTED AND NOT ACTIVATED is no home yet: a login whose first activation fails says
+#     so and opens the session, and the next one, finding a follow in the middle of activating it,
+#     waits until it is active;
 #   - a home that takes longer than the LIMIT (shortened here) leaves the login to a session without
 #     one, and is activated in that session when it is ready.
 #
@@ -47,6 +51,9 @@ let
   members = lib.attrNames buildSeconds;
   password = "first-home-pw";
 
+  # What a home's activation does here: `fail`, take its time (`slow`), or, with no such file, work.
+  activation = "/run/first-home-activation";
+
   # Where the contract marks the home an account runs (CONTEXT.md, active home).
   activeMark = ".local/state/contract/home";
 
@@ -58,6 +65,10 @@ let
       mkdir $out
       cp ${pkgs.writeScript "first-home-activate" ''
         #!${pkgs.runtimeShell}
+        case "$(${pkgs.coreutils}/bin/cat ${activation} 2>/dev/null)" in
+          fail) exit 1 ;;
+          slow) ${pkgs.coreutils}/bin/sleep 30 ;;
+        esac
         echo arrived > "$HOME/.first-home"
       ''} $out/activate
       cp ${
@@ -86,16 +97,24 @@ let
       let
         tool = path: builtins.appendContext path { ''${path}.path = true; };
         # The shell ends the build itself, as in ./bind-loop-vm.nix.
-        slowly = system: seconds: home: derivation {
+        slowly = system: user: seconds: home: derivation {
           name = "first-home-slow";
           inherit system;
           builder = "''${tool "${pkgs.bash}"}/bin/bash";
           PATH = "''${tool "${pkgs.coreutils}"}/bin";
-          args = [ "-c" "sleep ''${toString seconds}; cp -r ''${home} $out; exit" ];
+          args = [
+            "-c"
+            (
+              if builtins.pathExists (./users + "/''${user}/broken") then
+                "echo broken; exit 1"
+              else
+                "sleep ''${toString seconds}; cp -r ''${home} $out; exit"
+            )
+          ];
         };
         homesOn = system: {
           ${lib.concatMapStrings (u: ''
-            ${u}.contractPackages.cli = slowly system ${toString buildSeconds.${u}} "''${inputs.home-${u}}";
+            ${u}.contractPackages.cli = slowly system "${u}" ${toString buildSeconds.${u}} "''${inputs.home-${u}}";
           '') members}
         };
       in
@@ -223,10 +242,24 @@ mkSeatVM {
     end_session("otto", sid)
     machine.succeed("systemctl start contract-greeter-first-home.socket")
 
-    # THE SOURCE IS UP. The first login waits for the home, and is shown how far along it is: Nix's
-    # counts, in our words, and nothing of what is being built.
+    # THE SOURCE IS UP, with a home that does NOT BUILD: said, and the session opens.
     quiet()
     ${followSeat.publish}
+    machine.succeed("touch ${followSeat.served}/users/otto/broken")
+    ${followSeat.signServedAs "otto"}
+    seen = shown_at_login("otto")
+    assert "info:buildingyourhome" in seen, seen[-2000:]
+    assert f"{without}:yourhomecouldnotbebuilt" in seen, seen[-2000:]
+    sid, home = session_of("otto")
+    assert home == "without-home", home
+    assert waits() == 2
+    end_session("otto", sid)
+
+    # One that builds. The first login waits for the home, and is shown how far along it is: Nix's
+    # counts, in our words, and nothing of what is being built.
+    quiet()
+    machine.succeed("rm ${followSeat.served}/users/otto/broken")
+    ${followSeat.signServedAs "otto"}
     machine.fail("test -e /home/otto/${activeMark}")
     seen = shown_at_login("otto")
     assert "info:buildingyourhome" in seen, seen[-2000:]
@@ -236,7 +269,7 @@ mkSeatVM {
     sid, home = session_of("otto")
     assert home == "with-home", home
     machine.succeed("grep -qx arrived /home/otto/.first-home")
-    assert waits() == 2
+    assert waits() == 3
     # Nix's log is kept for the wait alone.
     machine.fail("test -e /var/lib/contract-follow/otto/nix-log")
     end_session("otto", sid)
@@ -246,8 +279,35 @@ mkSeatVM {
     assert "info:" not in seen, seen[-2000:]
     sid, home = session_of("otto")
     assert home == "with-home", home
-    assert waits() == 2
+    assert waits() == 3
     end_session("otto", sid)
+
+    # ROOTED IS NOT ACTIVATED. otto's home is new to the machine again, and its first activation fails:
+    # that is said, the session opens, and the home it leaves rooted is not taken for one he has.
+    quiet()
+    machine.succeed(
+        "rm -r /var/lib/contract-follow/otto /home/otto/.local/state/contract /home/otto/.first-home",
+        "echo fail > ${activation}",
+    )
+    seen = shown_at_login("otto")
+    assert f"{without}:yourhomecouldnotbeactivated" in seen, seen[-2000:]
+    sid, home = session_of("otto")
+    assert home == "without-home", home
+    machine.succeed("test -e /var/lib/contract-follow/otto/home/activate")
+    end_session("otto", sid)
+    # A follow is ACTIVATING it when he logs in again, as a boot's would be: the login waits for the
+    # end of that, and the session has the home.
+    quiet()
+    machine.succeed("echo slow > ${activation}", "systemctl start --no-block contract-follow-otto.service")
+    machine.wait_until_succeeds("contract-follow --status otto | grep -qx 'activating your home'")
+    seen = shown_at_login("otto")
+    assert "info:activatingyourhome" in seen and without not in seen, seen[-2000:]
+    sid, home = session_of("otto")
+    assert home == "with-home", home
+    machine.succeed("grep -qx arrived /home/otto/.first-home")
+    assert waits() == 5
+    end_session("otto", sid)
+    machine.succeed("rm ${activation}")
 
     # THE LIMIT: the session opens without the home, which is said; the follow goes on, and the home is
     # activated in that session when it is ready.

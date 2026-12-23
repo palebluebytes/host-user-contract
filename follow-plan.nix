@@ -43,8 +43,8 @@ let
   # home already staged for the name. A STAGED HOME is built and rooted, and activated later, at a
   # moment no session is using it. A caller that never stages — a greeter — passes neither.
   #
-  # `firstHome` is the one exception: the account has no active home, and none was ever rooted for it
-  # to restore. No session can be using a home that is not there, so a FIRST HOME is activated as
+  # `firstHome` is the one exception: no home was ever activated for the account here (./follow.nix
+  # `hasHome`). No session can be using a home that is not there, so a FIRST HOME is activated as
   # soon as it is built, whoever is logged in; every later one is staged. Absent, it is false.
   decide =
     facts:

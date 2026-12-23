@@ -25,6 +25,7 @@ STAGES = {
 CAUSES = {
     "fetch": "can't reach your source",
     "build": "your home could not be built",
+    "activate": "your home could not be activated",
     "error": "something went wrong on this host",
 }
 # Nix's own numbers for twelve builds done out of twenty-six, among text of the home's.
@@ -96,6 +97,9 @@ class FirstHome(unittest.TestCase):
         os.symlink("/nix/store/home", self.at("mark"))
         self.record("done")
 
+    def rooted(self):
+        os.symlink(self.dir, self.at("state", ME, "home"))
+
     def starts(self):
         with open(self.at("starts")) as f:
             return f.read().splitlines()
@@ -124,6 +128,8 @@ class FirstHome(unittest.TestCase):
                         "runDir": self.at("run"),
                         "stateDir": self.at("state"),
                         "progressLog": "nix-log",
+                        "rootedHome": "home",
+                        "activatedKey": "activated",
                         # Relative to the account's home; absolute here, so it is the test's.
                         "activeMark": self.at("mark"),
                         "unitPrefix": "contract-follow",
@@ -172,10 +178,48 @@ class FirstHome(unittest.TestCase):
         self.assertEqual(self.starts(), [])
 
     def test_nor_is_one_whose_last_home_the_follow_restores(self):
-        # A wiped home on a tmpfs /home: rooted, and so back in a moment, as it always was.
-        os.symlink(self.dir, self.at("state", ME, "home"))
+        # A wiped home on a tmpfs /home: activated here before, and still rooted.
+        self.rooted()
+        open(self.at("state", ME, "activated"), "w").close()
         self.assertEqual(self.rest(self.ask()), [OK])
         self.assertEqual(self.starts(), [])
+
+    def test_one_that_was_never_activated_is_no_home(self):
+        # A home is rooted before it is activated: this one's activation is under way, or failed, or
+        # was cut off.
+        self.rooted()
+        self.begins()
+        self.record("activating")
+        broker = self.ask()
+        self.started()
+        self.assertEqual(broker.read(), progress("activating"))
+        self.record("failed", "activate")
+        self.assertEqual(
+            self.rest(broker), [refused(f"{WITHOUT}: your home could not be activated")]
+        )
+        # The next login asks for it again.
+        broker = self.ask()
+        self.started(times=2)
+        self.begins()
+        self.assertEqual(broker.read(), progress("verifying"))
+        self.home_arrives()
+        self.assertEqual(self.rest(broker), [OK])
+
+    def test_nor_is_a_record_of_one_that_is_gone(self):
+        open(self.at("state", ME, "activated"), "w").close()
+        broker = self.ask()
+        self.started()
+        self.begins()
+        self.home_arrives()
+        self.assertEqual(self.rest(broker)[-1], OK)
+
+    def test_a_home_that_is_there_is_said_whatever_failed_after(self):
+        broker = self.ask()
+        self.started()
+        self.begins()
+        os.symlink("/nix/store/home", self.at("mark"))
+        self.record("failed", "error")
+        self.assertEqual(self.rest(broker)[-1], OK)
 
     def test_a_name_the_seat_does_not_follow_is_told_nothing(self):
         for name in ("root", "../" + ME, "", None, [ME]):

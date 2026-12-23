@@ -87,6 +87,21 @@ let
   # Where an activated home links the package it runs, relative to the home (`contract-activate-home`).
   activeMark = ".local/state/contract/home";
 
+  # What a follow leaves in its state for the account: the home it last rooted, against garbage
+  # collection and for a wiped home to come back from, and the edge key of the last one it activated.
+  # The root is made BEFORE the activation, the key after it.
+  rootedHome = "home";
+  activatedKey = "activated";
+
+  # HAS THE ACCOUNT A HOME HERE? The one definition, as a shell test over its home directory and the
+  # follow's state for it: one was successfully ACTIVATED — it is there, marked, or it was wiped since
+  # and a follow restores it. A home that is only rooted does not count: its activation is still under
+  # way, or failed, or was cut off. An account with none is getting its FIRST home (ADR-0011), which
+  # ./greeter/first_home.py asks too (`Follow.has_home`).
+  hasHome =
+    home: state:
+    ''{ [ -L "${home}/${activeMark}" ] || { [ -e "${state}/${activatedKey}" ] && [ -e "${state}/${rootedHome}" ]; }; }'';
+
   # The attribute a source publishes a home at, for the default builder and the producer's IFD check
   # alike: the source's own contractPackage for the mode, which carries `activate` AND the manifest
   # the mode check reads.
@@ -1030,7 +1045,7 @@ let
         activate() {
           local pkg=$1 key=$2 rev=$3 mode=$4 already=
           mkdir -p "$state"
-          nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
+          nix-store --realise "$pkg" --add-root "$state/${rootedHome}" >/dev/null
 
           # 5. ACTIVATE as the user — unless the package is the account's ACTIVE HOME already: the
           #    user activated the same home themselves before publishing it, or only this host's
@@ -1046,7 +1061,7 @@ let
           scope_profile "$pkg"
 
           # 7. PROVENANCE — the replacement for what the host's lock used to say about a home.
-          printf '%s' "$key" > "$state/activated"
+          printf '%s' "$key" > "$state/${activatedKey}"
           write_provenance "$state/provenance" "$rev" "$mode" "$pkg"
           rm -rf "$state/staged"
           if [ -n "$already" ]; then
@@ -1111,9 +1126,11 @@ let
         #    succeeds. A greeter's walk-up gets no restore: nobody is admitted until the fetched tree
         #    says who they are, and a seat that greets walk-ups persists their homes. A login's follow
         #    restores too, though it stages what it builds: a home with nothing activated in it holds
-        #    nothing a starting session could be using.
-        if [ -z "$gate" ] && [ -n "$homeDir" ] && ! active && [ -x "$state/home/activate" ]; then
-          last=$(readlink -f "$state/home")
+        #    nothing a starting session could be using. A home that was rooted and never activated is
+        #    no last home: it is this follow's to build and activate, as the account's first.
+        has_home() { ${hasHome "$homeDir" "$state"}; }
+        if [ -z "$gate" ] && [ -n "$homeDir" ] && ! active && has_home && [ -x "$state/${rootedHome}/activate" ]; then
+          last=$(readlink -f "$state/${rootedHome}")
           if contract-activate-home "$user" "$last"; then
             if [ -d "$state/profile" ]; then
               runuser -l "$user" -c "ln -sfn $state/profile \$HOME/.nix-profile"
@@ -1163,13 +1180,13 @@ let
         #    pinned index holds for a fetched one too. An account that does not exist — a walk-up
         #    not provisioned yet, or deleted since — runs no home, whatever was activated for the
         #    name before; the serial and key it was given stand. Nor does one whose home has nothing
-        #    activated in it, which no restore above gave back. And such an account, when no home was
-        #    ever rooted for it either, is getting its FIRST one.
-        activated=$(cat "$state/activated" 2>/dev/null || true)
+        #    activated in it, which no restore above gave back. And an account with no home here at
+        #    all (`hasHome`) is getting its FIRST one.
+        activated=$(cat "$state/${activatedKey}" 2>/dev/null || true)
         id -u "$user" >/dev/null 2>&1 || activated=
         active || activated=
-        firstHome=false
-        if ! active && [ ! -e "$state/home" ]; then firstHome=true; fi
+        firstHome=true
+        if has_home; then firstHome=false; fi
         noHome=$(contract-index-publishes "$src/${publishedIndexOf "$user"}" "$system" "$mode" 2>&1) && noHome=
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg content "$content" --argjson serial "$serial" \
@@ -1230,7 +1247,7 @@ let
 
         if [ "$action" = following ]; then
           provision
-          if [ -e "$state/home" ]; then scope_profile "$state/home"; fi
+          if [ -e "$state/${rootedHome}" ]; then scope_profile "$state/${rootedHome}"; fi
           record
           # The account runs the published revision: a home staged before it is stale, never to be
           # activated over it.
@@ -1268,7 +1285,7 @@ let
           exit 0
         fi
         mkdir -p "$state"
-        nix-store --realise "$pkg" --add-root "$state/home" >/dev/null
+        nix-store --realise "$pkg" --add-root "$state/${rootedHome}" >/dev/null
 
         # 4b. PROVISION, when there is a gate: the account the home is activated into, realized
         #     only once there is a home to activate, so a failed build leaves it as it was.
@@ -1428,7 +1445,7 @@ let
                 # A FIRST home is one somebody may be waiting for at the greeter, which reads how far
                 # along it is from Nix's log. Any other follow keeps none: a build may say a great deal.
                 home=$(getent passwd "$user" | cut -d: -f6)
-                if [ ! -L "$home/${activeMark}" ] && [ ! -e "$state/home" ]; then
+                if ! ${hasHome "$home" "$state"}; then
                   mkdir -p "$state"
                   install -m 600 /dev/null "$state/${progressLog}"
                   export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"json-log-path = $state/${progressLog}"
@@ -1690,6 +1707,8 @@ in
       stateDir
       progressLog
       activeMark
+      rootedHome
+      activatedKey
       ;
     unitPrefix = unitPrefix.stage;
     inherit (followPlan) fetchPause;

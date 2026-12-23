@@ -75,9 +75,12 @@ class Follow:
         self.mark = os.path.join(pwd.getpwnam(user).pw_dir, FIRST_HOME["activeMark"])
 
     def has_home(self):
-        """Is a home active, or rooted for the follow to restore? The follow's own two questions."""
-        return os.path.islink(self.mark) or os.path.exists(
-            os.path.join(self.state, "home")
+        """Was a home successfully activated for the account here, and is it there or restored in a
+        moment? The follow's own question (`hasHome`, ../follow.nix): one that is only rooted, its
+        activation under way or failed, is none."""
+        return os.path.islink(self.mark) or all(
+            os.path.exists(os.path.join(self.state, FIRST_HOME[name]))
+            for name in ("activatedKey", "rootedHome")
         )
 
     def log(self):
@@ -164,8 +167,10 @@ class Wait:
     def _heard(self, record):
         """Say what `record` says that was not said yet; the message that ends the wait, if it does."""
         state = record["state"]
+        if state in ENDS and self.follow.has_home():
+            return OK
         if state == "done":
-            return OK if self.follow.has_home() else refused(WITHOUT)
+            return refused(WITHOUT)
         if state in ENDS:
             cause = record.get("cause")
             why = CAUSES[cause if cause in CAUSES else "error"]
