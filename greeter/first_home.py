@@ -48,10 +48,10 @@ TOO_LONG = "your home is taking long, starting without it: it comes when ready"
 # How often the record is looked at, and systemd asked whether the follow still runs, in seconds.
 LOOK = 0.5
 ASK = 2
-# How long after a failed fetch the follow is asked for again: what a fetch leaves between attempts.
-RETRY = 5
+# How long after a failed fetch the follow is asked for again.
+RETRY = FIRST_HOME["fetchPause"]
 # How a follow ends, in its record; before that it is in one of the route's stages.
-ENDS = ("done", "failed", "retrying")
+ENDS = FIRST_HOME["ends"]
 
 
 def journal(message):

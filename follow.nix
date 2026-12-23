@@ -65,6 +65,11 @@ let
   # passes it on, so the boot and login follow is retried for it alone (`followConfig`); every other
   # refusal is a 1, which trying again would not change.
   fetchFailed = 75;
+  # …and those of the resolve step (`contract-resolve-published`) for a publish it refuses, told
+  # apart for the cause a follow's status names: a tree other than the one signed, which
+  # `contract-verify` exits with too, and no signature by a trusted key.
+  treeNotSigned = 3;
+  noTrustedSignature = 4;
 
   # Where a follow keeps what it remembers per account, and where it says what it is doing
   # (./follow-status.nix).
@@ -275,7 +280,7 @@ let
             actual=$(cd "$tree" && content_hash)
             [ "$actual" = "$content" ] || {
               echo "contract-verify: the tree fetched at $rev is not the tree $user signed (content $actual, signed $content)" >&2
-              exit 3
+              exit ${toString treeNotSigned}
             }
           fi
           printf '%s %s %s %s %s\n' "$serial" "$rev" "$content" "''${good##* }" "$governed"
@@ -592,7 +597,7 @@ let
               exit ${toString fetchFailed}
             fi
             attempt=$((attempt + 1))
-            sleep 5
+            sleep ${toString followPlan.fetchPause}
           done
           src=$(jq -r .storePath <<<"$meta")
           [ -d "$src" ] || { echo "fetched $url but $src is not in the store" >&2; exit 1; }
@@ -839,9 +844,8 @@ let
       # source at the published revision it names, and checks that tree is the one signed. Prints
       # `{"path", "rev", "serial", "content", "signer", "governed"}` — the tree at the published
       # revision, and what `contract-verify` answered. Otherwise prints why not, on stdout, for the
-      # caller to say in its own words, and exits `fetchFailed` when a fetch is what failed, 3 for a
-      # tree that is not the one signed (as `contract-verify` does), 4 for no signature by a trusted
-      # key, and 1 for a source it will not fetch.
+      # caller to say in its own words, and exits `fetchFailed` when a fetch is what failed,
+      # `treeNotSigned`, `noTrustedSignature`, or 1 for a source it will not fetch.
       resolve = pkgs.writeShellApplication {
         name = "contract-resolve-published";
         runtimeInputs = [
@@ -866,7 +870,7 @@ let
           headRev=$(jq -r .rev <<<"$head")
           verified=$(contract-verify "$headPath" "$user" "$signers") || {
             echo "$headRev carries no signature by a key trusted for $user"
-            exit 4
+            exit ${toString noTrustedSignature}
           }
           read -r serial rev content signer governed <<<"$verified"
           tree=$(contract-fetch-source "$url" "$attempts" "$rev") || {
@@ -880,7 +884,7 @@ let
           content_hash() { ${contentHashScript} }
           [ "$(cd "$path" && content_hash)" = "$content" ] || {
             echo "$user's published revision $rev is not the tree $user signed"
-            exit 3
+            exit ${toString treeNotSigned}
           }
           jq -nc --arg path "$path" --arg rev "$rev" --argjson serial "$serial" --arg content "$content" \
             --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
@@ -1139,8 +1143,8 @@ let
         resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || {
           case "$?" in
             ${toString fetchFailed}) decline ${toString fetchFailed} ${cause "fetch"} "$resolved" ;;
-            3) keep ${cause "tampered"} "$resolved" ;;
-            4) keep ${cause "unsigned"} "$resolved" ;;
+            ${toString treeNotSigned}) keep ${cause "tampered"} "$resolved" ;;
+            ${toString noTrustedSignature}) keep ${cause "unsigned"} "$resolved" ;;
             *) keep ${cause "error"} "$resolved" ;;
           esac
         }
@@ -1676,8 +1680,10 @@ in
     fetchFailed
     followedOf
     ;
+  inherit (followPlan) fetchPause;
   # What a greeter needs to wait for a declared account's first home (./greeter/first_home.py): the
-  # unit that brings it, the words for what it reports, and where to look.
+  # unit that brings it, what it reports and the words for that, where to look, and how long a failed
+  # fetch is left alone.
   firstHome = {
     inherit
       runDir
@@ -1686,6 +1692,7 @@ in
       activeMark
       ;
     unitPrefix = unitPrefix.stage;
-    inherit (followStatus) causes;
+    inherit (followPlan) fetchPause;
+    inherit (followStatus) causes ends;
   };
 }

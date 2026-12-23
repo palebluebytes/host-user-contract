@@ -43,6 +43,8 @@
   # The exit status that says a fetch failed and nothing else did (../follow.nix), passed on by the
   # route and by its resolve step: the one failure that is tried again.
   fetchFailed,
+  # The seconds before a failed fetch is tried again (../follow-plan.nix).
+  fetchPause,
   # The published index's runtime reader (./published.nix `mkIndexReader`): the mode's parameters
   # come off the index through its owner, defaults and version gate included, never a jq path.
   indexReader,
@@ -70,8 +72,6 @@ let
     fetching = "fetching your source";
   }
   // homeArrival.stages;
-  # The seconds before a failed fetch is tried again: what a fetch leaves between its own attempts.
-  retryDelay = 5;
   stage =
     name:
     assert lib.assertMsg (stages ? ${name}) "greeter: no bind stage '${name}'";
@@ -177,7 +177,7 @@ pkgs.writeShellApplication {
       retried=1
       echo "greeter: a fetch for '$username' failed — trying once more" >&2
       echo retrying
-      sleep ${toString retryDelay}
+      sleep ${toString fetchPause}
     }
     until resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1); do
       again "$?" || refuse "$resolved"

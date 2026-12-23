@@ -119,6 +119,8 @@ class FirstHome(unittest.TestCase):
                         "limit": limit,
                         "without": WITHOUT,
                         "causes": CAUSES,
+                        "ends": ["done", "failed", "retrying"],
+                        "fetchPause": 1,
                         "runDir": self.at("run"),
                         "stateDir": self.at("state"),
                         "progressLog": "nix-log",

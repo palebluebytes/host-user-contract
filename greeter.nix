@@ -171,7 +171,7 @@ let
       signersFile
       ;
     inherit (published) publishedIndexOf;
-    inherit (follow) fetchFailed;
+    inherit (follow) fetchFailed fetchPause;
     inherit (cfg) tier;
     modeSelectScript = modeSelectEval;
     indexReader = published.mkIndexReader pkgs;

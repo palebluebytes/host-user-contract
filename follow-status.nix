@@ -52,6 +52,12 @@ let
     "building"
     "activating"
   ];
+  # How a follow ends, as its record says it.
+  ends = [
+    "done"
+    "failed"
+    "retrying"
+  ];
 
   mkStatus =
     pkgs:
@@ -71,7 +77,7 @@ let
       #   stage <stage>       the route began a stage
       #   cause <cause>       why it is about to fail; the first one stands
       #   in-session          it activated a first home under an open session
-      #   end <state>         "done", "failed" or "retrying"
+      #   end <state>         how the run ended, one of `ends`
       #   settle              ExecStopPost: the run is over (`$SERVICE_RESULT`), whatever it wrote
       recorder = pkgs.writeShellApplication {
         name = "contract-follow-record";
@@ -97,7 +103,8 @@ let
           trap 'rm -f "$tmp"' EXIT
           jq -nc --arg event "$event" --arg arg "$arg" --arg run "''${INVOCATION_ID:-}" \
             --arg result "''${SERVICE_RESULT:-}" --argjson old "''${old:-null}" \
-            --slurpfile causes ${causesFile} --argjson unfinished ${lib.escapeShellArg (builtins.toJSON unfinished)} '
+            --slurpfile causes ${causesFile} --argjson unfinished ${lib.escapeShellArg (builtins.toJSON unfinished)} \
+            --argjson ends ${lib.escapeShellArg (builtins.toJSON ends)} '
             def why($c): if $causes[0][$c] then .cause //= $c else error("no cause \($c)") end;
             def is_open: .state as $s | $unfinished | index($s) != null;
             if $event == "begin" then { $run, state: "verifying", cause: null, inSession: false }
@@ -111,7 +118,8 @@ let
             elif $event == "stage" then $old | .state = $arg
             elif $event == "cause" then $old | why($arg)
             elif $event == "in-session" then $old | .inSession = true
-            elif $event == "end" then $old | .state = $arg
+            elif $event == "end" then
+              if $ends | index($arg) then $old | .state = $arg else error("no end \($arg)") end
             else error("no event \($event)") end' > "$tmp"
           [ -s "$tmp" ] || exit 0
           setfacl -m "u:$user:r" "$tmp" || echo "contract-follow-record: only root can read $user's status" >&2
@@ -191,5 +199,10 @@ let
     };
 in
 {
-  inherit causes cause mkStatus;
+  inherit
+    causes
+    cause
+    ends
+    mkStatus
+    ;
 }

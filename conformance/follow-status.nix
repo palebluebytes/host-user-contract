@@ -78,6 +78,7 @@ let
         echo "# only a cause with words of ours is taken, and one from elsewhere is not repeated"
         rec begin
         refuses rec cause 'a line of a build log'
+        refuses rec end somehow
         rec end failed
         jq '.cause = "a line of a build log"' "run/$me/status" > t && mv t "run/$me/status"
         says "the last follow failed: something went wrong on this host" "$ready"
