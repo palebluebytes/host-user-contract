@@ -331,7 +331,11 @@ mkSeatVM {
         "nix-store --print-fixed-path --recursive sha256 $(cat ${privateRepo}/narHash32) source"
     ).strip()
     machine.fail(f"test -e {leaked}")
-    since = machine.succeed("date +%s").strip()
+    # The journal from here on, by cursor: a `--since` time is whole seconds, and root's own login
+    # above can fall in the same one.
+    machine.succeed("journalctl --sync")
+    cursor = machine.succeed("journalctl -n 0 --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+    assert cursor, "no journal cursor"
 
     def refusal(out):
         """What the helper told the broker: a refusal, and nothing about a session."""
@@ -342,13 +346,14 @@ mkSeatVM {
         "runuser -u greeter -- ${bindClient} 'git+file://${tree}' ${username} '${password}'"
     )[1]
     machine.fail(f"test -e {leaked}")
+    machine.succeed("journalctl --sync")
     machine.fail(
-        f"journalctl -u sshd --since @{since} --no-pager | grep -q 'Accepted publickey for forge'"
+        f"journalctl -u sshd --after-cursor='{cursor}' --no-pager | grep -q 'Accepted publickey for forge'"
     )
     refusal(out)
     # Why, in the helper's own words — the journal has every line of them.
     machine.succeed(
-        f"journalctl -u 'contract-greeter-bind@*' --since @{since} --no-pager | grep -q 'never fetched over ssh'"
+        f"journalctl -u 'contract-greeter-bind@*' --after-cursor='{cursor}' --no-pager | grep -q 'never fetched over ssh'"
     )
     machine.fail("test -e /home/${username}/.walk-up-home")
 

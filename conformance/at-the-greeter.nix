@@ -59,9 +59,12 @@ in
         """Everything tty1 showed until `done()`: the session clears the screen when it starts."""
         seen = ""
         for _ in range(3000):
-            if done():
-                return seen
+            # Asked before the look, so the look that ends the wait is kept: what `done` waits for
+            # can arrive together with the last thing shown before it.
+            finished = done()
             seen += screen()
+            if finished:
+                return seen
         raise Exception("the login never got there")
   '';
 }
