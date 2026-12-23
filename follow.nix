@@ -1466,7 +1466,7 @@ let
                 arrive --activate-staged "$user" || [ "$status" != 0 ] || status=1
               fi
               [ "$status" = ${toString fetchFailed} ] || finish "$status"
-              # Which try this was: 0 for a start that interrupted no wait, one more for each since.
+              # Which try this was: 0 for the first of a boot's or a login's, one more for each since.
               retries=$(systemctl show -P NRestarts ${unit}.service)
               if [ "$retries" -ge "$CONTRACT_FOLLOW_RETRIES" ]; then
                 say "the fetch still fails after $retries retries — gave up until the next boot, login or contract-follow"
@@ -1653,6 +1653,12 @@ let
           followed = followedOf config;
           pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
           # ask <unit prefix>: enqueue `<prefix>-$PAM_USER` for a followed account.
+          #
+          # A LOGIN'S FOLLOW STARTS THE RETRIES AFRESH: it says that it tries again, and does so at
+          # once. systemd counts a start that cuts a wait short as one more retry, on the schedule
+          # already under way, but a `restart` of a unit that waits — nothing is running, so nothing
+          # is stopped — as the first try of a new one. A follow already running is joined, never
+          # stopped, and only its count is reset.
           ask = pkgs.writeShellApplication {
             name = "contract-follow-session";
             runtimeInputs = [ pkgs.systemd ];
@@ -1661,7 +1667,16 @@ let
                 ${lib.concatMapStringsSep " | " lib.escapeShellArg followed}) ;;
                 *) exit 0 ;;
               esac
-              exec systemctl --no-ask-password start --no-block "$1-$PAM_USER.service"
+              unit=$1-$PAM_USER.service
+              verb=start
+              if [ "$1" = ${unitPrefix.stage} ]; then
+                if [ "$(systemctl show -P SubState "$unit" || true)" = auto-restart ]; then
+                  verb=restart
+                else
+                  systemctl --no-ask-password reset-failed "$unit" || true
+                fi
+              fi
+              exec systemctl --no-ask-password "$verb" --no-block "$unit"
             '';
           };
           rule = config: type: prefix: offset: {

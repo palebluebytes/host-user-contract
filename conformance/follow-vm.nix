@@ -7,8 +7,9 @@
 #     and that it tries again at once;
 #   - ONLY a failed fetch is tried again: every program of the route tells one apart from any other
 #     failure, and a bad signature, a refused publish or a failed build is not retried;
-#   - a login while a retry is waiting starts a follow at once; `contract-follow` fails without
-#     retrying, and is not held by the wait; and a source that stays away is given up on, said so;
+#   - a login while a retry is waiting starts a follow at once, and the retries afresh;
+#     `contract-follow` fails without retrying, and is not held by the wait; and a source that stays
+#     away is given up on, said so;
 #   - a fetch consults no registry: a name the system registry maps to the source is not followed;
 #   - a publish evaluates every published home with IFD off first, and refuses one that needs IFD;
 #   - a published revision is fetched, verified, built by the contract's DEFAULT builder under the
@@ -662,11 +663,20 @@ mkSeatVM {
     assert machine.succeed(activations).strip() == "5"
     assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
 
-    # A LOGIN DURING THE WAIT starts a follow at once: the next retry is an hour away.
+    # Later tries go quiet: here one asked for by hand, which counts as the next.
+    machine.fail(f"systemctl start {unit}")
+    assert show(unit, "NRestarts") == "1"
+    said(unit, "the fetch failed again")
+
+    # A LOGIN DURING THE WAIT starts a follow at once: the next retry is an hour away. It is the first
+    # of a schedule of its own, and says so.
+    first_tries = f"journalctl -u {unit} -b --no-pager | grep -cF 'trying again now'"
+    before = int(machine.succeed(first_tries))
     machine.succeed(f"timeout 15 {login} true")
     wait_for(unit, "SubState", "start", timeout=20)
     wait_for(unit, "SubState", "auto-restart")
-    said(unit, "the fetch failed again")
+    assert int(machine.succeed(first_tries)) == before + 1, journal(unit)
+    assert show(unit, "NRestarts") == "0"
 
     # `contract-follow`, meanwhile, runs without waiting for the retry, and fails without one of its
     # own, saying why.
