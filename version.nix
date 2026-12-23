@@ -3,4 +3,4 @@
 #
 # `manifest.nix` imports it and gates on it: a manifest is accepted when its version shares this
 # one's compatibility line, so a published package binds until a MAJOR release.
-"0.4.0" # x-release-version
+"0.4.1" # x-release-version

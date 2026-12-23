@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (2026-12-23)
+
+### Fixes
+
+- bound a fetch's ssh connect, so an attempt fails in seconds
+- the broker says what failed in the journal, not only on tty1
+
 ## 0.4.0 (2026-12-14)
 
 ### Breaking Changes
