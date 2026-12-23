@@ -12,6 +12,8 @@ let
   python = pkgs.python3.withPackages (_: [ framing ]);
 in
 {
+  inherit (python) interpreter;
+
   # program <name> <file> <replacements>: `<file>` as `bin/<name>`, each placeholder in
   # `replacements` (`{ "@x@" = value; }`) written over with its value.
   program =

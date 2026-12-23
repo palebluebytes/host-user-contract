@@ -6,6 +6,12 @@ difference (ADR-0032). A declared account's conversation passes through to greet
 walk-up's is held here (flake URL, password, the bind helper's progress) until the helper has
 realized the account, and then greetd's own conversation takes over. Whatever session the front end
 asks for, the broker starts the seat's session launcher: a front end's command never runs.
+
+A STRAY REPLY is one nobody gave to the question it would answer. A front end acknowledges each info
+message at once, with null, and ReGreet leaves its Login button live meanwhile: pressing Enter there
+sends an empty answer and starts a second run of acknowledgements, so from then on there is always
+one reply too many, and the one after the last message lands on whatever is asked next. The broker
+asks the question again instead of passing such a reply on (`Conversation._stray`).
 """
 
 import enum
@@ -20,6 +26,7 @@ import sys
 import syslog
 import tempfile
 import threading
+import time
 
 from greetd_framing import Framed, connect
 
@@ -38,6 +45,13 @@ SESSION_LISTS = ("wayland-sessions", "xsessions")
 # What the person reads while the bind helper works, one line per stage it reports: the helper's
 # own list (greeter/bind.nix and the route's in follow.nix), carried in the seat file.
 STAGES = SEAT["stages"]
+
+
+# What greetd's protocol asks the person, and what it only tells them.
+QUESTIONS = ("visible", "secret")
+
+# How soon after a question an empty answer is too soon to be the person's own, in seconds.
+TOO_SOON = 1
 
 
 class Step(enum.Enum):
@@ -82,6 +96,8 @@ class Conversation:
         self.greetd_sock = greetd_sock
         self.greetd = None
         self.bind = None
+        # How the last login ended, if badly: what a reply that comes after it is told again.
+        self.ended = None
         self._reset()
 
     def _reset(self):
@@ -94,6 +110,13 @@ class Conversation:
         self.url = None
         self.password = None
         self.reason = None
+        # The message the front end is to reply to and when it was sent, and whether the person was
+        # only told things since they last answered.
+        self.asked = None
+        self.asked_at = 0
+        self.told = False
+        # greetd has let the person in: nothing is left to answer.
+        self.ready = False
 
     def _drop_bind(self):
         # Closing the connection does not stop the bind: the helper runs to completion (ADR-0032).
@@ -126,6 +149,9 @@ class Conversation:
                 except (ConnectionError, OSError, ValueError):
                     return
                 reply = self.handle(request)
+                if reply.get("type") == "auth_message":
+                    self.asked, self.asked_at = reply, time.monotonic()
+                    self.told = self.told or not self._is_question(reply)
                 try:
                     self.front.write(reply)
                 except OSError:
@@ -176,36 +202,70 @@ class Conversation:
         if reply.get("type") == "error":
             self._drop_greetd()
             self._reset()
+            self.ended = reply
         return reply
+
+    def _in_or_not(self, reply):
+        """greetd's reply to an attempt to log in: a success is the end of the questions."""
+        self.ready = reply.get("type") == "success"
+        return self._greetd_reply(reply)
 
     def create_session(self, username):
         self._drop_bind()
         self._drop_greetd()
         self._reset()
+        self.ended = None
         self.username = username
         if username in SEAT["declared"]:
             self.step = Step.GREETD
             self.published = SEAT["declared"][username]
-            return self._greetd_reply(
+            return self._in_or_not(
                 self._greetd({"type": "create_session", "username": username})
             )
         # A WALK-UP: a name the seat does not declare. The broker holds the conversation.
         self.step = Step.URL
         return auth_message("visible", "flake URL: ")
 
+    @staticmethod
+    def _is_question(message):
+        return message.get("auth_message_type") in QUESTIONS
+
+    def _stray(self, response):
+        """Is `response` no answer to the question asked? Null never is: it only acknowledges a
+        message, and greetd fails the login over it. An empty one may be — PAM may ask for a touch
+        `or Enter` — so it is passed on, unless it comes right after the question AND the person was
+        last being told things, not asked: then it was sent before they could read what it would
+        answer."""
+        if response is None:
+            return True
+        too_soon = time.monotonic() - self.asked_at < TOO_SOON
+        return response == "" and self.told and too_soon
+
     def respond(self, response):
+        if self.ready:
+            return SUCCESS
+        if self.step is None:
+            return self.ended or error("no session is being created", "error")
+        if self._is_question(self.asked):
+            if self._stray(response):
+                return self.asked
+            self.told = False
+        elif self.step is Step.GREETD:
+            # A message is acknowledged, whatever a front end acknowledges it with: greetd takes
+            # nothing but null.
+            response = None
         if self.step is Step.GREETD:
-            return self._greetd_reply(
+            return self._in_or_not(
                 self._greetd(
                     {"type": "post_auth_message_response", "response": response}
                 )
             )
         if self.step is Step.URL:
-            self.url = (response or "").strip()
+            self.url = response.strip()
             self.step = Step.PASSWORD
             return auth_message("secret", "password: ")
         if self.step is Step.PASSWORD:
-            self.password = response or ""
+            self.password = response
             self.step = Step.BINDING
             try:
                 self.bind = connect(SEAT["bindSocket"])
@@ -222,12 +282,10 @@ class Conversation:
             return self._next_from_bind()
         if self.step is Step.BINDING:
             return self._next_from_bind()
-        if self.step is Step.REFUSED:
-            # The refusal was shown as an error message; now the reply that ends the login.
-            reason = self.reason
-            self._reset()
-            return error(reason)
-        return error("no session is being created", "error")
+        # Step.REFUSED: the refusal was shown as an error message; now the reply that ends the login.
+        self.ended = error(self.reason)
+        self._reset()
+        return self.ended
 
     def _refuse(self, reason):
         warn(f"walk-up refused: {reason}")
@@ -237,8 +295,8 @@ class Conversation:
         return auth_message("error", reason)
 
     def _next_from_bind(self):
-        """The helper's next message, as the front end's next question: a stage is shown as info,
-        a refusal as an error, and an ok opens the real greetd session."""
+        """The helper's next message, as the front end's next question: a stage and a notice are
+        shown as info, a refusal as an error, and an ok opens the real greetd session."""
         try:
             msg = self.bind.read()
         except (ConnectionError, OSError, ValueError):
@@ -247,6 +305,8 @@ class Conversation:
         if kind == "progress":
             stage = msg.get("stage", "")
             return auth_message("info", STAGES.get(stage, stage))
+        if kind == "notice":
+            return auth_message("info", msg.get("text", ""))
         if kind == "refused":
             return self._refuse(msg.get("reason") or "the bind was refused")
         if kind != "ok":
@@ -256,7 +316,7 @@ class Conversation:
         self.step = Step.GREETD
         # The walk-up typed their password already: it answers PAM's first secret question, however
         # many messages come before it, and every other question is theirs to answer.
-        return self._greetd_reply(
+        return self._in_or_not(
             self._greetd({"type": "create_session", "username": self.username})
         )
 

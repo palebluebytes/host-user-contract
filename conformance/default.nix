@@ -217,6 +217,9 @@ let
     })
     # The SHAPE of a refusal, proven at the constructor — the one place it can be, since `tryEval`
     # discards the message everywhere else in this suite (issue #64).
+    # The greeter's own programs — the broker, the bind socket's server, the progress line — each at
+    # its seam, against stand-ins for what it talks to.
+    (import ./greeter-programs.nix { inherit pkgs; })
     (import ./diagnostics.nix { inherit lib diag; })
     # …and the other half: that the guards whose MESSAGE is the diagnosis fill that shape with the
     # right facts — the offenders named in the `problem` clause, never a count (issue #64).
