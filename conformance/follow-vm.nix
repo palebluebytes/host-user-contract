@@ -45,7 +45,8 @@
 #   - a login STAGES the home: built, rooted and recorded with provenance of its own, and not
 #     activated while the session is open; a second login builds nothing more; the last session
 #     closing activates it;
-#   - `contract-follow`, run by the user in a session, activates at once;
+#   - `contract-follow`, run by the user in a session, activates at once, a first home with the same
+#     advice as any other way;
 #   - a home staged before the machine went down is activated at the next boot, though the source
 #     is gone by then;
 #   - a WIPED home comes back from the last ROOTED home: /home is tmpfs here, as on an impermanent
@@ -765,6 +766,13 @@ mkSeatVM {
     machine.succeed(f"grep -qx 'rev={rev}' {active}")
     machine.succeed(f"test ! -e {staged}")
     says(["your home is up to date"])
+
+    # A FIRST home that `contract-follow` brings in a session comes with the same advice as one that
+    # arrived by itself. The machine forgets the account's, so its next is its first.
+    machine.succeed("rm -r /var/lib/contract-follow/testuser /home/testuser/.local/state/contract")
+    machine.succeed("runuser -u testuser -- contract-follow")
+    assert machine.succeed(activations).strip() == "8"
+    says(["your home is active: log out and back in to see all of it"])
     end_session()
 
     # A STAGED HOME IS ACTIVATED AT THE NEXT BOOT. Staged during a session, and the machine goes down
@@ -775,7 +783,7 @@ mkSeatVM {
     hold_session()
     machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
     follow_done()
-    assert machine.succeed(activations).strip() == "7"
+    assert machine.succeed(activations).strip() == "8"
     ${followSeat.vanish}
     machine.succeed("sync")
     machine.crash()

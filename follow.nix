@@ -974,8 +974,8 @@ let
         # What the route REPORTS, for a caller that asked to hear it on a descriptor of its own (a
         # greeter's bind helper, whose broker shows it to the person waiting): `progress <stage>` as
         # each stage begins, and `cause <cause>` (./follow-status.nix) then `refused <reason>` once,
-        # when it declines; and to a follow, `first-home` once it has activated an account's first home
-        # at a login. The journal still gets the whole story, through `say`.
+        # when it declines; and to a follow, `first-home` once it has activated an account's first home.
+        # The journal still gets the whole story, through `say`.
         report() {
           if [ -n "''${CONTRACT_REPORT_FD:-}" ]; then
             { echo "$*" >&"$CONTRACT_REPORT_FD"; } 2>/dev/null || true
@@ -1276,7 +1276,10 @@ let
         }
         # A first home is one until the account has another: the user may have activated one
         # themselves while this was building, and then a session may be using it.
-        if [ "$stage" = true ] && active; then action=stage; fi
+        if [ "$firstHome" = true ] && active; then
+          firstHome=false
+          if [ "$stage" = true ]; then action=stage; fi
+        fi
         # A home the account already runs is not staged: there is nothing to activate later, and
         # the activation below records it without activating it.
         if [ "$action" = stage ] && ! contract-is-active-home "$user" "$pkg"; then
@@ -1303,7 +1306,7 @@ let
         progress ${stage "activating"}
         activate "$pkg" "$key" "$rev" "$mode"
         record
-        if [ "$stage" = true ] && [ "$action" = activate ]; then report first-home; fi
+        if [ -z "$gate" ] && [ "$firstHome" = true ]; then report first-home; fi
       '';
     };
 
