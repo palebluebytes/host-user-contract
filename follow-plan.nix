@@ -100,6 +100,24 @@ let
     else
       map (p: policy.${p}) (lib.filter (p: policy ? ${p}) manifest.packages);
 
+  # WHEN A FAILED FETCH IS TRIED AGAIN (ADR-0011): the schedule of the boot and login follow, in
+  # seconds, and the one place its bound comes from. systemd carries it out (`RestartSec`,
+  # `RestartSteps`, `RestartMaxDelaySec`): the first wait is `firstSec` — at once, as long as a fetch
+  # pauses between its own attempts — and `steps` waits rise from it, each by the same factor, until
+  # every later one is `maxSec`: 5 s, 28 s, 2 min 40 s, then 15 min. `awakeSec` is how long to go on;
+  # systemd's waits stand still while the machine sleeps, so it counts time awake.
+  retrySchedule = {
+    firstSec = 5;
+    steps = 3;
+    maxSec = 15 * 60;
+    awakeSec = 24 * 60 * 60;
+  };
+
+  # retryLimit schedule → how many times a failed fetch is tried again before the follow gives up:
+  # the rising waits, then as many of the longest one as fill `awakeSec`. The rising ones are a few
+  # minutes between them, and the time each try takes is not counted.
+  retryLimit = s: s.steps + s.awakeSec / s.maxSec;
+
   # mkPlanner pkgs: the plan, EXECUTED rather than re-spelled in shell — `contract-follow-plan`, an
   # evaluator in the style of the greeter's mode selection. Contract code over facts the follow
   # already gathered and a manifest the host built — no user Nix — so it runs unrestricted.
@@ -159,5 +177,11 @@ let
     };
 in
 {
-  inherit decide programScope mkPlanner;
+  inherit
+    decide
+    programScope
+    retrySchedule
+    retryLimit
+    mkPlanner
+    ;
 }

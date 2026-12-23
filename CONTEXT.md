@@ -308,7 +308,9 @@ provisioned by the user's own home module.
   **active home**. It runs at boot, at login and on
   `contract-follow`; at login it **stages** the home rather than activating it, and at boot it
   activates only with no session open. Any reason it declines — unreachable, unsigned, the mode no
-  longer published, a failed build — keeps the current home and is a failure, said as one. Also a
+  longer published, a failed build — keeps the current home and is a failure, said as one. A failed
+  *fetch* alone is **retried**, for a boot's or a login's follow: at once, then less and less often
+  for about a day awake; `contract-follow` fails and is asked again. Also a
   verb: a host *follows* a user's home. A follow is the first caller of the **home-arrival route**.
 - **staged home** — a home a follow has fetched, verified, built and GC-rooted for a bound account
   but not activated, because a session is using the home: what a login's follow leaves. It is

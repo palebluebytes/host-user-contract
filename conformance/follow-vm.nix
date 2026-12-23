@@ -3,7 +3,12 @@
 # bound from one source:
 #
 #   - the account materializes from the pinned identity, before any home exists;
-#   - a source that is not there yet keeps the (empty) home, and the boot-time follow FAILS, saying so;
+#   - a source that is not there yet keeps the (empty) home, and the boot-time follow FAILS, saying so
+#     and that it tries again at once;
+#   - ONLY a failed fetch is tried again: every program of the route tells one apart from any other
+#     failure, and a bad signature, a refused publish or a failed build is not retried;
+#   - a login while a retry is waiting starts a follow at once; `contract-follow` fails without
+#     retrying, and is not held by the wait; and a source that stays away is given up on, said so;
 #   - a fetch consults no registry: a name the system registry maps to the source is not followed;
 #   - a publish evaluates every published home with IFD off first, and refuses one that needs IFD;
 #   - a published revision is fetched, verified, built by the contract's DEFAULT builder under the
@@ -40,7 +45,9 @@
 #     host, so a reboot with the source still unreachable empties it, and the boot-time follow
 #     re-activates the home it last rooted before it fetches — and still fails, saying why. A name
 #     whose follow state was not persisted gets the documented fallback instead: an empty home and
-#     a failed follow, not an error in the route.
+#     a failed follow, not an error in the route;
+#   - a source that vanished and comes back is followed with no login and nobody asking, by both, on
+#     the schedule as shipped.
 #
 # What a follow DECIDES — edge-triggering, never going back, which reason keeps a home, program
 # scope — is the follow plan's, proven with no machine (./follow-plan.nix); an index on another
@@ -215,7 +222,53 @@ let
     };
   };
   inherit (followSeat) served push git;
-  fetch = "${(mkHomeTools pkgs { homeBuilder = null; }).fetch}/bin/contract-fetch-source";
+  homeTools = mkHomeTools pkgs { homeBuilder = null; };
+  fetch = "${homeTools.fetch}/bin/contract-fetch-source";
+  build = "${homeTools.build}/bin/contract-build-home";
+  # The build step of a host whose own builder fails with the very status that says a fetch failed.
+  buildFailing75 = "${
+    (mkHomeTools pkgs { homeBuilder = pkgs.writeShellScript "follow-vm-builder-75" "exit 75"; }).build
+  }/bin/contract-build-home";
+  # A source that locks an input nobody serves.
+  unreachableInput = pkgs.runCommand "follow-vm-unreachable-input" { } ''
+    mkdir $out
+    cp ${pkgs.writeText "flake.nix" ''
+      {
+        inputs.gone = {
+          url = "git+https://localhost:1/gone";
+          flake = false;
+        };
+        outputs = _: { };
+      }
+    ''} $out/flake.nix
+    cp ${
+      pkgs.writeText "flake.lock" (
+        builtins.toJSON {
+          nodes = {
+            gone = {
+              flake = false;
+              locked = {
+                type = "git";
+                url = "https://localhost:1/gone";
+                rev = "0123456789abcdef0123456789abcdef01234567";
+                narHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                lastModified = 1;
+                revCount = 1;
+                ref = "refs/heads/main";
+              };
+              original = {
+                type = "git";
+                url = "https://localhost:1/gone";
+              };
+            };
+            root.inputs.gone = "gone";
+          };
+          root = "root";
+          version = 7;
+        }
+      )
+    } $out/flake.lock
+  '';
   sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign";
   activateLocal = "${(mkSourceTools pkgs).activateLocal}/bin/contract-activate-local";
   # Where the contract marks the home an account runs (CONTEXT.md, active home).
@@ -272,10 +325,40 @@ mkSeatVM {
     def journal(u):
         return machine.succeed(f"journalctl -u {u} -b --no-pager | tail -n 20")
 
-    def follow_fails(why, u=unit):
+    def show(u, prop):
+        return machine.succeed(f"systemctl show -P {prop} {u}").strip()
+
+    def wait_for(u, prop, value, timeout=120):
+        machine.wait_until_succeeds(f"systemctl show -P {prop} {u} | grep -qx '{value}'", timeout=timeout)
+
+    def follow_fails(why, u=unit, retried=False):
         machine.fail(f"systemctl start {u}")
-        machine.succeed(f"systemctl show -p Result --value {u} | grep -qx exit-code")
+        assert show(u, "Result") == "exit-code"
         assert why in journal(u), journal(u)
+        # A failed fetch waits for its retry; anything else has failed for good.
+        assert show(u, "SubState") == ("auto-restart" if retried else "failed"), journal(u)
+        assert show(u, "NRestarts") == "0"
+
+    def said(u, what):
+        machine.succeed(f"journalctl -u {u} -b --no-pager | grep -qF '{what}'")
+
+    def failed_once(u):
+        # The first try is over, whatever a retry is doing by now.
+        machine.wait_until_succeeds(f"[ $(systemctl show -P NRestarts {u}) -ge 1 ]", timeout=180)
+        said(u, "cannot reach")
+
+    # The retries, on a schedule of the test's own: every wait `wait`, given up after `limit`.
+    def retry_every(wait, limit):
+        machine.succeed(
+            f"mkdir -p /run/systemd/system/{unit}.d",
+            f"printf '[Service]\\nRestartSec={wait}\\nRestartSteps=0\\nRestartMaxDelaySec=infinity\\n"
+            + f"Environment=CONTRACT_FOLLOW_RETRIES={limit}\\n' > /run/systemd/system/{unit}.d/retry.conf",
+            "systemctl daemon-reload",
+        )
+
+    def exits(status, command):
+        got, out = machine.execute(f"{command} 2>&1")
+        assert got == status, f"{command} exited {got}, not {status}: {out}"
 
     def already_following(u):
         count = f"journalctl -u {u} -b --no-pager | grep -c 'already following' || true"
@@ -291,10 +374,14 @@ mkSeatVM {
     machine.succeed("getent passwd testuser | cut -d: -f5 | grep -qx 'Test User'")
 
     # The boot-time follow found no source: it kept the home it had (none) and failed, saying so,
-    # after its retries.
-    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed")
+    # after its attempts — and that it tries again, which it then does at once.
+    machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'trying again now'")
     machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -q 'cannot reach .* after 6 attempts'")
+    machine.wait_until_succeeds(f"[ $(systemctl show -P NRestarts {unit}) -ge 1 ]", timeout=20)
     machine.fail("test -e /home/testuser/.contract-activated")
+    # The follows are asked for by hand from here: publishing takes several pushes, and a retry that
+    # met the source half published would fail for good, rightly.
+    machine.succeed(f"systemctl stop {unit} {otto}")
 
     # A publish whose home needs IFD is refused before anything is signed.
     machine.succeed(
@@ -348,6 +435,14 @@ mkSeatVM {
     machine.succeed("${fetch} git+file://${remote} 1")
     machine.fail("${fetch} flake:followalias 1")
     machine.fail("${fetch} followalias 1")
+
+    # A FAILED FETCH IS TOLD APART, by the status the retry goes by: a source that cannot be reached
+    # and an input that cannot, but neither a source that is refused nor a builder that failed,
+    # whatever status it failed with.
+    exits(75, "${fetch} git+file:///srv/nowhere.git 1")
+    exits(1, "${fetch} followalias 1")
+    exits(75, "${build} ${unreachableInput} testuser cli tier1")
+    exits(1, "${buildFailing75} ${served} testuser cli tier1")
 
     # Nothing new published: following again activates nothing.
     already_following(unit)
@@ -482,9 +577,23 @@ mkSeatVM {
     follow_fails("is not the tree testuser signed")
     assert machine.succeed(activations).strip() == "5"
 
+    # Signed by a key nobody here trusts; then trusted, but with a home that does not build. Neither
+    # is a failed fetch, so neither is tried again.
+    machine.succeed("cd ${served} && ${push} && ${sign} --unchecked testuser /root/login-key && ${push}")
+    follow_fails("carries no signature by a key trusted for testuser")
+    machine.succeed(
+        "echo 99 > ${served}/users/testuser/generation",
+        "cd ${served} && ${push} && ${sign} --unchecked testuser /root/publish-key && ${push}",
+    )
+    follow_fails("the build of")
+    assert machine.succeed(activations).strip() == "5"
+
     # A published revision that no longer publishes the bound mode here: a failed follow, the home
     # stands.
-    machine.succeed("cp ${noHomeHere} ${served}/users/testuser/published.json")
+    machine.succeed(
+        "echo 5 > ${served}/users/testuser/generation",
+        "cp ${noHomeHere} ${served}/users/testuser/published.json",
+    )
     ${followSeat.signServed}
     follow_fails("publishes no cli home")
     assert machine.succeed(activations).strip() == "5"
@@ -493,10 +602,35 @@ mkSeatVM {
     # The remote VANISHES, as a forge that cannot be reached. Nix holds a cached clone of it and
     # would answer from that with exit 0; the follow must not: it fails, and the home stands.
     ${followSeat.vanish}
-    follow_fails("cannot reach")
+    retry_every("1h", 99)
+    follow_fails("cannot reach", retried=True)
+    assert "trying again now" in journal(unit), journal(unit)
     machine.fail(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -q 'already following'")
     assert machine.succeed(activations).strip() == "5"
     assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
+
+    # A LOGIN DURING THE WAIT starts a follow at once: the next retry is an hour away.
+    machine.succeed(f"timeout 15 {login} true")
+    wait_for(unit, "SubState", "start", timeout=20)
+    wait_for(unit, "SubState", "auto-restart")
+    said(unit, "the fetch failed again")
+
+    # `contract-follow`, meanwhile, runs without waiting for the retry, and fails without one of its
+    # own, saying why.
+    now = "contract-follow-now-testuser.service"
+    machine.fail("runuser -u testuser -- contract-follow")
+    assert show(now, "SubState") == "failed"
+    assert "cannot reach" in journal(now) and "trying again" not in journal(now), journal(now)
+    assert show(unit, "SubState") == "auto-restart"
+
+    # A source that stays away is GIVEN UP on, at the bound, and the follow says so.
+    machine.succeed(f"systemctl stop {unit}")
+    retry_every("1s", 1)
+    machine.fail(f"systemctl start {unit}")
+    machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'gave up'", timeout=120)
+    wait_for(unit, "SubState", "failed")
+    assert show(unit, "NRestarts") == "1"
+    machine.succeed(f"rm /run/systemd/system/{unit}.d/retry.conf && systemctl daemon-reload")
 
     # A FOLLOW CANNOT HANG. It runs under a start timeout generous enough for a first build…
     assert machine.succeed(f"systemctl show -p TimeoutStartUSec --value {unit}").strip() == "2h"
@@ -576,8 +710,7 @@ mkSeatVM {
     machine.succeed("sync")
     machine.crash()
     machine.start()
-    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed", timeout=180)
-    machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -q 'cannot reach'")
+    failed_once(unit)
     # /home is tmpfs here, so the crash took every earlier activation with it. The boot restored the
     # last home it had activated, then activated the one it had staged.
     assert machine.succeed(activations).strip() == "2"
@@ -595,18 +728,25 @@ mkSeatVM {
 
     # testuser's last ROOTED home is activated again, before and without a fetch — and the follow
     # still fails, saying why.
-    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed")
-    machine.succeed(f"journalctl -u {unit} -b --no-pager | grep -qF 'restored the last rooted home {rooted}'")
-    assert "cannot reach" in journal(unit), journal(unit)
+    failed_once(unit)
+    said(unit, f"restored the last rooted home {rooted}")
     assert machine.succeed(activations).strip() == "1"
     machine.succeed("stat -c %U /home/testuser/.contract-activated | grep -qx testuser")
     machine.succeed("grep -q 'backup=contract-backup' /home/testuser/.contract-activated")
 
     # otto has no state to restore from: the documented fallback — an empty home, and a follow that
     # fails because the source is unreachable, not because of anything in the route.
-    machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {otto} | grep -qx failed")
-    assert "cannot reach" in journal(otto), journal(otto)
+    failed_once(otto)
     machine.fail(f"journalctl -u {otto} -b --no-pager | grep -q restored")
     machine.fail("test -e /home/otto/.contract-activated")
+
+    # THE SOURCE COMES BACK, with a newer publish of testuser's, and nobody logs in or asks: the
+    # retries bring both homes, on the schedule as shipped.
+    machine.succeed("${git} remote set-url origin ${remote}.gone")
+    publish_generation(9, "back")
+    machine.succeed("${git} remote set-url origin ${remote} && mv ${remote}.gone ${remote}")
+    machine.wait_until_succeeds(activations + " | grep -qx 2", timeout=400)
+    machine.wait_until_succeeds(f"grep -qx 'rev={published_now()}' {active}")
+    machine.wait_until_succeeds(otto_activations + " | grep -qx 1", timeout=400)
   '';
 }

@@ -870,6 +870,30 @@ in
         && selGui.users.users.${portableName}.linger;
     }
     {
+      # Only the follow nobody waits on tries again, and only for the one exit status that says a
+      # fetch failed (ADR-0011): never on any failure, and never what the user asked for or a logout.
+      name = "bindContractUser: only the boot and login follow is retried, on the fetch-failure status alone";
+      ok =
+        let
+          retriedOn =
+            unit:
+            let
+              c = selGui.systemd.services."${unit}-${portableName}".serviceConfig;
+            in
+            {
+              restart = c.Restart or "no";
+              force = c.RestartForceExitStatus or null;
+            };
+          never = {
+            restart = "no";
+            force = null;
+          };
+        in
+        retriedOn "contract-follow" == never // { force = 75; }
+        && retriedOn "contract-follow-now" == never
+        && retriedOn "contract-follow-logout" == never;
+    }
+    {
       name = "XDG fold: a granted gui surface links the XDG portal/applications dirs";
       ok =
         let

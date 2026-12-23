@@ -58,6 +58,12 @@ let
   };
   unitOf = moment: user: "${unitPrefix.${moment}}-${user}";
 
+  # The exit status that says a FETCH FAILED — main's head, the published revision, or an input the
+  # source's lock names — and nothing else did: sysexits' EX_TEMPFAIL. Every program of the route
+  # passes it on, so the boot and login follow is retried for it alone (`followConfig`); every other
+  # refusal is a 1, which trying again would not change.
+  fetchFailed = 75;
+
   # Where an activated home links the package it runs, relative to the home (`contract-activate-home`).
   activeMark = ".local/state/contract/home";
 
@@ -504,10 +510,11 @@ let
     in
     rec {
       # contract-fetch-source <url> <attempts> [<rev>]: fetch the source AS DATA — no flake output
-      # is evaluated — and print `{"path": <store path>, "rev": <rev>}`. Fails once `attempts`
-      # fetches have failed, five seconds apart. With `rev`, the source is fetched at that commit
-      # rather than at its head — a user's PUBLISHED REVISION — and a source with no commits to name
-      # (a `path:` or a tarball) is refused: nothing in it can be published.
+      # is evaluated — and print `{"path": <store path>, "rev": <rev>}`. Fails with `fetchFailed` once
+      # `attempts` fetches have failed, five seconds apart, and with 1 for a URL it will not fetch.
+      # With `rev`, the source is fetched at that commit rather than at its head — a user's PUBLISHED
+      # REVISION — and a source with no commits to name (a `path:` or a tarball) is refused: nothing
+      # in it can be published.
       #
       # A fresh fetcher cache per run: Nix answers an unreachable git remote it has cached with the
       # cached ref, a warning and exit 0, so a cached fetch would quietly hand back an old tree and
@@ -567,7 +574,7 @@ let
           until meta=$(XDG_CACHE_HOME=$cache nix ${nixArgs} flake prefetch --json --refresh "$url"); do
             if [ "$attempt" -ge "$attempts" ]; then
               echo "cannot reach $url after $attempt attempts" >&2
-              exit 1
+              exit ${toString fetchFailed}
             fi
             attempt=$((attempt + 1))
             sleep 5
@@ -591,6 +598,8 @@ let
       # this user, frozen to `mode` — or it is refused: the pin (or the greeter's selection) chose
       # the mode, and a builder cannot change it. A home with no manifest would skip the mode check
       # and program scope both, so a missing one is a refusal, not a pass.
+      # Exits with `fetchFailed` when the inputs could not be fetched, and 1 for any other refusal —
+      # whatever status the host's builder failed with.
       build = pkgs.writeShellApplication {
         name = "contract-build-home";
         # `openssh`: `flake archive` fetches the inputs the source's lock names, `git+ssh:` ones too.
@@ -609,13 +618,16 @@ let
           tier=$4
           ${posture.shellFunctions}
           conf=$(posture_config "$tier" "$src")
-          nix ${nixArgs} flake archive "$src" >/dev/null
+          nix ${nixArgs} flake archive "$src" >/dev/null || {
+            echo "cannot fetch the inputs $src locks" >&2
+            exit ${toString fetchFailed}
+          }
           # The posture is ADDED to the caller's NIX_CONFIG, never put in its place, and after it, so
           # the caller cannot loosen it. A caller that withholds the host's credentials — a greeter's
           # walk-up: no netrc, no access tokens — withholds them from this evaluation too, where a
           # `fetchTree` on a scheme the lock allows would otherwise present them.
           caller=''${NIX_CONFIG:-}
-          pkg=$(env NIX_CONFIG="$caller"$'\n'"$conf" ${builder} "$src" "$user" "$mode")
+          pkg=$(env NIX_CONFIG="$caller"$'\n'"$conf" ${builder} "$src" "$user" "$mode") || exit 1
           [ -x "$pkg/activate" ] || { echo "the home built for $user ($pkg) has no activate" >&2; exit 1; }
           manifest=$(contract-read-manifest "$pkg/${manifestFileName}") || {
             echo "the home built for $user ($pkg) carries no manifest this contract can read — refusing it" >&2
@@ -778,8 +790,8 @@ let
   # the name was given, never another key than it was pinned to, edge-triggered, the mode still
   # published) → [admit] → build under the tier's posture → GC root → [provision] → activate as the
   # user → program scope → provenance. Every way it declines keeps the home the account has and
-  # exits 1, saying why; exit 0 means the account runs the user's published revision, newly
-  # activated or already. What it remembers per NAME — the serial, the pinned key, the edge key, the
+  # exits 1, saying why — or `fetchFailed`, when all that failed is a fetch, which a caller may try
+  # again; exit 0 means the account runs the user's published revision, newly activated or already. What it remembers per NAME — the serial, the pinned key, the edge key, the
   # GC root, the profile, the provenance — lives under `<stateDir>/<user>`, root's, and outlives the
   # account. The CALLER names that directory, so a follow's state and a greeter's walk-up records
   # (ADR-0031) never share one: a seat that both follows a declared account and greets walk-ups
@@ -812,7 +824,7 @@ let
       # source at the published revision it names, and checks that tree is the one signed. Prints
       # `{"path", "rev", "serial", "content", "signer", "governed"}` — the tree at the published
       # revision, and what `contract-verify` answered. Otherwise prints why not, on stdout, for the
-      # caller to say in its own words, and exits 1.
+      # caller to say in its own words, and exits 1 — or `fetchFailed`, when a fetch is what failed.
       resolve = pkgs.writeShellApplication {
         name = "contract-resolve-published";
         runtimeInputs = [
@@ -828,7 +840,11 @@ let
           user=$2
           signers=$3
           attempts=$4
-          head=$(contract-fetch-source "$url" "$attempts") || { echo "cannot reach $url"; exit 1; }
+          head=$(contract-fetch-source "$url" "$attempts") || {
+            status=$?
+            echo "cannot reach $url"
+            exit "$status"
+          }
           headPath=$(jq -r .path <<<"$head")
           headRev=$(jq -r .rev <<<"$head")
           verified=$(contract-verify "$headPath" "$user" "$signers") || {
@@ -837,8 +853,9 @@ let
           }
           read -r serial rev content signer governed <<<"$verified"
           tree=$(contract-fetch-source "$url" "$attempts" "$rev") || {
+            status=$?
             echo "cannot fetch $user's published revision $rev from $url"
-            exit 1
+            exit "$status"
           }
           path=$(jq -r .path <<<"$tree")
           # The signature was verified above, over this content hash; the tree fetched at the
@@ -949,15 +966,18 @@ let
         # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
         # was checked, provisioned or built.
         admitted=
-        keep() {
+        decline() { # <status> <why>
+          local status=$1
+          shift
           if [ "$admitted" = no ]; then
             say "$* — refusing $user before admitting them"
           else
             say "$* — keeping the current home"
           fi
           report refused "$*"
-          exit 1
+          exit "$status"
         }
+        keep() { decline 1 "$@"; }
 
         # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
         #    host's own packages for the programs the home `$1` declares AND the host allows.
@@ -1094,7 +1114,10 @@ let
         #    nothing, so it never fails this; an unsigned publish, or a tree other than the one
         #    signed, is never built.
         progress ${stage "verifying"}
-        resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || keep "$resolved"
+        resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || {
+          [ "$?" = ${toString fetchFailed} ] || keep "$resolved"
+          decline ${toString fetchFailed} "$resolved"
+        }
         src=$(jq -r .path <<<"$resolved")
         rev=$(jq -r .rev <<<"$resolved")
         serial=$(jq -r .serial <<<"$resolved")
@@ -1189,7 +1212,10 @@ let
         # 4. BUILD under the tier's posture, and root the home against garbage collection: as the
         #    account's home, or — at a login — as its STAGED home, beside the one it runs.
         progress ${stage "building"}
-        pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || keep "the build of $rev failed"
+        pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || {
+          [ "$?" = ${toString fetchFailed} ] || keep "the build of $rev failed"
+          decline ${toString fetchFailed} "cannot fetch the inputs $rev locks"
+        }
         # A home the account already runs is not staged: there is nothing to activate later, and
         # the activation below records it without activating it.
         if [ "$action" = stage ] && ! contract-is-active-home "$user" "$pkg"; then
@@ -1255,6 +1281,14 @@ let
       #   logout  a session closed: activate the staged home if it was the last one.
       #
       # The three share the follow's state, so they run one at a time, in the order they were asked.
+      #
+      # A `stage` whose FETCH failed is tried again, because nobody is there to ask again: a machine
+      # that booted before its network would otherwise keep an old home until the next boot or login.
+      # systemd does it — the unit is restarted on `fetchFailed` and nothing else, on the schedule of
+      # ./follow-plan.nix — so nothing holds the lock meanwhile, and a login's start during a wait
+      # runs at once. The script keeps the bound, since systemd's own (`StartLimit*`) would count and
+      # refuse logins too: at the last restart it says it gave up and exits 1. `now` never retries:
+      # the user asked, so they are told, and ask again.
       follow = pkgs.writeShellApplication {
         name = unit;
         runtimeInputs = [
@@ -1279,6 +1313,7 @@ let
             ]
           })
           user=${lib.escapeShellArg username}
+          say() { echo "contract-follow[$user]: $*" >&2; }
           mkdir -p /run/contract-follow
           exec 9>"/run/contract-follow/$user.lock"
           flock 9
@@ -1298,7 +1333,22 @@ let
             stage)
               status=0
               contract-home-arrival --stage "''${args[@]}" || status=$?
-              if ! in_session; then contract-home-arrival --activate-staged "$user" || status=1; fi
+              # A staged home that would not activate fails the follow, but never hides that the fetch
+              # failed first: that is what is tried again.
+              if ! in_session; then
+                contract-home-arrival --activate-staged "$user" || [ "$status" != 0 ] || status=1
+              fi
+              [ "$status" = ${toString fetchFailed} ] || exit "$status"
+              # Which try this was: 0 for a start that interrupted no wait, one more for each since.
+              retries=$(systemctl show -P NRestarts ${unit}.service)
+              if [ "$retries" -ge "$CONTRACT_FOLLOW_RETRIES" ]; then
+                say "the fetch still fails after $retries retries — gave up until the next boot, login or contract-follow"
+                exit 1
+              fi
+              case "$retries" in
+                0) say "the fetch failed — trying again now" ;;
+                1) say "the fetch failed again — still trying, less and less often, without saying so each time" ;;
+              esac
               exit "$status"
               ;;
             logout)
@@ -1307,7 +1357,7 @@ let
                 in_session || exec contract-home-arrival --activate-staged "$user"
                 sleep 1
               done
-              echo "contract-follow[$user]: a session is still open — the staged home waits for the last one to close" >&2
+              say "a session is still open — the staged home waits for the last one to close"
               ;;
             *)
               echo "usage: ${unit} stage|now|logout" >&2
@@ -1320,9 +1370,10 @@ let
       followUnit = description: moment: {
         inherit description;
         restartIfChanged = false;
-        # Every start is somebody asking — boot, a login, a logout, a user's `contract-follow` — and
-        # a follow never restarts itself, so systemd's start rate limit guards no loop here. Left on,
-        # a user who asks a few times in quick succession would find the unit refusing to start.
+        # Every start is somebody asking — boot, a login, a logout, a user's `contract-follow` — or a
+        # retry, which the follow bounds itself. systemd's start rate limit counts both alike: left
+        # on, a user who asks a few times in quick succession, or logs in while a follow is being
+        # retried, would find the unit refusing to start.
         startLimitIntervalSec = 0;
         serviceConfig = {
           Type = "oneshot";
@@ -1353,11 +1404,25 @@ let
       # boot follow, so a slow build never holds up the machine. LOGIN's trigger is `loginTrigger`
       # below, a PAM session hook: the lingering manager is up from boot, so nothing about the
       # user's own manager marks a login.
-      systemd.services.${unit} = followUnit "Follow ${username}'s published home" "stage" // {
-        wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
-        wantedBy = [ "multi-user.target" ];
-      };
+      #
+      # The one unit that RETRIES a failed fetch, in systemd's default restart mode, so that the boot
+      # is released at the first failure and a start during a wait runs at once rather than joining it.
+      systemd.services.${unit} =
+        let
+          inherit (followPlan) retrySchedule retryLimit;
+        in
+        lib.recursiveUpdate (followUnit "Follow ${username}'s published home" "stage") {
+          wants = [ "network-online.target" ];
+          after = [ "network-online.target" ];
+          wantedBy = [ "multi-user.target" ];
+          environment.CONTRACT_FOLLOW_RETRIES = toString (retryLimit retrySchedule);
+          serviceConfig = {
+            RestartForceExitStatus = fetchFailed;
+            RestartSec = retrySchedule.firstSec;
+            RestartSteps = retrySchedule.steps;
+            RestartMaxDelaySec = retrySchedule.maxSec;
+          };
+        };
       # The LAST LOGOUT activates what a login staged; `loginTrigger` asks at every session close.
       systemd.services.${logoutUnit} =
         followUnit "Activate ${username}'s staged home once no session uses it" "logout";

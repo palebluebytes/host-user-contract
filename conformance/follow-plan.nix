@@ -15,7 +15,12 @@
   mkHomeArrival,
 }:
 let
-  inherit (followPlan) decide programScope;
+  inherit (followPlan)
+    decide
+    programScope
+    retryLimit
+    retrySchedule
+    ;
 
   # A literal index on this contract's line that runs cli but publishes no home for it.
   noCliHome = {
@@ -467,6 +472,22 @@ in
           policy = { };
           manifest.packages = [ "vim" ];
         } == null;
+    }
+    # ── A failed fetch is tried again (ADR-0011), on a schedule that is bounded once ────────────────
+    {
+      # The three rising waits, then every fifteen minutes: 96 of those are a day.
+      name = "follow retry: the shipped schedule gives up after about a day awake";
+      ok = retryLimit retrySchedule == 99;
+    }
+    {
+      name = "follow retry: the bound follows the schedule it is derived from";
+      ok =
+        retryLimit {
+          firstSec = 1;
+          steps = 2;
+          maxSec = 600;
+          awakeSec = 3600;
+        } == 8;
     }
   ];
 

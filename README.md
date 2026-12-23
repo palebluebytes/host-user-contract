@@ -81,6 +81,10 @@ succeeding, already following, and one user's publish leaves everybody else wher
 Fetching a private source needs a host credential (a read-only deploy key, say); that part is
 yours. Your `users` pin moves only when an account changes; a home changes when its user publishes.
 
+When the source cannot be reached — a machine that boots before its network is up — a boot's or a
+login's follow keeps the home it has and tries again: at once, then from about 30 seconds up to every
+15 minutes, for about 24 hours awake. `contract-follow` tries now, and fails if it cannot.
+
 **A host with an ephemeral root must persist `/var/lib/contract-follow`.** It holds what a follow
 remembers per user: the serial it will not go back past, and the last home it built, rooted against
 garbage collection. When a home has been wiped — a `/home` on tmpfs, after a reboot — the follow

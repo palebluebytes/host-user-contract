@@ -1,7 +1,7 @@
 # A bind binds an account; the home is followed from the user's signed source
 
-**Status:** Accepted (2026-08-20, revised 2026-12-08 and twice 2026-12-10). The seam between the
-two repos of [0001](0001-host-user-contract.md).
+**Status:** Accepted (2026-08-20, revised 2026-12-08, twice 2026-12-10, and 2026-12-23). The seam
+between the two repos of [0001](0001-host-user-contract.md).
 
 Two parties meet at a bound account, and each owns part of it. The **host** decides who may get in
 and what they may do: the identity it realizes, the keys it accepts, the mode a seat runs, the
@@ -132,12 +132,24 @@ The first two designs each got one of these wrong.
   home whose package carries no manifest this contract can read, or one for another user or mode:
   without it the mode check and program scope would have nothing to check. Each is a
   **failed follow**, said as one — the follow's unit fails — so a follow that reports success means
-  the account runs the user's published revision. An unreachable source fails only after retries
+  the account runs the user's published revision. An unreachable source fails only after attempts
   that outlast a boot whose names resolve late, and a follow fetches with no cache to answer from,
   so it never reports a stale publish as current.
   A follow that runs past its start timeout — a fetch that never answers, an evaluation that never
   ends — is killed and failed too: a start joins the follow already running, so one that hung would
   hold every later one. The timeout is generous enough for a first build from source.
+- **Tries a failed fetch again, and nothing else.** A machine that boots or logs somebody in before
+  its network is up would otherwise keep the old home until the next boot or login. So when the
+  follow a boot or a login asked for could not **fetch** — main's head, the published revision, or an
+  input its lock names — systemd restarts it: at once (five seconds later), saying what failed and
+  that it is trying again, then quietly, after about 30 seconds and rising to every 15 minutes. After
+  about 24 hours awake it says it gave up, until the next boot, login or `contract-follow`. A bad
+  signature, a refused publish or a failed build is not retried: trying again would answer the same.
+  - Each try is a failed follow of its own, so the boot is released at the first, and between tries
+    nothing runs and nothing is locked: a login during the wait starts a follow at once, and
+    `contract-follow` and the last logout go ahead as ever. A staged home is activated after a failed
+    try as after any failed follow.
+  - `contract-follow` never retries. The user asked, so it fails, says why, and they ask again.
 - **Never touches the account.** A newer revision's identity or modes reach the account only
   through the pin. Following can change what a home contains, never who gets in or what they may do.
 - **Moves aside what it would overwrite.** Activation runs with a backup extension, so a file a
@@ -254,6 +266,13 @@ repo they control; that adds nothing to what write access already gave them.
   would lock itself out whenever that source is down.
 - **A periodic timer** — rejected: it swaps homes mid-session for no reason the handshake has.
   Boot, login and on demand are the three moments.
+- **Follow when the network comes up** — rejected: "online" is not "the source answers". The machine
+  this was decided on had a network minutes before its VPN could reach the forge. Trying the fetch
+  is the only test of the fetch.
+- **Queue a second follow behind the one a login finds running** — rejected: the second would most
+  likely fail as the first did, and only a login would ever ask for it.
+- **Retry inside the follow** — rejected: it would hold the account's follow lock, and the boot, for
+  as long as the source stayed away.
 - **Activate at login** — the first login moment, revised 2026-12-10: the follow a login asked for
   activated as soon as it had built, under the session that was starting — the same mid-session
   swap the timer was rejected for. A login now stages, and the last logout or the next boot
