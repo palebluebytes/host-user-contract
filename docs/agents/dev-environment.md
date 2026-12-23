@@ -11,10 +11,6 @@ The contract flake inputs **only nixpkgs** (ADR-0002), so every dev tool comes f
 shellcheck`, and points git at `.githooks` by setting `core.hooksPath`. Entering the shell
 once is what enables the hook.
 
-The shell carries no forge CLI. `gt` comes from the developer's own profile, with its login, so a
-copy pinned to this flake's nixpkgs cannot fall behind it or shadow that login (the old `tea` 0.14
-could not even open a git worktree, which is where agents work).
-
 ## Formatting
 
 `nix fmt` runs treefmt over the whole tree: **nixfmt** (Nix), **ruff** (Python), **shfmt**

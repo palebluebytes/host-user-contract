@@ -2,9 +2,7 @@
 
 Issues and PRDs for this repo live on the private forge, as issues on
 [`inkpotmonkey/host-user-contract`](https://forge.palebluebytes.space/inkpotmonkey/host-user-contract/issues).
-Every forge operation (create, read, list, comment, label, close, dependencies, PRs) runs through the
-forge CLI exactly as the **forge guide** (`~/.claude/forge.md`) gives it; read that guide before the
-first forge call. The developer's CLI arrives already logged in. The forge is tailnet-only.
+The forge is tailnet-only.
 
 The forge is the contract's home: the source of truth for code and issues. GitHub
 `palebluebytes/host-user-contract` is a **push mirror** — consumers keep pinning
