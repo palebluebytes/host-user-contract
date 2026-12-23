@@ -1,6 +1,6 @@
 # The greeter's runtime flow: data before code, and a standing seat baseline
 
-**Status:** Accepted (2026-08-20). The program [0017](0017-greeter-is-a-contract-deliverable.md)
+**Status:** Accepted (2026-08-20, revised 2026-12-23). The program [0017](0017-greeter-is-a-contract-deliverable.md)
 ships; applies [0005](0005-identity-is-inert-data.md)'s ordering.
 
 ## The flow
@@ -44,6 +44,9 @@ the fetched tree, the selected mode and one fetch attempt, with the greeter's ga
 Fetching the input closure before the build is what makes step 6 coherent: a restricted eval cannot
 reach the network, so every locked input must already be a store path. *Fetch as data, then build restricted* mirrors
 *authenticate as data, then run code*.
+
+An account the seat declares takes none of these steps: its home is followed, and at most its first
+one is waited for ([0032](0032-the-greeter-brokers-greetds-protocol.md)).
 
 ## Tiers are a parameter, not a fork
 

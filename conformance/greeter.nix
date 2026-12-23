@@ -33,6 +33,7 @@ let
         contract.homeBuilder = "/run/current-system/sw/bin/true";
       }
     ];
+  greeterOptions = (toolkit.base [ greeterModule ]).options;
   # A seat WITH a display, and one without. The pair is the point: what a greeter offers a stranger
   # is now a property of the machine, so these two must differ — and before the machine capability
   # existed they could not.
@@ -308,6 +309,13 @@ in
         greeterBound.contract.greeter.progressInterval < 5
         && (progressEvery null).success
         && !(progressEvery 0).success;
+    }
+    {
+      # Its description says what it is, but it is no knob: a host's documentation does not list it.
+      name = "greeter: a first home is waited for ten minutes at most, which is no public option";
+      ok =
+        greeterBound.contract.greeter.firstHomeLimit == 600
+        && greeterOptions.contract.greeter.firstHomeLimit.internal;
     }
     {
       # A desktop's NAME is one word of a marker command (`contract-desktop <name>`), which a front

@@ -2,7 +2,7 @@
 # reads it, standard library only plus the modules they share, which ride in the interpreter they
 # run under: greetd's framing (./greetd_framing.py), the line a person reads while a home arrives
 # (./progress.py) and the reader of Nix's log behind it (./nix_log.py). Used for the broker and the
-# bind socket's server (./broker.nix), and for the tests' bind client (../conformance/bind-client.nix).
+# servers of the greeter's sockets (./broker.nix), and for the tests' bind client (../conformance/bind-client.nix).
 { pkgs }:
 let
   modules = pkgs.python3.pkgs.toPythonModule (

@@ -163,6 +163,18 @@
           secondPrompt = true;
         };
 
+        # A declared account's FIRST HOME, waited for at the login prompt (ADR-0032): shown while it
+        # is built, given up on when the source is down or the limit is reached — and the session
+        # opens every time.
+        greeter-first-home = import ./conformance/first-home-vm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          contractModule = self.nixosModules.default;
+          greeterModule = self.nixosModules.greeter;
+          inherit system;
+          inherit (self.lib) bindContractUser mkSourceTools;
+          inherit (kit.internal) contractVersion;
+        };
+
         # A seat remembers its walk-ups (ADR-0031): through the root bind helper, an older signed
         # tree of a returning walk-up and a tree for their name by another wildcard key are both
         # refused before the password is compared; the record outlives the account, and removing

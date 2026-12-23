@@ -70,6 +70,14 @@ let
   # (./follow-status.nix).
   stateDir = "/var/lib/contract-follow";
   runDir = "/run/contract-follow";
+  # Nix's own log of the follow that brings an account's FIRST home, root's alone, in the follow's
+  # state for the account while it runs: what a greeter reads progress from (`followConfig`).
+  progressLog = "nix-log";
+
+  # The accounts this host follows: the bound ones `followConfig` gave a follow unit.
+  followedOf =
+    config:
+    lib.filter (u: config.systemd.services ? ${unitOf "stage" u}) (lib.attrNames config.contract.users);
 
   # Where an activated home links the package it runs, relative to the home (`contract-activate-home`).
   activeMark = ".local/state/contract/home";
@@ -1281,6 +1289,8 @@ let
       signers,
       homeBuilder,
       allowedPrograms,
+      # Whether a greeter on this host shows how far along a first home is, and so needs Nix's log.
+      logProgress,
       # Whether the account's desktop is told what a follow of its home is doing.
       notify,
     }:
@@ -1334,6 +1344,7 @@ let
           pkgs.systemd
           pkgs.util-linux
           pkgs.coreutils
+          pkgs.getent
         ];
         text = ''
           args=(${
@@ -1353,6 +1364,7 @@ let
           record() { contract-follow-record "$user" "$@" || say "could not record the follow's status"; }
           if [ "''${1:-}" = settle ]; then
             record settle
+            [ "''${2:-}" != stage ] || rm -f "$state/${progressLog}"
             exit 0
           fi
           mkdir -p ${runDir}
@@ -1408,7 +1420,18 @@ let
               ;;
             stage)
               record begin
+              ${lib.optionalString logProgress ''
+                # A FIRST home is one somebody may be waiting for at the greeter, which reads how far
+                # along it is from Nix's log. Any other follow keeps none: a build may say a great deal.
+                home=$(getent passwd "$user" | cut -d: -f6)
+                if [ ! -L "$home/${activeMark}" ] && [ ! -e "$state/home" ]; then
+                  mkdir -p "$state"
+                  install -m 600 /dev/null "$state/${progressLog}"
+                  export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"json-log-path = $state/${progressLog}"
+                fi
+              ''}
               arrive --stage "''${args[@]}" || status=$?
+              rm -f "$state/${progressLog}"
               # A staged home that would not activate fails the follow, but never hides that the fetch
               # failed first: that is what is tried again.
               if ! in_session; then
@@ -1596,10 +1619,7 @@ let
       (
         { config, pkgs, ... }:
         let
-          # The followed accounts: the bound ones `followConfig` gave a follow unit.
-          followed = lib.filter (u: config.systemd.services ? ${unitOf "stage" u}) (
-            lib.attrNames config.contract.users
-          );
+          followed = followedOf config;
           pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
           # ask <unit prefix>: enqueue `<prefix>-$PAM_USER` for a followed account.
           ask = pkgs.writeShellApplication {
@@ -1654,5 +1674,18 @@ in
     loginTrigger
     signerLinesFor
     fetchFailed
+    followedOf
     ;
+  # What a greeter needs to wait for a declared account's first home (./greeter/first_home.py): the
+  # unit that brings it, the words for what it reports, and where to look.
+  firstHome = {
+    inherit
+      runDir
+      stateDir
+      progressLog
+      activeMark
+      ;
+    unitPrefix = unitPrefix.stage;
+    inherit (followStatus) causes;
+  };
 }

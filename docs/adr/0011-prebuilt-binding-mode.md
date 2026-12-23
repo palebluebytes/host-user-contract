@@ -51,7 +51,7 @@ The first two designs each got one of these wrong.
   and for a graphical user that is a running desktop. A follow runs at three moments:
   - **Login stages.** A PAM session hook on every service that opens a systemd session — SSH, a
     console, a display manager — enqueues the account's follow and returns: a session never waits on
-    it, and the hook cannot refuse a login. The follow fetches,
+    it, with the one exception below, and the hook cannot refuse a login. The follow fetches,
     verifies, builds and roots the home, and records it as the account's **staged home**, with
     provenance of its own; it does not activate it. **The last logout activates it**: the same hook,
     at every session close, asks for the staged home to be activated, which happens once no session
@@ -68,7 +68,11 @@ The first two designs each got one of these wrong.
   home here — nothing activated in it, and none rooted to restore — has nothing under its session to
   rewrite, and staging would leave its user in an empty session until they logged out of it. They
   are advised to log out and back in, since what is already running started without the home. Every
-  later home is staged as above.
+  later home is staged as above. And **a login at the greeter waits for a first home**, for ten
+  minutes at most and never to the point of refusing the login: the one session that waits on a
+  follow, since it is the one with nothing to open on
+  ([0032](0032-the-greeter-brokers-greetds-protocol.md)). SSH, a console and another login manager
+  do not wait.
 
   The moments share the account's follow state, so they run one at a time. The account lingers, so
   the user services a home starts outlive the session its activation ran in, including at boot with
@@ -160,8 +164,8 @@ The first two designs each got one of these wrong.
 - **Says what it is doing, in one place.** A follow keeps one record per account,
   `/run/contract-follow/<user>/status`: which run it is, the stage it is in or how it ended, and why
   it failed. `contract-follow --status` tells the user from it, over SSH and on a console too, and a
-  failed `contract-follow` gives its reason rather than systemd's; the notification
-  reads the same record. Whether a home is **staged** is read from the follow's state, where it
+  failed `contract-follow` gives its reason rather than systemd's; the notification and the greeter
+  read the same record. Whether a home is **staged** is read from the follow's state, where it
   already is, and not recorded twice.
   - The record holds **codes, never text**: every word is the contract's, so nothing a home's Nix
     prints reaches a desktop or a login screen. The account and root can read it, and only root can

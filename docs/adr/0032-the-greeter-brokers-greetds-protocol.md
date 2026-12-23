@@ -1,6 +1,6 @@
 # The greeter brokers greetd's protocol, and any greetd front end is its UI
 
-**Status:** Accepted (2026-12-14, revised 2026-12-23).
+**Status:** Accepted (2026-12-14, revised twice 2026-12-23).
 
 [0017](0017-greeter-is-a-contract-deliverable.md) calls the greeter's UI *reference and replaceable*.
 It was replaceable only on paper. The UI was a bespoke Python program, `ui.py`, and the protocol it
@@ -28,7 +28,8 @@ speaks greetd's protocol, and that program — the **front end** — is the host
   (`contract.greeter.frontEnd`, a command) with `GREETD_SOCK` pointing at the broker. The front end
   cannot tell it is not talking to greetd.
 - **A declared account passes straight through.** Every message of its conversation goes to greetd
-  and back unchanged, so whatever PAM asks, the person answers.
+  and back unchanged, so whatever PAM asks, the person answers. One thing may come between greetd's
+  success and the session: a wait for the account's first home (below).
 - **A walk-up is a conversation the broker holds.** On `create_session` for a name the seat does not
   declare, the broker asks the front end for the flake URL (a `visible` prompt) and the password (a
   `secret` one), and hands them to the bind helper. While the helper works, the broker reports each
@@ -108,6 +109,42 @@ for the whole login, not per fetch, and there is none in the background: the per
 and can try again. A refused publish or a wrong password is never tried again
 ([0011](0011-prebuilt-binding-mode.md)).
 
+### A first home is waited for
+
+A declared account whose home has not reached this machine yet used to log in to an empty session.
+So once **greetd has accepted the login**, and only then, the broker holds that success back while the
+account's first home arrives, and shows it arriving as it does a walk-up's.
+
+- **Who waits**: a declared account this seat follows, with no active home and none to restore. A
+  home wiped by a tmpfs `/home` is restored in a moment and is not a first one
+  ([0011](0011-prebuilt-binding-mode.md)). Every other declared login passes straight through. A
+  wrong password never gets this far, so it learns nothing about the account's home.
+- **What is waited for** is the account's own follow, the one its login asks for anyway. It is
+  systemd's, so nothing that happens to the login stops it.
+- **Every way out opens the session.** The home arrived; the source is out of reach, tried once more
+  as below; the build or anything else failed; or ten minutes passed, which is not a host option.
+  Without a home the person reads *couldn't get your home, starting without it*, and why, or that it
+  is taking long, for a few seconds before the session clears the screen. A helper that is missing, dies
+  or says nothing sensible is one more way out: the wait can never lock anybody out. The follow goes
+  on after it, and the home is activated in the session when it is ready.
+- `progressInterval = null` means one line per stage here too, and no log of Nix's.
+
+greetd puts no time limit on a session that was authenticated and not started.
+
+**The broker still holds no power.** It asks over a second socket, `first-home.sock`, with the bind
+socket's owner, mode and framing: root's, and admitting greetd's `greeter` user alone. All it can say
+is `first-home <username>`. A name the seat does not follow is refused, with the words any failure
+gets. For one it does follow, the root helper behind it can only
+
+- start that account's follow, as any login of the account does; and
+- answer with the stage the follow is in, how far along it is, and how it ended, or that there is a
+  home already: the contract's own words, and counts from Nix's log.
+
+It cannot choose a source, pass a setting, stop a follow or read a home. The helper cannot know that
+a password was accepted: that it is asked only afterwards is the broker's doing. So a front end that
+broke out of its protocol, running as the same `greeter` user, could start the follow of a followed account and
+learn whether it has a home here yet. It could learn no more, and could not log in.
+
 ### A stray reply answers nothing
 
 Progress means many more `info` messages, and a front end acknowledges each at once with a null
@@ -181,6 +218,12 @@ configuration like any other.
 - **A PAM module that does the walk-up**, so greetd and every PAM login would bind with no broker.
   Rejected: fetch, build and provisioning would run inside greetd's PAM stack as root, minutes long,
   and a misconfigured stack would put them in front of every PAM service on the machine.
+- **Wait for the first home in PAM or in the session launcher**, so that every login manager would
+  wait. Rejected: PAM would hold every service's login as root with no way to show progress, and the
+  launcher runs once the screen has already been handed over.
+- **Let the broker start the follow itself**, by a polkit rule for `greeter`, and read its status.
+  Rejected: it would let an unprivileged user that strangers type at read every account's status at
+  any time, where the socket answers one question while a login waits.
 - **Name what is being built or downloaded.** Rejected: the names come from the walk-up's own code,
   so a stranger would write on the login screen.
 - **Ask every question again on an empty reply.** Rejected: it breaks a PAM stack for which Enter is

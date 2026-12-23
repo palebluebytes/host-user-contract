@@ -22,7 +22,6 @@ the journal.
 import json
 import os
 import queue
-import select
 import signal
 import socket
 import subprocess
@@ -31,7 +30,7 @@ import tempfile
 import threading
 import time
 
-from greetd_framing import Framed
+from greetd_framing import Peer
 from nix_log import Tail
 from progress import Stage, retry_line
 
@@ -48,27 +47,6 @@ INTERVAL = SEAT["progressInterval"]
 
 def journal(message):
     print(f"greeter: {message}", file=sys.stderr, flush=True)
-
-
-class Peer(Framed):
-    """The broker's end of the connection; writes to it fail quietly once it has gone."""
-
-    gone = False
-
-    def send(self, msg):
-        if self.gone:
-            return
-        try:
-            self.write(msg)
-        except OSError:
-            self.gone = True
-            journal("the broker's connection dropped; the bind runs to completion")
-
-    def update(self, text):
-        """A line that is worth sending only now: skipped while the broker is not reading, so a
-        front end that stopped asking never holds the bind."""
-        if not self.gone and select.select([], [self.sock], [], 0)[1]:
-            self.send({"type": "notice", "text": text})
 
 
 class Relay:
@@ -211,6 +189,8 @@ def main():
             os.close(os.open(log, os.O_CREAT | os.O_EXCL, 0o600))
             status, relay = bind(peer, fields, log)
 
+    if peer.gone:
+        journal("the broker's connection dropped; the bind ran to completion")
     if status == 0 and relay.desktop is not None:
         peer.send({"type": "ok", "desktop": relay.desktop})
         return 0

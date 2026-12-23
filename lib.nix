@@ -1573,6 +1573,9 @@ let
               ;
             homeBuilder = config.contract.homeBuilder;
             inherit (config.contract.packagePolicy) allowedPrograms;
+            # The greeter module is the host's to import, so its options may not be there.
+            logProgress =
+              (config.contract.greeter.enable or false) && config.contract.greeter.progressInterval != null;
             notify = mode == "gui" && config.contract.follow.notifications;
           })
         ];

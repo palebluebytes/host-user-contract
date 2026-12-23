@@ -34,7 +34,9 @@
 #      route activates the home, applies program scope (ADR-0016) and records provenance
 #   8. greetd authenticates through PAM and opens the session; the launcher renders the user's
 #      DESKTOP in it                                                          — ./greeter/session.nix
-#   A DECLARED account (one this seat's config defines) skips 2–7: its home is already followed.
+#   A DECLARED account (one this seat's config defines) skips 2–7: its home is already followed. If
+#   it has none here yet, the broker waits for that follow once greetd has let the person in, with a
+#   limit — ./greeter/first_home.py, a second root helper.
 #
 # Runtime grant effects are a STANDING greeter-seat baseline, not a per-login rebuild (ADR-0018):
 # this module declares the safe set's group memberships + a `greeter-users` marker group, and
@@ -178,8 +180,31 @@ let
     # must agree about which system's index they are reading.
     system = pkgs.stdenv.hostPlatform.system;
   };
-  # The root helper's socket: one bind instance per connection, reachable by the greeter user alone.
+  # The root helpers' sockets: one instance per connection, reachable by the greeter user alone.
   bindSocket = "/run/contract-greeter/bind.sock";
+  firstHomeSocket = "/run/contract-greeter/first-home.sock";
+  # A socket only greetd's greeter user can reach, and the root helper behind it.
+  helperSocket = description: path: {
+    inherit description;
+    wantedBy = [ "sockets.target" ];
+    listenStreams = [ path ];
+    socketConfig = {
+      Accept = true;
+      SocketUser = "root";
+      SocketGroup = config.users.users.${config.services.greetd.settings.default_session.user}.group;
+      SocketMode = "0660";
+      DirectoryMode = "0755";
+    };
+  };
+  helperService = description: program: {
+    inherit description;
+    serviceConfig = {
+      ExecStart = lib.getExe program;
+      StandardInput = "socket";
+      StandardOutput = "journal";
+      StandardError = "journal";
+    };
+  };
 
   # The session list's MARKER command and its first entry, spelled here alone: the session list,
   # the default front end and the broker (through the seat file) all read them from these.
@@ -226,7 +251,8 @@ let
   # within one. A declared account's login is greetd's alone; the seat already follows its home. The
   # desktop is the account's `requestedDesktop`, the one reader that may ask whether a bind wrote
   # `modeParams` at all: reading `modeParams` itself would throw on an account no bind wrote
-  # (modules.nix).
+  # (modules.nix). And `firstHome`: the declared accounts whose homes this seat follows, and what the
+  # wait for the first one needs — where the follow says how it goes, and the words for that.
   seatFile = pkgs.writeText "contract-greeter-seat.json" (
     builtins.toJSON {
       declared = lib.mapAttrs (
@@ -243,10 +269,20 @@ let
       inherit bindSocket;
       inherit (cfg) frontEnd progressInterval;
       sessions = "${sessions}/share";
+      firstHome = follow.firstHome // {
+        socket = firstHomeSocket;
+        accounts = follow.followedOf config;
+        limit = cfg.firstHomeLimit;
+        without = "couldn't get your home, starting without it";
+      };
     }
   );
-  # The broker greetd runs, and the framing server in front of the bind helper (one per connection).
-  inherit (import ./greeter/broker.nix { inherit pkgs seatFile bindScript; }) broker bindServe;
+  # The broker greetd runs, and the servers of its two sockets (one instance per connection).
+  inherit (import ./greeter/broker.nix { inherit pkgs seatFile bindScript; })
+    broker
+    bindServe
+    firstHome
+    ;
 in
 {
   # The builder moved to `contract.homeBuilder`, shared with following: a walk-up login and a
@@ -368,8 +404,9 @@ in
       type = lib.types.nullOr lib.types.ints.positive;
       default = 4;
       description = ''
-        How often, in seconds, a walk-up waiting on a stage of their login (a download, a build) is
-        told how far along it is. Each update is one more greetd `info` message, a line such as
+        How often, in seconds, a person waiting on a stage of their login (a download, a build) is
+        told how far along it is: a walk-up, or a declared account whose first home is on its way.
+        Each update is one more greetd `info` message, a line such as
         `building your home [#########-----------] 46% 12/26 built, 2m10s so far`. The default suits
         agreety, which prints each on a line of its own, and ReGreet, which hides a message after 5
         seconds and so needs the next one sooner.
@@ -378,6 +415,15 @@ in
         that does not take a stream of messages: tuigreet, which appends each and crashes once they
         outgrow the screen, and gtkgreet, which wants a click for every one.
       '';
+    };
+
+    # Not for a host to set: a wait nobody can cancel at most front ends must end, and what comes
+    # after it is a session, so there is nothing to tune. The suite shortens it.
+    firstHomeLimit = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 600;
+      internal = true;
+      description = "How long, in seconds, a declared account's login waits for its first home before the session starts without one (ADR-0032).";
     };
 
     defaultDesktop = lib.mkOption {
@@ -432,27 +478,25 @@ in
 
     # The privileged half of a walk-up login: root, one instance per connection, on a socket only
     # the greeter user can reach. The password crosses it, so it is never wider than that.
-    systemd.sockets.contract-greeter-bind = {
-      description = "The contract greeter's bind helper";
-      wantedBy = [ "sockets.target" ];
-      listenStreams = [ bindSocket ];
-      socketConfig = {
-        Accept = true;
-        SocketUser = "root";
-        SocketGroup = config.users.users.${config.services.greetd.settings.default_session.user}.group;
-        SocketMode = "0660";
-        DirectoryMode = "0755";
-      };
-    };
-    systemd.services."contract-greeter-bind@" = {
-      description = "Bind a walk-up account for the contract greeter";
-      serviceConfig = {
-        ExecStart = lib.getExe bindServe;
-        StandardInput = "socket";
-        StandardOutput = "journal";
-        StandardError = "journal";
-      };
-    };
+    systemd.sockets.contract-greeter-bind = helperSocket "The contract greeter's bind helper" bindSocket;
+    systemd.services."contract-greeter-bind@" =
+      helperService "Bind a walk-up account for the contract greeter" bindServe;
+    # …and what a declared account's first home is waited for through: it starts that account's follow
+    # and reads how it goes, and nothing else, so it is given nothing else.
+    systemd.sockets.contract-greeter-first-home = helperSocket "The contract greeter's wait for a first home" firstHomeSocket;
+    systemd.services."contract-greeter-first-home@" =
+      lib.recursiveUpdate (helperService "Wait for a declared account's first home" firstHome)
+        {
+          serviceConfig = {
+            ProtectSystem = "strict";
+            ProtectHome = "read-only";
+            # The log it reads is emptied as it grows (./greeter/nix_log.py).
+            ReadWritePaths = "-${follow.firstHome.stateDir}";
+            PrivateTmp = true;
+            PrivateNetwork = true;
+            NoNewPrivileges = true;
+          };
+        };
 
     # The greeter-seat baseline: the groups this seat's session shapes need + a `greeter-users`
     # marker group, pre-realized once, declaratively, so `provision` only ENROLLS each runtime

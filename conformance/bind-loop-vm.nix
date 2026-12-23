@@ -64,6 +64,7 @@ let
       ;
   };
   inherit (seatVM) mkSeatVM signer signerPub;
+  atTheGreeter = import ./at-the-greeter.nix;
 
   username = "alice";
   password = "bind-loop-pw";
@@ -202,9 +203,7 @@ let
   # The desktops the seat offers: each records who it runs as, in which logind session, and which
   # desktop it is, then stays up, so the session can be inspected while it is live. `marker` is the
   # seat's default, `published` the one alice publishes, `picked` one nobody publishes.
-  desktopNamed =
-    name:
-    ''echo "$(id -un) $XDG_SESSION_ID ${name}" > "$HOME/.bind-loop-session"; exec sleep infinity'';
+  desktopNamed = name: atTheGreeter.sessionMarker name;
   publishedDesktop = "published";
   # The bind socket, spoken as the broker speaks it.
   bindClient = lib.getExe (import ./bind-client.nix { inherit pkgs; });
@@ -328,45 +327,10 @@ mkSeatVM {
     };
 
   testScript = ''
-    import re
-
-    def session_of(user):
-        """The live session a login opened: who its desktop runs as, the logind session it is in, and
-        which desktop it is."""
-        machine.wait_for_file(f"/home/{user}/.bind-loop-session", timeout=600)
-        who, sid, desktop = machine.succeed(f"cat /home/{user}/.bind-loop-session").split()
-        assert who == user, f"the desktop runs as {who}, not {user}"
-        show = lambda p: machine.succeed(f"loginctl show-session {sid} -p {p} --value").strip()
-        assert show("Name") == user, show("Name")
-        assert show("Class") == "user", show("Class")
-        assert show("Seat") == "seat0", show("Seat")
-        machine.wait_for_unit(f"user@{machine.succeed(f'id -u {user}').strip()}.service")
-        return sid, desktop
-
-    def end_session(user, sid):
-        """Log out, and wait for the seat to be the greeter's again."""
-        machine.succeed(f"loginctl terminate-session {sid}")
-        machine.succeed(f"rm -f /home/{user}/.bind-loop-session")
-        greeter_waiting()
+    ${atTheGreeter.script}
 
     def front_end():
         return machine.succeed("pgrep -u greeter -x agreety").split()[0]
-
-    def greeter_waiting():
-        machine.wait_until_succeeds("pgrep -u greeter -f bin/contract-greeter-broker")
-        machine.wait_until_succeeds("pgrep -u greeter -x agreety")
-
-    def tty_lines():
-        return [l.rstrip() for l in machine.get_tty_text("1").splitlines() if l.strip()]
-
-    def screen():
-        """tty1 with every blank removed, so a line the console wrapped still reads whole."""
-        return "".join(machine.get_tty_text("1").split())
-
-    def tty_at(prompt):
-        """Wait until tty1's last line ends with `prompt`: the question asked NOW, not one on the
-        screen that was already answered."""
-        retry(lambda _: (lines := tty_lines()) != [] and lines[-1].endswith(prompt), 600)
 
     def walk_up(repo="${userRepo}", command=None):
         tty_at("login:")
@@ -397,7 +361,7 @@ mkSeatVM {
         tty_at("login:")
         assert "Login incorrect" in tty_lines()[-2], tty_lines()
         machine.fail(f"loginctl list-sessions --no-legend | grep -qw {user}")
-        machine.fail(f"test -e /home/{user}/.bind-loop-session")
+        machine.fail(f"test -e /home/{user}/${atTheGreeter.sessionFile}")
 
     second_prompt = ${if secondPrompt then "True" else "False"}
 
@@ -484,15 +448,6 @@ mkSeatVM {
     # 1. A WALK-UP, typed at agreety: username, then the broker's flake URL and password — and, on a
     # seat that asks one, the second answer, which the person gives: a wrong one fails the login, the
     # right one opens the session. agreety asks for "contract-desktop Default": the published desktop.
-    def shown_until(done):
-        """Everything tty1 showed until `done()`: the session clears the screen when it starts."""
-        seen = ""
-        for _ in range(3000):
-            if done():
-                return seen
-            seen += screen()
-        raise Exception("the login never got there")
-
     # The first walk-up is the one that builds: each stage is shown to the person as it begins.
     if second_prompt:
         walk_up()
@@ -507,7 +462,7 @@ mkSeatVM {
         answer_code("${username}", "${oathCode}")
     else:
         walk_up()
-        seen = shown_until(lambda: machine.execute("test -e /home/${username}/.bind-loop-session")[0] == 0)
+        seen = shown_until(lambda: machine.execute("test -e /home/${username}/${atTheGreeter.sessionFile}")[0] == 0)
     for stage in ["fetchingyoursource", "verifyingyourpublish", "buildingyourhome", "settingupyouraccount", "activatingyourhome"]:
         assert f"info:{stage}" in seen, (stage, seen[-2000:])
     # …and the build, which takes ${toString buildSeconds} seconds, says how far along it is every few of them, with

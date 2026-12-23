@@ -7,6 +7,12 @@ walk-up's is held here (flake URL, password, the bind helper's progress) until t
 realized the account, and then greetd's own conversation takes over. Whatever session the front end
 asks for, the broker starts the seat's session launcher: a front end's command never runs.
 
+A FIRST HOME is the one thing a declared account waits for, and only once greetd has let the person
+in: an account this seat follows that has no home here yet is shown its home arriving, and is told
+of greetd's success when it is there. Another helper starts the follow and says how it goes
+(./first_home.py). Whatever happens to that helper, the person is told so and the session opens: the
+wait is never a way to be locked out.
+
 A STRAY REPLY is one nobody gave to the question it would answer. A front end acknowledges each info
 message at once, with null, and ReGreet leaves its Login button live meanwhile: pressing Enter there
 sends an empty answer and starts a second run of acknowledgements, so from then on there is always
@@ -46,6 +52,13 @@ SESSION_LISTS = ("wayland-sessions", "xsessions")
 # own list (greeter/bind.nix and the route's in follow.nix), carried in the seat file.
 STAGES = SEAT["stages"]
 
+# The wait for a declared account's first home: the accounts this seat follows, the socket that tells
+# of one, how long the helper behind it may take, and what the person reads when there is no home.
+FIRST_HOME = SEAT["firstHome"]
+# How much longer than its limit the helper is given to say so itself, in seconds.
+GRACE = 10
+# How long a line stays up that the session would otherwise wipe at once, in seconds.
+READING = 4
 
 # What greetd's protocol asks the person, and what it only tells them.
 QUESTIONS = ("visible", "secret")
@@ -96,6 +109,7 @@ class Conversation:
         self.greetd_sock = greetd_sock
         self.greetd = None
         self.bind = None
+        self.home = None
         # How the last login ended, if badly: what a reply that comes after it is told again.
         self.ended = None
         self._reset()
@@ -117,12 +131,17 @@ class Conversation:
         self.told = False
         # greetd has let the person in: nothing is left to answer.
         self.ready = False
+        # When the wait for a first home is given up, and until when its last line is to be read.
+        self.home_until = 0
+        self.reading_until = 0
 
-    def _drop_bind(self):
-        # Closing the connection does not stop the bind: the helper runs to completion (ADR-0032).
-        if self.bind is not None:
-            self.bind.close()
-            self.bind = None
+    def _drop_helpers(self):
+        # Closing a connection stops neither a bind, which runs to completion (ADR-0032), nor a
+        # follow, which is a unit of its own.
+        for helper in (self.bind, self.home):
+            if helper is not None:
+                helper.close()
+        self.bind = self.home = None
 
     def _drop_greetd(self):
         if self.greetd is not None:
@@ -134,7 +153,7 @@ class Conversation:
             self.greetd = None
 
     def close(self):
-        self._drop_bind()
+        self._drop_helpers()
         if self.step is Step.GREETD:
             self._drop_greetd()
         elif self.greetd is not None:
@@ -172,7 +191,7 @@ class Conversation:
                 return self.cancel_session()
         except (ConnectionError, OSError, ValueError) as e:
             warn(f"{kind or 'a request'} failed: {e}")
-            self._drop_bind()
+            self._drop_helpers()
             self._drop_greetd()
             self._reset()
             return error(f"greeter: {e}", "error")
@@ -206,12 +225,67 @@ class Conversation:
         return reply
 
     def _in_or_not(self, reply):
-        """greetd's reply to an attempt to log in: a success is the end of the questions."""
+        """greetd's reply to an attempt to log in: a success is the end of the questions, though a
+        first home may still be on its way."""
         self.ready = reply.get("type") == "success"
+        if self.ready and self.username in FIRST_HOME["accounts"]:
+            return self._first_home()
         return self._greetd_reply(reply)
 
+    # -- a declared account's first home, once greetd has let the person in ------------------------
+
+    def _first_home(self):
+        self.home_until = time.monotonic() + FIRST_HOME["limit"] + GRACE
+        try:
+            self.home = connect(FIRST_HOME["socket"])
+            self.home.sock.settimeout(GRACE)
+            self.home.write({"type": "first-home", "username": self.username})
+        except OSError as e:
+            return self._without_home(FIRST_HOME["without"], f"no helper ({e})")
+        return self._next_from_home()
+
+    def _next_from_home(self):
+        """The helper's next message, shown as info, or greetd's success once the home is there. A
+        helper that fails in any way is no reason to keep the person out."""
+        try:
+            left = self.home_until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("still not done past its limit")
+            self.home.sock.settimeout(left)
+            msg = self.home.read()
+            kind = msg["type"]
+            if kind == "ok":
+                self._drop_helpers()
+                return SUCCESS
+            if kind == "progress":
+                return auth_message("info", STAGES[msg["stage"]])
+            if kind == "notice":
+                return auth_message("info", msg["text"])
+            if kind == "refused":
+                return self._without_home(msg["reason"], msg["reason"])
+            why = f"the helper said '{kind}'"
+        except (OSError, ValueError, LookupError, TypeError) as e:
+            why = f"the helper failed ({e or type(e).__name__})"
+        return self._without_home(FIRST_HOME["without"], why)
+
+    def _without_home(self, line, why):
+        warn(f"{self.username} logs in without a first home: {why}")
+        self._drop_helpers()
+        self.reading_until = time.monotonic() + READING
+        return auth_message("info", line)
+
+    def _let_in(self):
+        """The reply to anything said once greetd let the person in: what is left of the wait for
+        their first home, then the success."""
+        if self.home is not None:
+            return self._next_from_home()
+        time.sleep(max(0, self.reading_until - time.monotonic()))
+        return SUCCESS
+
+    # -- the login ---------------------------------------------------------------------------------
+
     def create_session(self, username):
-        self._drop_bind()
+        self._drop_helpers()
         self._drop_greetd()
         self._reset()
         self.ended = None
@@ -243,7 +317,7 @@ class Conversation:
 
     def respond(self, response):
         if self.ready:
-            return SUCCESS
+            return self._let_in()
         if self.step is None:
             return self.ended or error("no session is being created", "error")
         if self._is_question(self.asked):
@@ -289,7 +363,7 @@ class Conversation:
 
     def _refuse(self, reason):
         warn(f"walk-up refused: {reason}")
-        self._drop_bind()
+        self._drop_helpers()
         self.step = Step.REFUSED
         self.reason = reason
         return auth_message("error", reason)
@@ -311,7 +385,7 @@ class Conversation:
             return self._refuse(msg.get("reason") or "the bind was refused")
         if kind != "ok":
             return self._refuse(f"the bind helper said '{kind}'")
-        self._drop_bind()
+        self._drop_helpers()
         self.published = msg.get("desktop") or ""
         self.step = Step.GREETD
         # The walk-up typed their password already: it answers PAM's first secret question, however
@@ -342,6 +416,7 @@ class Conversation:
     def start_session(self, cmd):
         if self.step is not Step.GREETD or self.greetd is None:
             return error("no authenticated session to start", "error")
+        self._drop_helpers()
         desktop = self._desktop(cmd)
         home = pwd.getpwnam(self.username).pw_dir
         argv = [SEAT["session"], self.username, home] + ([desktop] if desktop else [])
@@ -352,7 +427,7 @@ class Conversation:
         return self._greetd_reply(reply)
 
     def cancel_session(self):
-        self._drop_bind()
+        self._drop_helpers()
         if self.step is Step.GREETD and self.greetd is not None:
             reply = self.greetd.request({"type": "cancel_session"})
             self.greetd.close()

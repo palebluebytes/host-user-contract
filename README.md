@@ -91,7 +91,9 @@ told the same in a desktop notification that updates in place, on a desktop that
 `graphical-session.target`; `contract.follow.notifications = false` turns it off.
 
 A user's **first** home on a machine is activated as soon as it is ready, even in a session, which
-they then log out of and back in to see all of it.
+they then log out of and back in to see all of it. At the greeter their first login waits for it, for
+up to ten minutes, and shows how far along it is; if it cannot be had, the login screen says so and
+the session opens without it.
 
 **A host with an ephemeral root must persist `/var/lib/contract-follow`.** It holds what a follow
 remembers per user: the serial it will not go back past, and the last home it built, rooted against
@@ -270,7 +272,8 @@ No user is named. The greeter authenticates on `users/<u>/identity.json` and the
 intersects those with what this seat runs, builds that home — the same contractPackage a follow
 builds, unless you bind `contract.homeBuilder` — and realizes the account.
 
-While the home downloads and builds, the login screen says how far along it is, every
+While a home downloads and builds — a walk-up's, or the first one of an account the seat itself
+declares and follows — the login screen says how far along it is, every
 `contract.greeter.progressInterval` seconds (4 by default). With tuigreet or gtkgreet as the front
 end set it to `null`, which leaves one line per stage.
 
