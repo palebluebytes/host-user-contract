@@ -1,7 +1,7 @@
 # The greeter is a contract deliverable
 
-**Status:** Accepted (2026-08-20). Makes [0001](0001-host-user-contract.md)'s north star the
-contract's promise rather than each fleet's rebuild.
+**Status:** Accepted (2026-08-20, revised 2026-12-23). Makes [0001](0001-host-user-contract.md)'s
+north star the contract's promise rather than each fleet's rebuild.
 
 *"Any host runs a greeter that takes a flake URL, a username and a password, and transparently
 enables that person"* is the contract's north star. Describing the greeter as a **consumer**
@@ -21,7 +21,7 @@ package-free ([0002](0002-contract-is-a-standalone-flake.md)).
 | | what | where |
 | --- | --- | --- |
 | **Canonical & mandatory** | the eval-free auth ordering, the mode-selection rule, the account rule, the derived safe set | pure `lib`/modules, no package |
-| **Reference & replaceable** | the greetd integration, the broker, the privileged provisioning helper | the module a host may swap |
+| **Reference & replaceable** | the greetd integration, the broker, the privileged helpers | the module a host may swap |
 
 A replacement greeter is **conformant** iff it (1) authenticates eval-free on inert identity data
 before any user Nix runs, (2) builds the user's own published home through the contract, and
@@ -32,7 +32,7 @@ A host **cannot weaken** the canonical half: it is the contract, not the program
 
 ## The reference greeter is split by privilege
 
-The reference program runs in three parts, and the boundary between them is the point:
+The reference program runs in four parts, and the boundary between them is the point:
 
 - **The broker** runs as greetd's unprivileged `greeter` user, between greetd and the **front end** —
   any program that speaks greetd's protocol, the host's choice
@@ -41,6 +41,11 @@ The reference program runs in three parts, and the boundary between them is the 
 - **The bind helper** runs as root, one instance per connection on a socket only the greeter user
   can open. It does the steps that need power — fetch, eval-free authentication, mode selection,
   build, provision — for a walk-up, and answers with the desktop to launch.
+- **The first-home helper** runs as root too, one instance per connection on a second socket with the
+  same owner and mode. It has the power for one thing: to start the follow of an account this seat
+  declares and follows, and say how it goes, while the broker holds back the login of an account that
+  has no home here yet ([0032](0032-the-greeter-brokers-greetds-protocol.md)). It takes a name and
+  nothing else, and it cannot refuse a login: however it ends, the session opens.
 - **The session** is greetd's own. The broker asks greetd to authenticate the user through PAM and start
   the session, so it is a real logind session with its own seat, runtime directory and user manager,
   and PAM's session modules (a keyring unlock among them) run as at any login.
@@ -48,7 +53,9 @@ The reference program runs in three parts, and the boundary between them is the 
 PAM at the last step is session establishment, not the authorisation: a walk-up was already decided
 on inert data before any Nix ran, and the account it realized carries the identity's password. An
 account the seat itself declares takes the short path — username and password straight to greetd —
-because its home is already followed and there is nothing to fetch.
+because its home is already followed and there is nothing to fetch. Only its **first** home may still
+be on its way: then the login waits for it once greetd has accepted the password, up to a limit
+([0032](0032-the-greeter-brokers-greetds-protocol.md)).
 
 Running the whole flow as root inside greetd's greeter session was rejected: the front end faces
 whoever is at the keyboard, and a desktop launched from inside the greeter's session gets none of a
