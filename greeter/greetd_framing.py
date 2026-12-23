@@ -1,7 +1,8 @@
 """greetd's framing, the one copy: a native-endian u32 length, then a JSON message, each way.
 
-greetd frames its protocol so, and the greeter frames its bind socket the same way (ADR-0032). The
-broker, the bind socket's server and the tests' bind client all speak it through this module.
+greetd frames its protocol so, and the greeter frames its two helper sockets, bind and first-home,
+the same way (ADR-0032). The broker, the server behind each socket and the tests' bind client all
+speak it through this module.
 """
 
 import json
