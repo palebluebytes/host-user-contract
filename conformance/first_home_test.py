@@ -50,6 +50,8 @@ def refused(reason):
 
 
 OK = {"type": "ok"}
+# What a login is told at once, when no follow is under way yet.
+WAITING = notice("waiting for your home")
 
 
 class FirstHome(unittest.TestCase):
@@ -163,6 +165,7 @@ class FirstHome(unittest.TestCase):
         self.assertEqual(
             self.starts(), [f"start --no-block contract-follow-{ME}.service"]
         )
+        self.assertEqual(broker.read(), WAITING)
         self.begins()
         self.assertEqual(broker.read(), progress("verifying"))
         self.record("building")
@@ -201,6 +204,7 @@ class FirstHome(unittest.TestCase):
         broker = self.ask()
         self.started(times=2)
         self.begins()
+        self.assertEqual(broker.read(), WAITING)
         self.assertEqual(broker.read(), progress("verifying"))
         self.home_arrives()
         self.assertEqual(self.rest(broker), [OK])
@@ -242,10 +246,12 @@ class FirstHome(unittest.TestCase):
         self.started()
         self.begins()
         self.record("retrying", "fetch")
-        said = [broker.read()]
-        if said[0] == progress("verifying"):
-            said = [broker.read()]
-        self.assertEqual(said, [notice("can't reach your source, trying again")])
+        said = [broker.read(), broker.read()]
+        if said[1] == progress("verifying"):
+            said[1] = broker.read()
+        self.assertEqual(
+            said, [WAITING, notice("can't reach your source, trying again")]
+        )
         # Asked for, rather than waited for: systemd's own next try may be minutes away.
         self.started(times=2)
         self.begins()
@@ -262,6 +268,7 @@ class FirstHome(unittest.TestCase):
         self.started()
         time.sleep(1.5)
         self.begins()
+        self.assertEqual(broker.read(), WAITING)
         self.assertEqual(broker.read(), progress("verifying"))
         self.home_arrives()
         self.assertEqual(self.rest(broker), [OK])
@@ -295,15 +302,34 @@ class FirstHome(unittest.TestCase):
                     self.begins()
                 self.assertEqual(self.rest(broker)[-1], refused(WITHOUT))
 
+    def says_it_waits(self, broker, updates=2):
+        for _ in range(updates):
+            line = broker.read()
+            self.assertEqual(line["type"], "notice")
+            self.assertRegex(line["text"], r"^waiting for your home, \d+s so far$")
+
     def test_one_that_waits_for_the_network_to_start_is(self):
+        # Or for another follow of the account to finish: this one has said nothing yet, so the person
+        # is told at once that they wait, and goes on being told.
         self.unit("ActiveState=inactive\nJob=12\n")
-        broker = self.ask()
-        self.started()
-        time.sleep(6)
+        broker = self.ask(interval=2)
+        self.assertEqual(broker.read(), WAITING)
+        self.says_it_waits(broker, updates=3)
         self.begins()
-        self.assertEqual(broker.read(), progress("verifying"))
+        while (said := broker.read())["type"] == "notice":
+            pass
+        self.assertEqual(said, progress("verifying"))
         self.home_arrives()
-        self.assertEqual(self.rest(broker), [OK])
+        self.assertEqual(self.rest(broker)[-1], OK)
+
+    def test_it_goes_on_saying_so_until_a_failed_fetch_is_tried_again(self):
+        broker = self.ask(interval=1)
+        self.started()
+        self.begins()
+        self.record("retrying", "fetch")
+        while broker.read() != notice("can't reach your source, trying again"):
+            pass
+        self.says_it_waits(broker)
 
     def test_a_systemd_that_does_not_answer_opens_the_session(self):
         self.replace(self.at("broken"), "")
@@ -315,6 +341,7 @@ class FirstHome(unittest.TestCase):
         for junk in ('{"state":', "[]", '{"state":"evil","run":"x"}', '{"state":{}}'):
             self.replace(self.at("run", ME, "status"), junk)
             time.sleep(0.6)
+        self.assertEqual(broker.read(), WAITING)
         self.begins()
         self.assertEqual(broker.read(), progress("verifying"))
         self.home_arrives()
@@ -333,6 +360,7 @@ class FirstHome(unittest.TestCase):
     def test_a_long_stage_says_how_far_along_it_is_in_our_words(self):
         broker = self.ask(interval=1)
         self.started()
+        self.assertEqual(broker.read(), WAITING)
         self.begins()
         self.assertEqual(broker.read(), progress("verifying"))
         self.record("building")
@@ -355,7 +383,7 @@ class FirstHome(unittest.TestCase):
         self.started()
         self.begins()
         threading.Timer(3, self.home_arrives).start()
-        self.assertEqual(self.rest(broker), [progress("verifying"), OK])
+        self.assertEqual(self.rest(broker), [WAITING, progress("verifying"), OK])
 
     def test_a_login_that_is_abandoned_ends_the_wait_and_not_the_follow(self):
         broker = self.ask()

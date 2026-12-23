@@ -20,20 +20,32 @@ class Reporter:
         self.interval = interval
         # Nix's log (`nix_log.Tail`), or None when there is none to read.
         self.log = log
+        # The stage under way: None before the first and while waiting for the next (`wait`).
         self.name = None
-        self.stage = Stage("", time.monotonic())
+        self.stage = None
         self.announced = set()
         self.said = time.monotonic()
 
     def begin(self, name):
         """The stage `name` began."""
-        self._read()
+        words, now = self.stages.get(name, name), time.monotonic()
+        if self.name is None:
+            self.stage = Stage(words, now)
+        else:
+            self._read()
+            self.stage = self.stage.then(words, now)
         self.name = name
-        self.stage = self.stage.then(self.stages.get(name, name), time.monotonic())
         if name not in self.announced:
             self.announced.add(name)
             self.peer.send({"type": "progress", "stage": name})
             self.said = time.monotonic()
+
+    def wait(self, words, first=None):
+        """No stage is under way, and one is to come: `words` say so, and how long it takes, after the
+        line `first` if there is something else to say first."""
+        self.name = None
+        self.stage = Stage(words, time.monotonic())
+        self.say(first or words)
 
     def say(self, text):
         self.peer.send({"type": "notice", "text": text})
@@ -41,13 +53,14 @@ class Reporter:
 
     def due(self):
         """How many seconds until the person is to hear how far along it is, or None for never."""
-        if self.interval is None or self.name is None:
+        if self.interval is None or self.stage is None:
             return None
         return max(0, self.said + self.interval - time.monotonic())
 
     def update(self):
         """How far along it is, now."""
-        self._read()
+        if self.name is not None:
+            self._read()
         now = time.monotonic()
         self.peer.update(self.stage.line(now))
         self.said = now

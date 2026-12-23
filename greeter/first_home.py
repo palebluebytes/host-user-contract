@@ -43,6 +43,7 @@ FIRST_HOME = SEAT["firstHome"]
 CAUSES = FIRST_HOME["causes"]
 
 WITHOUT = FIRST_HOME["without"]
+WAITING = "waiting for your home"
 TOO_LONG = "your home is taking long, starting without it: it comes when ready"
 
 # How often the record is looked at, and systemd asked whether the follow still runs, in seconds.
@@ -127,7 +128,8 @@ class Wait:
         self.until = time.monotonic() + FIRST_HOME["limit"]
         # What the record said before this login asked: an earlier follow's end is not an answer.
         self.before = follow.record()
-        if self.before is not None and self.before["state"] not in ENDS:
+        self.waiting = self.before is None or self.before["state"] in ENDS
+        if not self.waiting:
             self.before = None
         self.run = None
         self.report = Reporter(peer, STAGES, INTERVAL)
@@ -138,6 +140,10 @@ class Wait:
     def answer(self):
         """The one message that ends the wait, or None when nobody is left to read it."""
         self.follow.start()
+        if self.waiting:
+            # It may be a while before the follow says anything: it starts once the network is up, and
+            # runs once any other follow of the account's is over.
+            self.report.wait(WAITING)
         ask, over = time.monotonic() + ASK, False
         while not self.peer.hung_up():
             now = time.monotonic()
@@ -177,8 +183,7 @@ class Wait:
             if state == "retrying" and record["run"] not in self.failed:
                 self.failed.add(record["run"])
                 if len(self.failed) == 1:
-                    self.report.say(f"{why}, trying again")
-                    self.report.name = None
+                    self.report.wait(WAITING, first=f"{why}, trying again")
                     self.again = time.monotonic() + RETRY
                     return None
             elif state == "retrying":

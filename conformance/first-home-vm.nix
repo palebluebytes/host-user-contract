@@ -226,6 +226,7 @@ mkSeatVM {
 
     # THE SOURCE IS DOWN: tried once more, then said, and the session opens.
     seen = shown_at_login("testuser")
+    assert "info:waitingforyourhome" in seen, seen[-2000:]
     assert "info:can'treachyoursource,tryingagain" in seen, seen[-2000:]
     assert f"{without}:can'treachyoursource" in seen, seen[-2000:]
     sid, home = session_of("testuser")
