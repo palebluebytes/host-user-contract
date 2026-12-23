@@ -112,9 +112,10 @@ let
 
   # WHEN A FAILED FETCH IS TRIED AGAIN (ADR-0011): the schedule of the boot and login follow, in
   # seconds, and the one place its bound comes from. systemd carries it out (`RestartSec`,
-  # `RestartSteps`, `RestartMaxDelaySec`): the first wait is `firstSec`, which is at once, and `steps` waits rise from it, each by the same factor, until
-  # every later one is `maxSec`: 5 s, 28 s, 2 min 40 s, then 15 min. `awakeSec` is how long to go on;
-  # systemd's waits stand still while the machine sleeps, so it counts time awake.
+  # `RestartSteps`, `RestartMaxDelaySec`): the first wait is `firstSec`, which is at once, and
+  # `steps` waits rise from it, each by the same factor, until every later one is `maxSec`: 5 s, 28 s,
+  # 2 min 40 s, then 15 min. `awakeSec` is how long to go on; systemd's waits stand still while the
+  # machine sleeps, so it counts time awake.
   retrySchedule = {
     firstSec = fetchPause;
     steps = 3;
