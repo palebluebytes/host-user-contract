@@ -275,6 +275,11 @@ let
       )
     } $out/flake.lock
   '';
+  # …and one that is no flake: its flake.nix does not parse.
+  notAFlake = pkgs.runCommand "follow-vm-not-a-flake" { } ''
+    cp -r --no-preserve=mode ${unreachableInput} $out
+    echo '{ inputs = ' > $out/flake.nix
+  '';
   sign = "${(mkSourceTools pkgs).sign}/bin/contract-sign";
   activateLocal = "${(mkSourceTools pkgs).activateLocal}/bin/contract-activate-local";
   # Where the contract marks the home an account runs (CONTEXT.md, active home).
@@ -480,11 +485,12 @@ mkSeatVM {
     machine.fail("${fetch} followalias 1")
 
     # A FAILED FETCH IS TOLD APART, by the status the retry goes by: a source that cannot be reached
-    # and an input that cannot, but neither a source that is refused nor a builder that failed,
-    # whatever status it failed with.
+    # and an input that cannot, but neither a source that is refused, nor one that is no flake, nor a
+    # builder that failed, whatever status it failed with.
     exits(75, "${fetch} git+file:///srv/nowhere.git 1")
     exits(1, "${fetch} followalias 1")
     exits(75, "${build} ${unreachableInput} testuser cli tier1")
+    exits(1, "${build} ${notAFlake} testuser cli tier1")
     exits(1, "${buildFailing75} ${served} testuser cli tier1")
 
     # Nothing new published: following again activates nothing.

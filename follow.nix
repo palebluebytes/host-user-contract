@@ -654,6 +654,13 @@ let
           ${posture.shellFunctions}
           conf=$(posture_config "$tier" "$src")
           nix ${nixArgs} flake archive "$src" >/dev/null || {
+            # The same command fails on a source that is no flake at all, or whose lock is incomplete,
+            # which fetching again would not change. Asked offline, Nix reads the flake and its lock and
+            # fetches nothing, so it tells the two apart.
+            nix ${nixArgs} flake metadata --offline "$src" >/dev/null || {
+              echo "$src is not a flake with every input locked" >&2
+              exit 1
+            }
             echo "cannot fetch the inputs $src locks" >&2
             exit ${toString fetchFailed}
           }
