@@ -1357,8 +1357,9 @@ let
       # The three share the follow's state, so they run one at a time, in the order they were asked.
       # Each says what it is doing in the account's one status record (./follow-status.nix), once it
       # has the lock; `settle <moment>`, every unit's ExecStopPost, finishes the record of one that was
-      # killed, and takes no lock: the next follow may already hold it. A logout with nothing staged
-      # begins no record, so it leaves the last follow's standing.
+      # killed, and takes no lock: the next follow may already hold it. A logout begins no record with
+      # nothing staged, nor while a failed fetch waits to be tried again: that is still what there is
+      # to say of the account's home. It leaves the last follow's standing.
       #
       # A `stage` whose FETCH failed is tried again, because nobody is there to ask again: a machine
       # that booted before its network would otherwise keep an old home until the next boot or login.
@@ -1376,6 +1377,7 @@ let
             inherit stateDir;
           })
           status.recorder
+          status.reader
           pkgs.systemd
           pkgs.util-linux
           pkgs.coreutils
@@ -1493,7 +1495,9 @@ let
               # The session that closed may take a moment to say so.
               for _ in 1 2 3 4 5; do
                 if ! in_session; then
-                  [ ! -e "$state/staged/key" ] || record begin
+                  if [ -e "$state/staged/key" ] && ! contract-follow-status --retrying "$user"; then
+                    record begin
+                  fi
                   arrive --activate-staged "$user" || status=$?
                   finish "$status"
                 fi
@@ -1539,7 +1543,7 @@ let
       # own message only names the unit — or passes on what systemd said, when nothing ran.
       #
       # `contract-follow --status [user]`: what the last follow did or is doing, and whether a home is
-      # staged. It asks nothing of systemd, so it works in any session.
+      # staged. It works in any session.
       cli = pkgs.writeShellApplication {
         name = "contract-follow";
         runtimeInputs = [

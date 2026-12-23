@@ -44,7 +44,7 @@
 #     is not held by it;
 #   - a login STAGES the home: built, rooted and recorded with provenance of its own, and not
 #     activated while the session is open; a second login builds nothing more; the last session
-#     closing activates it;
+#     closing activates it, and leaves the status of a fetch that is still being tried again as it is;
 #   - `contract-follow`, run by the user in a session, activates at once, a first home with the same
 #     advice as any other way; with the source out of reach it applies the staged home, and still fails;
 #   - a home staged before the machine went down is activated at the next boot, though the source
@@ -105,7 +105,7 @@ let
   # whose `activate` the contract's mark names, so a publish that should activate must publish a
   # home the account does not run. The source publishes the generation its member's `generation`
   # file names (the first, with none), so the test moves a home by editing that file.
-  generations = 10;
+  generations = 11;
   homeOf =
     username: generation:
     pkgs.runCommand "follow-vm-home-${username}-${toString generation}" { } ''
@@ -689,8 +689,11 @@ mkSeatVM {
     assert "cannot reach" in journal(now) and "trying again" not in journal(now), journal(now)
     assert show(unit, "SubState") == "auto-restart"
 
-    # A source that stays away is GIVEN UP on, at the bound, and the follow says so.
+    # STOPPED while it waits, it is not tried again, and nobody is told that it is.
     machine.succeed(f"systemctl stop {unit}")
+    says(["the last follow failed: can't reach your source"])
+
+    # A source that stays away is GIVEN UP on, at the bound, and the follow says so.
     retry_every("1s", 1)
     machine.fail(f"systemctl start {unit}")
     machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'gave up'", timeout=120)
@@ -794,6 +797,30 @@ mkSeatVM {
     end_session()
     machine.succeed("mv ${remote}.gone ${remote}")
 
+    # A LOGOUT WHILE A FAILED FETCH WAITS to be tried again activates the staged home, and the status
+    # goes on saying what is still true: the source is out of reach, and is tried again.
+    publish_generation(11, "logout-offline")
+    rev = published_now()
+    hold_session()
+    machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
+    follow_done()
+    ${followSeat.vanish}
+    retry_every("1h", 99)
+    machine.fail(f"systemctl start {unit}")
+    retried = "the last follow failed, and is tried again on its own: can't reach your source"
+    says([retried, ready])
+    end_session()
+    machine.wait_until_succeeds(activations + " | grep -qx 10")
+    wait_for("contract-follow-logout-testuser.service", "ActiveState", "inactive")
+    machine.succeed(f"test ! -e {staged}")
+    assert show(unit, "SubState") == "auto-restart"
+    says([retried])
+    machine.succeed(
+        f"systemctl stop {unit}",
+        f"rm /run/systemd/system/{unit}.d/retry.conf && systemctl daemon-reload",
+        "mv ${remote}.gone ${remote}",
+    )
+
     # A STAGED HOME IS ACTIVATED AT THE NEXT BOOT. Staged during a session, and the machine goes down
     # hard, so no logout activates it — and the source is gone by the time it is back, so the boot's
     # follow fails, and still activates the home it had staged.
@@ -802,7 +829,7 @@ mkSeatVM {
     hold_session()
     machine.wait_until_succeeds(f"grep -qx 'rev={rev}' {staged}")
     follow_done()
-    assert machine.succeed(activations).strip() == "9"
+    assert machine.succeed(activations).strip() == "10"
     ${followSeat.vanish}
     machine.succeed("sync")
     machine.crash()
