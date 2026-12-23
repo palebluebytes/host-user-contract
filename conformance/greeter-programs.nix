@@ -2,6 +2,9 @@
 # with nothing else of a seat running, so what a VM can only show happening once is covered here case
 # by case (ADR-0032):
 #
+#   progress     the line a person reads while their home arrives — a pure function of Nix's log
+#   nix-log      reading that log while Nix writes it
+#   bind-serve   the bind socket's server, against a stand-in bind helper
 #   broker       the broker, between a stand-in greetd and front ends that behave as real ones do
 #
 # The programs are the shipped ones, packaged as a seat packages them; only what they talk to is the
@@ -31,7 +34,10 @@ let
 in
 {
   drvs = {
+    greeterProgress = test "progress" ./progress_test.py;
+    greeterNixLog = test "nix-log" ./nix_log_test.py;
     greeterBroker = test "broker" ./broker_test.py;
+    greeterBindServe = test "bind-serve" ./bind_serve_test.py;
   };
   assertions = [ ];
 }

@@ -13,11 +13,16 @@
 # and provisioning the account at runtime. The session it prepares is always secret-free (ADR-0003).
 #
 # stdout is the answer channel: a `progress <stage>` line as each stage begins (`stages` below: its
-# own fetch, then the route's, through CONTRACT_REPORT_FD), then `ok <desktop>` once the account is realized and its home activated (the
-# desktop is the selected mode's parameter, possibly empty) — or, when it declines, `refused
-# <reason>`, the reason the framing server hands the broker, from this helper or from the route.
-# Either way it exits non-zero without an `ok`. stderr is the journal's: the whole story, Nix's own
-# errors included.
+# own fetch, then the route's, through CONTRACT_REPORT_FD), then `ok <desktop>` once the account is
+# realized and its home activated (the desktop is the selected mode's parameter, possibly empty) —
+# or, when it declines, `refused <reason>`, the reason the framing server hands the broker, from this
+# helper or from the route. Either way it exits non-zero without an `ok`. `retrying`, once at most,
+# says a fetch failed and is tried again: it takes back a `refused` before it, and the stages it goes
+# through again are reported again. stderr is the journal's: the whole story, Nix's own errors
+# included.
+#
+# CONTRACT_PROGRESS_LOG, when the caller sets it, is where the walk-up's Nix writes its log, for the
+# caller to read progress from; unset, nothing about its Nix changes.
 {
   pkgs,
   lib,
@@ -35,6 +40,9 @@
   # run set and the floor are read from the contract inside it, so nothing about what this machine
   # can run is stated here — see ./mode-select-eval.nix.
   modeSelectScript,
+  # The exit status that says a fetch failed and nothing else did (../follow.nix), passed on by the
+  # route and by its resolve step: the one failure that is tried again.
+  fetchFailed,
   # The published index's runtime reader (./published.nix `mkIndexReader`): the mode's parameters
   # come off the index through its owner, defaults and version gate included, never a jq path.
   indexReader,
@@ -62,6 +70,8 @@ let
     fetching = "fetching your source";
   }
   // homeArrival.stages;
+  # The seconds before a failed fetch is tried again: what a fetch leaves between its own attempts.
+  retryDelay = 5;
   stage =
     name:
     assert lib.assertMsg (stages ? ${name}) "greeter: no bind stage '${name}'";
@@ -116,7 +126,8 @@ pkgs.writeShellApplication {
     # tree is the one signed. No flake output is evaluated, so no user Nix has run yet. Fetched as a
     # follow fetches: no registry, the repo's nixConfig ignored, and a fresh fetcher cache, so an
     # unreachable source fails rather than logging a returning user in on the tree they had last
-    # time. One attempt, not a follow's six: a person is waiting at the prompt, and may try again.
+    # time. One attempt at a time, not a follow's six, and one retry for the whole login, which the
+    # person waiting is told of (`again`).
     #
     # A STRANGER typed this URL, before any authentication, and this helper is root. So the fetch
     # may reach only what anyone could: a REMOTE git source, or a repository already in the
@@ -146,12 +157,31 @@ pkgs.writeShellApplication {
     fetchHome=$(mktemp -d)
     trap 'rm -rf "$fetchHome"' EXIT
     uncredentialed() {
+      # The log setting is one more line beside those that withhold: it says where Nix writes, not
+      # what it may reach.
+      local config="access-tokens =
+    netrc-file = /dev/null"
+      if [ -n "''${CONTRACT_PROGRESS_LOG:-}" ]; then
+        config+=$'\n'"json-log-path = $CONTRACT_PROGRESS_LOG"
+      fi
       env -u SSH_AUTH_SOCK HOME="$fetchHome" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
         GIT_SSH_VARIANT=simple GIT_SSH_COMMAND=${lib.getExe noSsh} HGRCPATH=${hgrc} \
-        NIX_CONFIG="access-tokens =
-    netrc-file = /dev/null" "$@"
+        NIX_CONFIG="$config" "$@"
     }
-    resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1) || refuse "$resolved"
+    # ONE RETRY, for a fetch that failed and nothing else, which its status says: a refused publish
+    # or a wrong password would be answered the same. One for the whole login, whichever of its
+    # fetches — the source here, the source again or an input in the route — fails first.
+    retried=
+    again() { # <status>
+      if [ "$1" != ${toString fetchFailed} ] || [ -n "$retried" ]; then return 1; fi
+      retried=1
+      echo "greeter: a fetch for '$username' failed — trying once more" >&2
+      echo retrying
+      sleep ${toString retryDelay}
+    }
+    until resolved=$(uncredentialed contract-resolve-published "$flake" "$username" "$signers" 1); do
+      again "$?" || refuse "$resolved"
+    done
     src=$(jq -r .path <<<"$resolved")
 
     # 3. SELECT THE MODE — the same selection a declarative bind makes, because it is literally the
@@ -185,10 +215,14 @@ pkgs.writeShellApplication {
     # the gate provisions the account, then activates, scopes and records — or refuses, saying why.
     # stdout is the answer channel, so the route's own chatter goes with the diagnostics, and the
     # stages it reports, and its refusal, come back on stdout through fd 5.
+    # A fetch that fails here runs the whole route again: until its last fetch it has changed
+    # nothing but the walk-up record, which the same publish passes again.
     exec 5>&1
-    printf '%s\n' "$password" |
+    until printf '%s\n' "$password" |
       uncredentialed env CONTRACT_REPORT_FD=5 contract-home-arrival "$flake" "$username" "$mode" "$signers" "$tier" 1 \
-        ${lib.getExe gateScript} >&2
+        ${lib.getExe gateScript} >&2; do
+      again "$?" || exit 1
+    done
 
     # 5. hand back the desktop selected at 3b; greetd opens the session, the launcher renders it.
     echo "ok $desktop"

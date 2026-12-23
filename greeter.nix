@@ -169,6 +169,7 @@ let
       signersFile
       ;
     inherit (published) publishedIndexOf;
+    inherit (follow) fetchFailed;
     inherit (cfg) tier;
     modeSelectScript = modeSelectEval;
     indexReader = published.mkIndexReader pkgs;
@@ -221,10 +222,11 @@ let
   # What the broker needs to know about this seat, frozen to store JSON: the accounts its own
   # config declares (each with the desktop its bound mode asks for, empty when none), the desktops
   # it offers, the session launcher, the helper's socket, the front end, and the session list with
-  # its marker spelling; and what the person reads for each stage the bind helper reports. A
-  # declared account's login is greetd's alone; the seat already follows its home. The desktop is
-  # the account's `requestedDesktop`, the one reader that may ask whether a bind wrote `modeParams`
-  # at all: reading `modeParams` itself would throw on an account no bind wrote (modules.nix).
+  # its marker spelling; what the person reads for each stage the bind helper reports, and how often
+  # within one. A declared account's login is greetd's alone; the seat already follows its home. The
+  # desktop is the account's `requestedDesktop`, the one reader that may ask whether a bind wrote
+  # `modeParams` at all: reading `modeParams` itself would throw on an account no bind wrote
+  # (modules.nix).
   seatFile = pkgs.writeText "contract-greeter-seat.json" (
     builtins.toJSON {
       declared = lib.mapAttrs (
@@ -239,7 +241,7 @@ let
       inherit (bindScript) stages;
       session = lib.getExe sessionScript;
       inherit bindSocket;
-      inherit (cfg) frontEnd;
+      inherit (cfg) frontEnd progressInterval;
       sessions = "${sessions}/share";
     }
   );
@@ -359,6 +361,22 @@ in
         running the marker `contract-desktop <name>`. A front end that asks for a session by command
         (agreety's `--cmd`, its `!command`) names one the same way; any command that is not a marker
         starts the published desktop, and never runs.
+      '';
+    };
+
+    progressInterval = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = 4;
+      description = ''
+        How often, in seconds, a walk-up waiting on a stage of their login (a download, a build) is
+        told how far along it is. Each update is one more greetd `info` message, a line such as
+        `building your home [#########-----------] 46% 12/26 built, 2m10s so far`. The default suits
+        agreety, which prints each on a line of its own, and ReGreet, which hides a message after 5
+        seconds and so needs the next one sooner.
+
+        `null` sends one line as each stage begins and nothing within it. Set it with a front end
+        that does not take a stream of messages: tuigreet, which appends each and crashes once they
+        outgrow the screen, and gtkgreet, which wants a click for every one.
       '';
     };
 

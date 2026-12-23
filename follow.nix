@@ -773,7 +773,7 @@ let
   #   tier            the trust tier, whose posture the build step looks up (./posture.nix) — the
   #                   one place a tier is checked.
   #   fetch-attempts  six for a follow, outlasting a boot whose names resolve late; one where a
-  #                   person is waiting at a prompt.
+  #                   person is waiting at a prompt, whose caller tells them before it tries again.
   #   gate            a program that ADMITS a person whose account the route does not own yet — a
   #                   greeter's. The route asks `<gate> admit <src> <user>` (handing it the route's
   #                   own stdin, which nothing else reads) once the published revision is verified
@@ -1526,5 +1526,6 @@ in
     followConfig
     loginTrigger
     signerLinesFor
+    fetchFailed
     ;
 }

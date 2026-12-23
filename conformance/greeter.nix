@@ -57,6 +57,21 @@ let
         true
     )).success;
 
+  # Whether a seat may set its progress interval to `n`, as far as the program greetd runs.
+  progressEvery =
+    n:
+    builtins.tryEval (
+      builtins.seq
+        (eval [
+          greeterModule
+          {
+            contract.greeter.enable = true;
+            contract.greeter.progressInterval = n;
+          }
+        ]).services.greetd.settings.default_session.command
+        true
+    );
+
   # The auth-flow EXECUTION test (the CANONICAL eval-free auth): pull the
   # actual shipped `contract-greeter-auth` script out of the enabled greeter's systemPackages and
   # run it against the PORTABLE reference user's real identity.json. It must accept the right
@@ -284,6 +299,15 @@ in
         && lib.hasSuffix "/bin/contract-greeter-broker" greeterBound.services.greetd.settings.default_session.command
         && lib.hasInfix "/bin/agreety " greeterBound.contract.greeter.frontEnd
         && lib.hasInfix "contract-desktop Default" greeterBound.contract.greeter.frontEnd;
+    }
+    {
+      # ReGreet hides a message after five seconds, so the default must come round sooner; and a
+      # host whose front end cannot take a stream of messages turns the updates off (ADR-0032).
+      name = "greeter: a long stage is updated often enough for every default front end, or never when the host says null";
+      ok =
+        greeterBound.contract.greeter.progressInterval < 5
+        && (progressEvery null).success
+        && !(progressEvery 0).success;
     }
     {
       # A desktop's NAME is one word of a marker command (`contract-desktop <name>`), which a front

@@ -238,8 +238,9 @@ repo they control; that adds nothing to what write access already gave them.
     credentials, for the source, for every input its lock names and for whatever the home's
     evaluation fetches: no netrc, no access token, and no ssh for git or Mercurial, so neither a
     `git+ssh:` or `hg+ssh:` input nor an eval-time `fetchTree` reaches what the host's identity
-    reads. It tries once, because a person is waiting and
-    can try again.
+    reads. A fetch that fails is tried once more, and the person waiting is told so; then the login
+    ends, saying why, and they can try again
+    ([0032](0032-the-greeter-brokers-greetds-protocol.md)).
   - **Its account may be new.** An account that does not exist runs no home, so the route
     activates one for it even when the name's record says the same tree was activated before.
   - **It restores no last home.** Nobody is admitted until the fetched tree says who they are, so a

@@ -262,6 +262,10 @@ No user is named. The greeter authenticates on `users/<u>/identity.json` and the
 intersects those with what this seat runs, builds that home — the same contractPackage a follow
 builds, unless you bind `contract.homeBuilder` — and realizes the account.
 
+While the home downloads and builds, the login screen says how far along it is, every
+`contract.greeter.progressInterval` seconds (4 by default). With tuigreet or gtkgreet as the front
+end set it to `null`, which leaves one line per stage.
+
 It confers the **safe set** — every feature conferring no privileged group — which is now
 **empty**: a stranger gets a *session*, not powers. The desktop they get comes from
 `contract.modes`, and it is why a seat with no display no longer claims to offer one.

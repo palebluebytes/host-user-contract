@@ -220,13 +220,15 @@ provisioned by the user's own home module.
   knows the contract exists. _Avoid_: "greeter" for this program alone, "login UI".
 - **broker** — the greeter's unprivileged half, between greetd and the **front end**, speaking
   greetd's protocol to both: it passes a declared account's conversation straight through, holds a
-  walk-up's (URL, password, progress) itself, and chooses the session from the desktop the person
+  walk-up's (URL, password, progress) itself, asks a question again rather than pass on a **stray
+  reply** (one nobody gave to that question), and chooses the session from the desktop the person
   picked or, failing a pick, the published one
   ([0032](docs/adr/0032-the-greeter-brokers-greetds-protocol.md)). _Avoid_: "proxy", "shim".
 - **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
   connection on a socket only the **broker** can reach. It fetches and selects the mode,
   then hands the walk-up to the **home-arrival route** with its gate — authentication and
-  provisioning; the broker asks greetd for the session.
+  provisioning; the broker asks greetd for the session. Between the stages it reports, its server
+  says how far along one is, from the counts in Nix's log and never its names.
 - **provision** — the runtime, shell-side equivalent of the realization: it fully realizes the
   account from `identity.json` plus the safe-set grant, so a greeter user realizes identically to a
   build-time one — modulo the `greeter-users` seat marker, which is seat infrastructure rather than

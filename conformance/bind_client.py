@@ -2,8 +2,8 @@
 
 Usage: contract-bind-client [--drop-after <stage>] <url> <username> <password>
 
-Prints each message the helper sends, one per line — `progress <stage>`, `refused <reason>`,
-`ok <desktop>` — and exits 0 on ok, 1 on a refusal. With --drop-after, it hangs up as soon as the
+Prints each message the helper sends, one per line — `progress <stage>`, `notice <text>`,
+`refused <reason>`, `ok <desktop>` — and exits 0 on ok, 1 on a refusal. With --drop-after, it hangs up as soon as the
 helper reports that stage, as a broker whose front end crashed would (exit 3).
 """
 
@@ -35,6 +35,8 @@ def main(argv):
             if msg["stage"] == drop_after:
                 bind.close()
                 return 3
+        elif kind == "notice":
+            print(f"notice {msg['text']}", flush=True)
         elif kind == "refused":
             print(f"refused {msg['reason']}", flush=True)
             return 1

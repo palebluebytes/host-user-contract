@@ -1,6 +1,6 @@
 # The greeter brokers greetd's protocol, and any greetd front end is its UI
 
-**Status:** Accepted (2026-12-14).
+**Status:** Accepted (2026-12-14, revised 2026-12-23).
 
 [0017](0017-greeter-is-a-contract-deliverable.md) calls the greeter's UI *reference and replaceable*.
 It was replaceable only on paper. The UI was a bespoke Python program, `ui.py`, and the protocol it
@@ -32,7 +32,7 @@ speaks greetd's protocol, and that program — the **front end** — is the host
 - **A walk-up is a conversation the broker holds.** On `create_session` for a name the seat does not
   declare, the broker asks the front end for the flake URL (a `visible` prompt) and the password (a
   `secret` one), and hands them to the bind helper. While the helper works, the broker reports each
-  stage as an `info` message. A refusal arrives as an `error` message carrying the helper's reason,
+  stage as an `info` message, and how far along it is within one (below). A refusal arrives as an `error` message carrying the helper's reason,
   then an `auth_error` reply with the same reason, so a front end that shows only one of the two
   still shows why. On success the broker opens the real greetd session and answers PAM's first
   secret prompt with the password already typed; any further prompt goes to the person.
@@ -68,11 +68,70 @@ published desktop, the last of them with a warning. An unknown command never run
 change to [0021](0021-display-server-agnostic.md): the user's choice is the default rather than the
 only answer.
 
+### A long stage says how far along it is
+
+Fetching and building a home can take minutes, and a line that does not move looks like a hang. So
+within a stage the broker sends one more `info` message every `contract.greeter.progressInterval`
+seconds, each a whole line of plain ASCII:
+
+- `downloading your home [######--------] 40% 310/790 MiB, about 2 min left`
+- `building your home [#########-----------] 46% 12/26 built, 2m10s so far`
+- `building your home, 2m10s so far`, when Nix gives no numbers: a git fetch, or a
+  `contract.homeBuilder` that does not run the new `nix` command.
+
+A source or an input that is downloaded as a file, with a length, gets the same bar as *your
+sources*. Time left is estimated for downloads alone, from about ten seconds of data on; for builds
+Nix gives only counts, so they show the time so far. The bar never moves backwards when Nix finds
+more work, though the counts beside it do say so. A line fits 80 columns after agreety's `info: `,
+so a download's bar is a little narrower than a build's.
+
+**The numbers are Nix's, the words are ours.** The bind helper adds Nix's `json-log-path` to the
+settings its walk-up's fetches and build run under, beside those that withhold the host's
+credentials and under the tier's posture, which it leaves as they are. The log goes to a file only
+root reads, in a directory that goes when the bind ends. It carries whatever the walk-up's own code
+says, and the login screen is no place for it, so only counts are read from it: no package name, no
+build output. It is read a bounded piece at a time and emptied as it is read, and a line that is not
+Nix's is skipped. The rendering (`greeter/progress.py`) is a pure function of that log and the
+clock, and knows nothing of walk-ups.
+
+**The interval is the host's**, because front ends differ in what they do with a message. The
+default, 4 seconds, is for ReGreet, which hides one after 5; agreety prints each on a new line.
+`null` sends one line per stage and keeps no log: tuigreet appends every message and crashes once
+they outgrow the screen, and gtkgreet wants a click for each.
+
+### An unreachable source is tried once more
+
+A fetch that fails — the source, or an input its lock names — is tried once more, five seconds
+later, and the person is told: `can't reach <host>, trying again`, naming the host alone, since the
+URL they typed may carry a token. If that fails too, the login ends with the reason. It is one retry
+for the whole login, not per fetch, and there is none in the background: the person is at the prompt
+and can try again. A refused publish or a wrong password is never tried again
+([0011](0011-prebuilt-binding-mode.md)).
+
+### A stray reply answers nothing
+
+Progress means many more `info` messages, and a front end acknowledges each at once with a null
+reply. ReGreet leaves its Login button live meanwhile. Pressing Enter there sends an empty reply and
+starts a second run of acknowledgements, so there is one reply too many from then on, and the last
+one lands on whatever PAM asks next, where greetd fails the login over it. So the broker asks the
+question again, rather than pass the reply on, when:
+
+- the reply is **null**, which only ever acknowledges a message, and which greetd refuses as an
+  answer in any case; or
+- the reply is **empty**, comes within a second of the question, and messages came before that
+  question: it was sent before the person could read what it would answer.
+
+Any other empty reply goes to PAM, because a stack may ask for *a touch, or Enter*. A person who does
+press Enter that fast after a message is asked once more. In the same way, a stray reply after a
+login succeeded or failed is told that again instead of undoing or hiding it, and a PAM message is
+acknowledged with null whatever the front end acknowledged it with.
+
 ### The bind socket speaks greetd's framing
 
 The bind helper's socket carries length-prefixed JSON messages, framed as greetd frames its own:
-the request (URL, username, password), then any number of `progress` messages (fetching, verifying,
-building, provisioning, activating), then exactly one `refused` (with a reason) or `ok` (with the
+the request (URL, username, password), then a `progress` message as each stage begins (fetching,
+verifying, building, provisioning, activating), any number of `notice` messages (a line to show: how
+far along a stage is, or that a fetch is tried again), then exactly one `refused` (with a reason) or `ok` (with the
 desktop). It is internal between the broker and the helper, not an interface a host or a front end
 writes to.
 
@@ -106,7 +165,8 @@ configuration like any other.
   [0017](0017-greeter-is-a-contract-deliverable.md) is enforced by the bind helper and the route,
   not by the broker.
 - **Progress depends on the front end.** The broker sends `info` messages; whether a front end shows
-  them as a status line, a dialog or not at all is its own business.
+  them as a status line, a dialog or not at all is its own business, and a host whose front end takes
+  a stream of them badly sets `progressInterval` to `null`.
 - **The broker holds the password, as `ui.py` did.** It runs as greetd's unprivileged `greeter` user;
   nothing gained power.
 
@@ -121,6 +181,11 @@ configuration like any other.
 - **A PAM module that does the walk-up**, so greetd and every PAM login would bind with no broker.
   Rejected: fetch, build and provisioning would run inside greetd's PAM stack as root, minutes long,
   and a misconfigured stack would put them in front of every PAM service on the machine.
+- **Name what is being built or downloaded.** Rejected: the names come from the walk-up's own code,
+  so a stranger would write on the login screen.
+- **Ask every question again on an empty reply.** Rejected: it breaks a PAM stack for which Enter is
+  an answer. Never passing on the *first* one after a message was close, but it asks such a person
+  twice however long they waited, and lets a second stray reply through.
 - **Ignore the front end's `cmd` and always launch the published desktop.** Rejected: a session list
   that does nothing is a lie on screen.
 - **Run the front end's `cmd` as written.** Rejected: it drops the published desktop from greeter

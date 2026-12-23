@@ -14,7 +14,8 @@
   # { declared = { <user> = "<desktop or empty>"; }; desktops = [ <name> ]; session = <launcher>;
   #   bindSocket = <path>; frontEnd = <command>; sessions = <the session list's data dir>;
   #   marker = <the marker command>; defaultEntry = <the published desktop's entry>;
-  #   stages = { <stage> = <what the person reads>; }; }
+  #   stages = { <stage> = <what the person reads>; };
+  #   progressInterval = <seconds between updates within a stage, or null>; }
   seatFile,
   # The bind helper, `contract-greeter-bind`.
   bindScript,
@@ -26,5 +27,6 @@ in
   broker = program "contract-greeter-broker" ./broker.py { "@seatFile@" = "${seatFile}"; };
   bindServe = program "contract-greeter-bind-serve" ./bind_serve.py {
     "@bind@" = pkgs.lib.getExe bindScript;
+    "@seatFile@" = "${seatFile}";
   };
 }

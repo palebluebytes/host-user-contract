@@ -1,15 +1,19 @@
 # The greeter's Python programs, packaged one way: each a file of its own, so the Python linter
-# reads it, standard library only plus the framing module they share (./greetd_framing.py), which
-# rides in the interpreter they run under. Used for the broker and the bind socket's server
-# (./broker.nix), and for the tests' bind client (../conformance/bind-client.nix).
+# reads it, standard library only plus the modules they share, which ride in the interpreter they
+# run under: greetd's framing (./greetd_framing.py), the line a person reads while a home arrives
+# (./progress.py) and the reader of Nix's log behind it (./nix_log.py). Used for the broker and the
+# bind socket's server (./broker.nix), and for the tests' bind client (../conformance/bind-client.nix).
 { pkgs }:
 let
-  framing = pkgs.python3.pkgs.toPythonModule (
-    pkgs.runCommand "contract-greetd-framing" { } ''
-      install -Dm644 ${./greetd_framing.py} $out/${pkgs.python3.sitePackages}/greetd_framing.py
+  modules = pkgs.python3.pkgs.toPythonModule (
+    pkgs.runCommand "contract-greeter-modules" { } ''
+      site=$out/${pkgs.python3.sitePackages}
+      install -Dm644 ${./greetd_framing.py} $site/greetd_framing.py
+      install -Dm644 ${./nix_log.py} $site/nix_log.py
+      install -Dm644 ${./progress.py} $site/progress.py
     ''
   );
-  python = pkgs.python3.withPackages (_: [ framing ]);
+  python = pkgs.python3.withPackages (_: [ modules ]);
 in
 {
   inherit (python) interpreter;

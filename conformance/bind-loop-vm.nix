@@ -71,8 +71,8 @@ let
   # THE HOMES, one per published mode: each a store path the source LOCKS as an input and publishes
   # as its contractPackage, built by the contract's DEFAULT builder — a real `nix build` of the
   # source's own flake under the greeter's pinned posture, with only the lock's own scheme allowed.
-  # Nothing is left to build (a nested test VM cannot run a fresh sandboxed build), so the homes are
-  # pre-seeded below. Each activate writes its own mode into the home, so the test sees WHICH home
+  # The homes are pre-seeded below, and the selected one is COPIED BY A BUILD that takes its time
+  # (`slowly`), so the first login has something to wait for. Each activate writes its own mode into the home, so the test sees WHICH home
   # the greeter built, and each manifest — read through the contract's `readManifest` — is this
   # user's, on this contract's line, frozen to that mode.
   #
@@ -109,6 +109,8 @@ let
       } $out/contract-manifest.json
     '';
   homes = lib.genAttrs fixtureModes homeFor;
+  # How long the selected home takes to build: a few updates' worth (`contract.greeter.progressInterval`).
+  buildSeconds = 14;
   fixtureFlake = pkgs.writeText "flake.nix" ''
     {
       inputs = {
@@ -119,10 +121,24 @@ let
           };
         '') fixtureModes}
       };
-      outputs = inputs: {
+      outputs = inputs:
+      let
+        # Tools already in the seat's store, as a build's inputs.
+        tool = path: builtins.appendContext path { ''${path}.path = true; };
+        # The shell ends the build itself: cp closes its output before it exits, and Nix kills a
+        # builder it hears no more from.
+        slowly = home: derivation {
+          name = "bind-loop-slow-home";
+          system = "${system}";
+          builder = "''${tool "${pkgs.bash}"}/bin/bash";
+          PATH = "''${tool "${pkgs.coreutils}"}/bin";
+          args = [ "-c" "sleep ${toString buildSeconds}; cp -r ''${home} $out; exit" ];
+        };
+      in
+      {
         contractUsers.${system}.${username}.contractPackages = {
           ${lib.concatMapStrings (m: ''
-            ${m} = "''${inputs.home-${m}}";
+            ${m} = ${lib.optionalString (m == selectedMode) "slowly "}"''${inputs.home-${m}}";
           '') fixtureModes}
         };
       };
@@ -298,17 +314,22 @@ mkSeatVM {
         password = declaredPassword;
       };
 
-      # What the runtime build resolves to, so nothing is fetched or built: the homes the source locks
-      # (with the shell their activate runs), the fetched repos, and the signer.
+      # What the runtime build resolves to, so nothing is fetched: the homes the source locks (with
+      # the shell their activate runs), the tools the selected one is built with, the fetched repos,
+      # and the signer.
       virtualisation.additionalPaths = [
         homes.cli
         homes.gui
+        pkgs.bash
+        pkgs.coreutils
         repos
         signer
       ];
     };
 
   testScript = ''
+    import re
+
     def session_of(user):
         """The live session a login opened: who its desktop runs as, the logind session it is in, and
         which desktop it is."""
@@ -439,6 +460,20 @@ mkSeatVM {
     assert "error:" in screen() and "publishesnoindexfor'${username}'" in screen(), tty_lines()
     machine.fail("getent passwd ${username}")
 
+    # 0b. A source nobody can reach is tried once more, and the person is told so, naming the host
+    # alone; then the login ends, saying why. Asked over the socket, then typed at agreety.
+    unreachable = "git+https://unreachable.invalid/users.git"
+    status, out = machine.execute(
+        f"runuser -u greeter -- ${bindClient} '{unreachable}' ${username} '${password}'"
+    )
+    assert status == 1 and out.startswith("progress fetching\n"), (status, out)
+    assert out.count("notice can't reach unreachable.invalid, trying again\n") == 1, out
+    assert out.splitlines()[-1] == f"refused cannot reach {unreachable}", out
+    walk_up(unreachable)
+    refused("${username}")
+    assert screen().count("info:can'treachunreachable.invalid,tryingagain") == 1, tty_lines()
+    assert f"error:cannotreach{unreachable}" in screen(), tty_lines()
+
     if second_prompt:
         # greetd's PAM asks the password, then a one-time code — and a wrong password stops there.
         auth = [l.split() for l in machine.succeed("cat /etc/pam.d/greetd").splitlines() if l.startswith("auth ")]
@@ -475,6 +510,11 @@ mkSeatVM {
         seen = shown_until(lambda: machine.execute("test -e /home/${username}/.bind-loop-session")[0] == 0)
     for stage in ["fetchingyoursource", "verifyingyourpublish", "buildingyourhome", "settingupyouraccount", "activatingyourhome"]:
         assert f"info:{stage}" in seen, (stage, seen[-2000:])
+    # …and the build, which takes ${toString buildSeconds} seconds, says how far along it is every few of them, with
+    # Nix's own count and nothing of what it is building.
+    updates = set(re.findall(r"info:buildingyourhome\[-{20}\]0%0/1built,(\d+)ssofar", seen))
+    assert len(updates) >= 3, (updates, seen[-2000:])
+    assert "slow-home" not in seen, seen[-2000:]
     sid, desktop = session_of("${username}")
     assert desktop == "${publishedDesktop}", desktop
 
