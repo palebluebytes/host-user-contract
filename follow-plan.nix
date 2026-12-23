@@ -22,12 +22,14 @@ let
     facts:
     "${facts.content} ${facts.mode} ${builtins.hashString "sha256" (builtins.toJSON facts.terms)}";
 
-  # decide facts → { action; reason; key; pin; }
+  # decide facts → { action; reason; cause; key; pin; }
   #
   #   action   "activate", "stage" (build and root it, activate it later), "staged" (already
   #            staged), "following" (already following), or "keep" (a failed follow).
   #   reason   for "keep", why — phrased as a predicate of the fetched revision, so the script says
   #            "<rev> <reason> — keeping the current home". Null otherwise.
+  #   cause    for "keep", the same as one of the CAUSES a status names (./follow-status.nix): "older",
+  #            "key" or "mode". Null otherwise.
   #   key      the edge key the script records once the account runs the home.
   #   pin      the key fingerprint the name is pinned to once this arrival succeeds, or null.
   #
@@ -40,6 +42,10 @@ let
   # a LOGIN, where a session is about to use the home, and `recorded.staged`, the edge key of the
   # home already staged for the name. A STAGED HOME is built and rooted, and activated later, at a
   # moment no session is using it. A caller that never stages — a greeter — passes neither.
+  #
+  # `firstHome` is the one exception: the account has no active home, and none was ever rooted for it
+  # to restore. No session can be using a home that is not there, so a FIRST HOME is activated as
+  # soon as it is built, whoever is logged in; every later one is staged. Absent, it is false.
   decide =
     facts:
     let
@@ -53,37 +59,36 @@ let
           facts.signer
         else
           null;
-      answer = action: reason: {
-        inherit
-          action
-          reason
-          key
-          pin
-          ;
+      answer = action: {
+        inherit action key pin;
+        reason = null;
+        cause = null;
       };
+      keep = cause: reason: answer "keep" // { inherit cause reason; };
     in
     # REPLAY first: a signature never expires, so an older publish verifies as well as the
     # newest. A follow never goes back past the publish the account already runs.
     if facts.serial < facts.recorded.serial then
-      answer "keep" "is publish ${toString facts.serial}, older than publish ${toString facts.recorded.serial} that ${facts.user} runs"
+      keep "older" "is publish ${toString facts.serial}, older than publish ${toString facts.recorded.serial} that ${facts.user} runs"
     # TAKEOVER next, before the edge: a key trusted for any name may publish a name once per host,
     # and a digest does not say who signed it, so the very content the name runs is refused too.
     else if facts.governed == "any" && pin != facts.signer then
-      answer "keep" "is signed by a different key than ${facts.user} was first published with here — ask this machine's operator"
+      keep "key" "is signed by a different key than ${facts.user} was first published with here — ask this machine's operator"
     # Edge-triggered on what was signed, the mode and this host's terms — not on the commit: a home
     # the user activated themselves stands until they publish again or the host changes its terms.
     else if facts.recorded.activated == key then
-      answer "following" null
+      answer "following"
     # The pin chose the mode; the tree must still publish a home for it. `noHome` is the published
     # index's own answer (./published.nix `whyNoHome`, through `contract-index-publishes`), so the
     # version gate a host puts on its pinned index holds for a followed one.
     else if facts.noHome != null then
-      answer "keep" facts.noHome
-    # A login stages, and the home already staged for the same key needs no second build.
-    else if facts.stage or false then
-      if (facts.recorded.staged or null) == key then answer "staged" null else answer "stage" null
+      keep "mode" facts.noHome
+    # A login stages, unless there is no home yet, and the home already staged for the same key needs
+    # no second build.
+    else if (facts.stage or false) && !(facts.firstHome or false) then
+      if (facts.recorded.staged or null) == key then answer "staged" else answer "stage"
     else
-      answer "activate" null;
+      answer "activate";
 
   # programScope { policy; manifest; } → a list of store paths, or null (ADR-0016).
   #

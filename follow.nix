@@ -25,6 +25,8 @@
   published,
   # A follow's decision as a pure plan (./follow-plan.nix), executed by the follow's script.
   followPlan,
+  # What a follow records of itself, and the words it is told in (./follow-status.nix).
+  followStatus,
   manifestFileName,
   # The Tier-1 eval posture and its enforcement (./posture.nix): the build step asks it for the
   # posture of a tier, and the producer's IFD check for the very same one.
@@ -63,6 +65,11 @@ let
   # passes it on, so the boot and login follow is retried for it alone (`followConfig`); every other
   # refusal is a 1, which trying again would not change.
   fetchFailed = 75;
+
+  # Where a follow keeps what it remembers per account, and where it says what it is doing
+  # (./follow-status.nix).
+  stateDir = "/var/lib/contract-follow";
+  runDir = "/run/contract-follow";
 
   # Where an activated home links the package it runs, relative to the home (`contract-activate-home`).
   activeMark = ".local/state/contract/home";
@@ -824,7 +831,9 @@ let
       # source at the published revision it names, and checks that tree is the one signed. Prints
       # `{"path", "rev", "serial", "content", "signer", "governed"}` — the tree at the published
       # revision, and what `contract-verify` answered. Otherwise prints why not, on stdout, for the
-      # caller to say in its own words, and exits 1 — or `fetchFailed`, when a fetch is what failed.
+      # caller to say in its own words, and exits `fetchFailed` when a fetch is what failed, 3 for a
+      # tree that is not the one signed (as `contract-verify` does), 4 for no signature by a trusted
+      # key, and 1 for a source it will not fetch.
       resolve = pkgs.writeShellApplication {
         name = "contract-resolve-published";
         runtimeInputs = [
@@ -849,7 +858,7 @@ let
           headRev=$(jq -r .rev <<<"$head")
           verified=$(contract-verify "$headPath" "$user" "$signers") || {
             echo "$headRev carries no signature by a key trusted for $user"
-            exit 1
+            exit 4
           }
           read -r serial rev content signer governed <<<"$verified"
           tree=$(contract-fetch-source "$url" "$attempts" "$rev") || {
@@ -863,7 +872,7 @@ let
           content_hash() { ${contentHashScript} }
           [ "$(cd "$path" && content_hash)" = "$content" ] || {
             echo "$user's published revision $rev is not the tree $user signed"
-            exit 1
+            exit 3
           }
           jq -nc --arg path "$path" --arg rev "$rev" --argjson serial "$serial" --arg content "$content" \
             --arg signer "$signer" --arg governed "$governed" '{ $path, $rev, $serial, $content, $signer, $governed }'
@@ -900,6 +909,8 @@ let
         name:
         assert lib.assertMsg (stages ? ${name}) "follow: no route stage '${name}'";
         name;
+      # …and why it declines, as one of the causes a follow's status has words for.
+      inherit (followStatus) cause;
     in
     pkgs.writeShellApplication {
       name = "contract-home-arrival";
@@ -928,8 +939,9 @@ let
         say() { echo ${lib.escapeShellArg logName}"[$user]: $*" >&2; }
         # What the route REPORTS, for a caller that asked to hear it on a descriptor of its own (a
         # greeter's bind helper, whose broker shows it to the person waiting): `progress <stage>` as
-        # each stage begins, and `refused <reason>` once, when it declines. The journal still gets
-        # the whole story, through `say`.
+        # each stage begins, and `cause <cause>` (./follow-status.nix) then `refused <reason>` once,
+        # when it declines; and to a follow, `first-home` once it has activated an account's first home
+        # at a login. The journal still gets the whole story, through `say`.
         report() {
           if [ -n "''${CONTRACT_REPORT_FD:-}" ]; then
             { echo "$*" >&"$CONTRACT_REPORT_FD"; } 2>/dev/null || true
@@ -966,18 +978,19 @@ let
         # Until a gate has admitted the person, a refusal is a refusal of THEM: nothing about them
         # was checked, provisioned or built.
         admitted=
-        decline() { # <status> <why>
-          local status=$1
-          shift
+        decline() { # <status> <cause> <why>
+          local status=$1 cause=$2
+          shift 2
           if [ "$admitted" = no ]; then
             say "$* — refusing $user before admitting them"
           else
             say "$* — keeping the current home"
           fi
+          report cause "$cause"
           report refused "$*"
           exit "$status"
         }
-        keep() { decline 1 "$@"; }
+        keep() { decline 1 "$@"; } # <cause> <why>
 
         # 6. PROGRAM SCOPE (ADR-0016): when the host allows a set, the profile is the plan's — the
         #    host's own packages for the programs the home `$1` declares AND the host allows.
@@ -987,7 +1000,7 @@ let
         #    where its new packages reach the account.
         scope_profile() {
           scope=$(contract-follow-plan scope ${policy} "$1/${manifestFileName}") ||
-            keep "cannot read the manifest of $1"
+            keep ${cause "error"} "cannot read the manifest of $1"
           if [ "$scope" != null ]; then
             rm -rf "$state/profile" && mkdir -p "$state/profile/bin"
             while read -r p; do
@@ -1015,7 +1028,7 @@ let
             already=1
             contract-mark-home "$user" "$pkg"
           else
-            contract-activate-home "$user" "$pkg" || keep "the activation of $rev failed"
+            contract-activate-home "$user" "$pkg" || keep ${cause "activate"} "the activation of $rev failed"
           fi
 
           scope_profile "$pkg"
@@ -1042,6 +1055,7 @@ let
             say "nothing staged"
             exit 0
           fi
+          progress ${stage "activating"}
           read_provenance "$state/staged/provenance"
           activate "$pkg" "$(cat "$state/staged/key")" "$rev" "$mode"
           exit 0
@@ -1104,7 +1118,7 @@ let
         # rebuilds the home under the new terms rather than keeping one built under the old — and a
         # host that only moves its nixpkgs does not. A tier with no posture builds nothing, so it
         # is refused here, before anything is fetched.
-        settings=$(posture_settings "$tier") || keep "$tier is not a tier a home is built at"
+        settings=$(posture_settings "$tier") || keep ${cause "error"} "$tier is not a tier a home is built at"
         terms=$(jq -c --arg posture "$settings" '. + { $posture }' <<<${lib.escapeShellArg (builtins.toJSON terms)})
 
         # 1. RESOLVE the user's published revision: fetch main's head as data, verify the user's
@@ -1115,8 +1129,12 @@ let
         #    signed, is never built.
         progress ${stage "verifying"}
         resolved=$(contract-resolve-published "$url" "$user" "$signers" "$attempts") || {
-          [ "$?" = ${toString fetchFailed} ] || keep "$resolved"
-          decline ${toString fetchFailed} "$resolved"
+          case "$?" in
+            ${toString fetchFailed}) decline ${toString fetchFailed} ${cause "fetch"} "$resolved" ;;
+            3) keep ${cause "tampered"} "$resolved" ;;
+            4) keep ${cause "unsigned"} "$resolved" ;;
+            *) keep ${cause "error"} "$resolved" ;;
+          esac
         }
         src=$(jq -r .path <<<"$resolved")
         rev=$(jq -r .rev <<<"$resolved")
@@ -1133,10 +1151,13 @@ let
         #    pinned index holds for a fetched one too. An account that does not exist — a walk-up
         #    not provisioned yet, or deleted since — runs no home, whatever was activated for the
         #    name before; the serial and key it was given stand. Nor does one whose home has nothing
-        #    activated in it, which no restore above gave back.
+        #    activated in it, which no restore above gave back. And such an account, when no home was
+        #    ever rooted for it either, is getting its FIRST one.
         activated=$(cat "$state/activated" 2>/dev/null || true)
         id -u "$user" >/dev/null 2>&1 || activated=
         active || activated=
+        firstHome=false
+        if ! active && [ ! -e "$state/home" ]; then firstHome=true; fi
         noHome=$(contract-index-publishes "$src/${publishedIndexOf "$user"}" "$system" "$mode" 2>&1) && noHome=
         plan=$(jq -n \
           --arg user "$user" --arg mode "$mode" --arg content "$content" --argjson serial "$serial" \
@@ -1147,18 +1168,19 @@ let
           --arg recordedKey "$(cat "$state/key" 2>/dev/null || true)" \
           --arg staged "$(cat "$state/staged/key" 2>/dev/null || true)" \
           --argjson stage "$stage" \
+          --argjson firstHome "$firstHome" \
           --arg noHome "$noHome" \
-          '{ $user, $mode, $content, $serial, $signer, $governed, $terms, $stage,
+          '{ $user, $mode, $content, $serial, $signer, $governed, $terms, $stage, $firstHome,
              recorded: {
                serial: $recordedSerial,
                activated: (if $activated == "" then null else $activated end),
                key: (if $recordedKey == "" then null else $recordedKey end),
                staged: (if $staged == "" then null else $staged end) },
              noHome: (if $noHome == "" then null else $noHome end) }' |
-          contract-follow-plan decide) || keep "cannot decide on $rev"
+          contract-follow-plan decide) || keep ${cause "error"} "cannot decide on $rev"
         key=$(jq -r .key <<<"$plan")
         action=$(jq -r .action <<<"$plan")
-        [ "$action" != keep ] || keep "$rev $(jq -r .reason <<<"$plan")"
+        [ "$action" != keep ] || keep "$(jq -r .cause <<<"$plan")" "$rev $(jq -r .reason <<<"$plan")"
         # What the name is held to from now on (ADR-0031): the serial it was given, and the key it is
         # pinned to. Recorded before anything about the account can change — with a gate, as soon
         # as it admits the person; without one, once the home is activated or staged: a staged
@@ -1176,7 +1198,7 @@ let
         provision() {
           if [ -n "$gate" ]; then
             progress ${stage "provisioning"}
-            "$gate" provision "$src" "$user" "$mode" || keep "cannot provision $user"
+            "$gate" provision "$src" "$user" "$mode" || keep ${cause "error"} "cannot provision $user"
           fi
         }
 
@@ -1213,9 +1235,12 @@ let
         #    account's home, or — at a login — as its STAGED home, beside the one it runs.
         progress ${stage "building"}
         pkg=$(contract-build-home "$src" "$user" "$mode" "$tier") || {
-          [ "$?" = ${toString fetchFailed} ] || keep "the build of $rev failed"
-          decline ${toString fetchFailed} "cannot fetch the inputs $rev locks"
+          [ "$?" = ${toString fetchFailed} ] || keep ${cause "build"} "the build of $rev failed"
+          decline ${toString fetchFailed} ${cause "inputs"} "cannot fetch the inputs $rev locks"
         }
+        # A first home is one until the account has another: the user may have activated one
+        # themselves while this was building, and then a session may be using it.
+        if [ "$stage" = true ] && active; then action=stage; fi
         # A home the account already runs is not staged: there is nothing to activate later, and
         # the activation below records it without activating it.
         if [ "$action" = stage ] && ! contract-is-active-home "$user" "$pkg"; then
@@ -1242,6 +1267,7 @@ let
         progress ${stage "activating"}
         activate "$pkg" "$key" "$rev" "$mode"
         record
+        if [ "$stage" = true ] && [ "$action" = activate ]; then report first-home; fi
       '';
     };
 
@@ -1273,7 +1299,8 @@ let
       # mode, the host pinned the signers, and a follow builds at tier1 with six fetch attempts.
       # What it adds is WHEN the home is activated (ADR-0011), by the moment it is asked at:
       #
-      #   stage   boot and login: build and stage the published home, then activate the staged home
+      #   stage   boot and login: build and stage the published home, or activate it at once when it
+      #           is the account's FIRST (./follow-plan.nix); then activate the staged home
       #           if no session of the user's is open — so at boot, and after a login that has
       #           already ended. When the follow fails — the source unreachable at boot, say — a home
       #           staged before is activated all the same: it was verified when it was staged.
@@ -1281,6 +1308,10 @@ let
       #   logout  a session closed: activate the staged home if it was the last one.
       #
       # The three share the follow's state, so they run one at a time, in the order they were asked.
+      # Each says what it is doing in the account's one status record (./follow-status.nix), once it
+      # has the lock; `settle <moment>`, every unit's ExecStopPost, finishes the record of one that was
+      # killed, and takes no lock: the next follow may already hold it. A logout with nothing staged
+      # begins no record, so it leaves the last follow's standing.
       #
       # A `stage` whose FETCH failed is tried again, because nobody is there to ask again: a machine
       # that booted before its network would otherwise keep an old home until the next boot or login.
@@ -1295,8 +1326,9 @@ let
           (mkHomeArrival pkgs {
             inherit homeBuilder allowedPrograms;
             logName = "contract-follow";
-            stateDir = "/var/lib/contract-follow";
+            inherit stateDir;
           })
+          status.recorder
           pkgs.systemd
           pkgs.util-linux
           pkgs.coreutils
@@ -1313,9 +1345,16 @@ let
             ]
           })
           user=${lib.escapeShellArg username}
+          state=${stateDir}/$user
           say() { echo "contract-follow[$user]: $*" >&2; }
-          mkdir -p /run/contract-follow
-          exec 9>"/run/contract-follow/$user.lock"
+          # A status nobody could write never costs the follow.
+          record() { contract-follow-record "$user" "$@" || say "could not record the follow's status"; }
+          if [ "''${1:-}" = settle ]; then
+            record settle
+            exit 0
+          fi
+          mkdir -p ${runDir}
+          exec 9>"${runDir}/$user.lock"
           flock 9
           # Is a session of the user's open — one they log in to? Not their manager's own (the
           # account lingers, so it is up from boot), nor one that is closing.
@@ -1328,39 +1367,78 @@ let
             done
             return 1
           }
+          # arrive <args>: run the route, recording what it reports as it goes. Told when the route is
+          # over rather than waiting for the pipe to close, which a service the home started may hold.
+          arrive() {
+            local status=0 recorder
+            exec 8> >(
+              while read -r what arg; do
+                case "$what" in
+                  progress) record stage "$arg" ;;
+                  cause) record cause "$arg" ;;
+                  first-home) if in_session; then record in-session; fi ;;
+                  over) break ;;
+                esac
+              done
+            )
+            recorder=$!
+            CONTRACT_REPORT_FD=8 contract-home-arrival "$@" 9>&- || status=$?
+            echo over >&8 || true
+            exec 8>&-
+            wait "$recorder" || true
+            return "$status"
+          }
+          finish() { # <status> [<how it ended, when it failed>]
+            if [ "$1" = 0 ]; then record end "done"; else record end "''${2:-failed}"; fi
+            exit "$1"
+          }
+          status=0
           case "''${1:-}" in
-            now) exec contract-home-arrival "''${args[@]}" ;;
+            now)
+              record begin
+              arrive "''${args[@]}" || status=$?
+              # What the user asked for is not tried again, but a boot's or a login's follow may be.
+              if [ "$status" = ${toString fetchFailed} ] &&
+                [ "$(systemctl show -P SubState ${unit}.service)" = auto-restart ]; then
+                finish "$status" retrying
+              fi
+              finish "$status"
+              ;;
             stage)
-              status=0
-              contract-home-arrival --stage "''${args[@]}" || status=$?
+              record begin
+              arrive --stage "''${args[@]}" || status=$?
               # A staged home that would not activate fails the follow, but never hides that the fetch
               # failed first: that is what is tried again.
               if ! in_session; then
-                contract-home-arrival --activate-staged "$user" || [ "$status" != 0 ] || status=1
+                arrive --activate-staged "$user" || [ "$status" != 0 ] || status=1
               fi
-              [ "$status" = ${toString fetchFailed} ] || exit "$status"
+              [ "$status" = ${toString fetchFailed} ] || finish "$status"
               # Which try this was: 0 for a start that interrupted no wait, one more for each since.
               retries=$(systemctl show -P NRestarts ${unit}.service)
               if [ "$retries" -ge "$CONTRACT_FOLLOW_RETRIES" ]; then
                 say "the fetch still fails after $retries retries — gave up until the next boot, login or contract-follow"
-                exit 1
+                finish 1
               fi
               case "$retries" in
                 0) say "the fetch failed — trying again now" ;;
                 1) say "the fetch failed again — still trying, less and less often, without saying so each time" ;;
               esac
-              exit "$status"
+              finish "$status" retrying
               ;;
             logout)
               # The session that closed may take a moment to say so.
               for _ in 1 2 3 4 5; do
-                in_session || exec contract-home-arrival --activate-staged "$user"
+                if ! in_session; then
+                  [ ! -e "$state/staged/key" ] || record begin
+                  arrive --activate-staged "$user" || status=$?
+                  finish "$status"
+                fi
                 sleep 1
               done
               say "a session is still open — the staged home waits for the last one to close"
               ;;
             *)
-              echo "usage: ${unit} stage|now|logout" >&2
+              echo "usage: ${unit} stage|now|logout|settle <moment>" >&2
               exit 2
               ;;
           esac
@@ -1378,6 +1456,8 @@ let
         serviceConfig = {
           Type = "oneshot";
           ExecStart = "${lib.getExe follow} ${moment}";
+          # However the follow ended, killed included; and never what fails it.
+          ExecStopPost = "-${lib.getExe follow} settle ${moment}";
           # A follow CANNOT HANG: a start joins the one running, and the moments wait on each other,
           # so a fetch that never answers or an evaluation that never ends would hold every later
           # follow behind it. Long enough for a first build of a whole home from source; past it the
@@ -1385,17 +1465,43 @@ let
           TimeoutStartSec = followTimeout;
         };
       };
+      status = followStatus.mkStatus pkgs { inherit runDir stateDir; };
       # `contract-follow [user]`: follow now, and activate what was published. A user may start
       # their OWN follow (the polkit rule below), so seeing a published change needs neither sudo
-      # nor a logout.
+      # nor a logout. When it fails it says why, from the status that very run recorded — systemd's
+      # own message only names the unit — or passes on what systemd said, when nothing ran.
+      #
+      # `contract-follow --status [user]`: what the last follow did or is doing, and whether a home is
+      # staged. It asks nothing of systemd, so it works in any session.
       cli = pkgs.writeShellApplication {
         name = "contract-follow";
         runtimeInputs = [
           pkgs.systemd
           pkgs.coreutils
+          status.reader
         ];
         text = ''
-          exec systemctl start "${unitPrefix.now}-''${1:-$(id -un)}.service"
+          case "''${1:-}" in
+            --status) exec contract-follow-status "''${2:-$(id -un)}" ;;
+            -*)
+              echo "usage: contract-follow [--status] [<user>]" >&2
+              exit 2
+              ;;
+          esac
+          user=''${1:-$(id -un)}
+          unit=${unitPrefix.now}-$user.service
+          run() { systemctl show -P InvocationID "$unit" 2>/dev/null || true; }
+          # The run to hear about: a new one, or the one already under way, which this start joins.
+          before=
+          [ "$(systemctl show -P ActiveState "$unit" 2>/dev/null || true)" = activating ] || before=$(run)
+          said=$(systemctl start "$unit" 2>&1) && exit 0
+          after=$(run)
+          why=
+          if [ "$after" != "$before" ]; then
+            why=$(contract-follow-status --failure "$after" "$user" 2>/dev/null || true)
+          fi
+          echo "contract-follow: ''${why:-$said}" >&2
+          exit 1
         '';
       };
     in
@@ -1444,6 +1550,11 @@ let
         });
       '';
       environment.systemPackages = [ cli ];
+      # Where the follow says what it is doing, there before the first one so it can be watched.
+      systemd.tmpfiles.rules = [
+        "d ${runDir} 0755 root root -"
+        "d ${runDir}/${username} 0755 root root -"
+      ];
       # The home's user services must outlive the activation's login session, which a follow at boot
       # opens with nobody logged in (ADR-0011).
       users.users.${username}.linger = true;

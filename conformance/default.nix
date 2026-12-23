@@ -308,6 +308,11 @@ let
         mkHomeArrival
         ;
     })
+    # What a follow records of itself, and what everybody is told from it.
+    (import ./follow-status.nix {
+      inherit lib pkgs;
+      inherit (kit.internal) followStatus;
+    })
     (import ./requested-desktops.nix {
       inherit
         lib

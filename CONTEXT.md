@@ -219,10 +219,10 @@ provisioned by the user's own home module.
   speaks greetd's protocol (agreety by default, ReGreet, tuigreet), chosen by the host. It never
   knows the contract exists. _Avoid_: "greeter" for this program alone, "login UI".
 - **broker** — the greeter's unprivileged half, between greetd and the **front end**, speaking
-  greetd's protocol to both: it passes a declared account's conversation straight through, holds a
-  walk-up's (URL, password, progress) itself, asks a question again rather than pass on a **stray
-  reply** (one nobody gave to that question), and chooses the session from the desktop the person
-  picked or, failing a pick, the published one
+  greetd's protocol to both: it passes a declared account's conversation straight through, holds a walk-up's
+  (URL, password, progress) itself, asks a question again rather than pass on a **stray reply** (one
+  nobody gave to that question), and chooses the session from the desktop the person picked or,
+  failing a pick, the published one
   ([0032](docs/adr/0032-the-greeter-brokers-greetds-protocol.md)). _Avoid_: "proxy", "shim".
 - **bind helper** — the greeter's privileged half (`contract-greeter-bind`), root, one instance per
   connection on a socket only the **broker** can reach. It fetches and selects the mode,
@@ -304,16 +304,24 @@ provisioned by the user's own home module.
 - **contractPackage** — what a producer publishes per home: the activation script plus a
   `contract-manifest.json` sidecar freezing `{ version, username, packages, mode }`.
 - **follow** — the act that brings a bound account's home up to date: fetch main's head at the
-  source's `url`, verify the user's **published revision** on it against keys the host pins,
-  fetch that revision and check its content hash, build the home for the bound mode under the pinned
+  source's `url`, verify the user's **published revision** on it against keys the host pins, fetch
+  that revision and check its content hash, build the home for the bound mode under the pinned
   posture, activate it as the user — when the **edge key** moved and the package is not already the
-  **active home**. It runs at boot, at login and on
-  `contract-follow`; at login it **stages** the home rather than activating it, and at boot it
-  activates only with no session open. Any reason it declines — unreachable, unsigned, the mode no
-  longer published, a failed build — keeps the current home and is a failure, said as one. A failed
-  *fetch* alone is **retried**, for a boot's or a login's follow: at once, then less and less often
-  for about a day awake; `contract-follow` fails and is asked again. Also a
-  verb: a host *follows* a user's home. A follow is the first caller of the **home-arrival route**.
+  **active home**. It runs at boot, at login and on `contract-follow`; at login it **stages** the
+  home rather than activating it, and at boot it activates only with no session open — but a **first
+  home** it activates at once. Any reason it declines — unreachable, unsigned, the mode no longer
+  published, a failed build — keeps the current home and is a failure, said as one. A failed *fetch*
+  alone is **retried**, for a boot's or a login's follow: at once, then less and less often for
+  about a day awake; `contract-follow` fails and is asked again. Also a verb: a host *follows* a
+  user's home. A follow is the first caller of the **home-arrival route**.
+- **first home** — the home a follow brings a bound account that has none on this machine: no
+  **active home**, and no **last rooted home** to restore. It is activated as soon as it is ready,
+  session or not. A home wiped by a reboot is not one.
+- **follow status** — the one record a follow keeps of what it is doing
+  (`/run/contract-follow/<user>/status`): the run, its stage or how it ended, and the cause when it
+  failed. It holds codes and never text, belongs to the run that began it, and is gone after a
+  reboot. `contract-follow --status` reads it. It
+  does not say whether a home is **staged**: the follow's state does. _Avoid_: "progress file".
 - **staged home** — a home a follow has fetched, verified, built and GC-rooted for a bound account
   but not activated, because a session is using the home: what a login's follow leaves. It is
   recorded under the follow's state (`/var/lib/contract-follow/<user>/staged/`) with its own

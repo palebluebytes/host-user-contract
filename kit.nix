@@ -115,12 +115,15 @@ let
   posture = import ./posture.nix { inherit lib; };
   # A follow's decision, as a pure plan its script carries out (./follow-plan.nix).
   followPlan = import ./follow-plan.nix { inherit lib; };
+  # What a follow records of itself, and the words everybody is told it in (./follow-status.nix).
+  followStatus = import ./follow-status.nix { inherit lib; };
   follow = import ./follow.nix {
     inherit
       lib
       published
       posture
       followPlan
+      followStatus
       ;
     inherit (manifest) manifestFileName;
   };
@@ -334,6 +337,8 @@ in
     # A follow's decision as a pure plan (./follow-plan.nix): proven by the suite, and executed at
     # runtime by the follow's `contract-follow-plan`, which re-imports it from the contract source.
     inherit followPlan;
+    # A follow's status record and its reader (./follow-status.nix), each run by the suite.
+    inherit followStatus;
     # The DIAGNOSTIC MODULE itself. Every refusal in this repo is `diag.say`'s output, and the shape
     # rules are provable only at that constructor (the argument is in ./diagnostics.nix), so the
     # suite unit-tests it directly. NOT a consumer surface — how the contract phrases its own

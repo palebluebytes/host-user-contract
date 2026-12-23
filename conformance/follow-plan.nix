@@ -185,6 +185,7 @@ in
         ) == {
           action = "keep";
           reason = "is publish 15, older than publish 20 that testuser runs";
+          cause = "older";
           key = keyOf "d0";
           pin = null;
         };
@@ -278,6 +279,7 @@ in
         ) == {
           action = "keep";
           reason = "publishes no cli home for x86_64-linux";
+          cause = "mode";
           key = keyOf "d2";
           pin = null;
         };
@@ -296,6 +298,7 @@ in
         decide (fresh // { stage = true; }) == {
           action = "stage";
           reason = null;
+          cause = null;
           inherit (decide fresh) key;
           pin = null;
         };
@@ -341,6 +344,63 @@ in
           }
         )).action == "following";
     }
+    # ── A FIRST HOME waits for nobody (ADR-0011): the account has no home a session could be using ───
+    {
+      name = "follow plan: a login's follow activates a first home at once";
+      ok =
+        decide (
+          fresh
+          // {
+            stage = true;
+            firstHome = true;
+          }
+        ) == {
+          action = "activate";
+          reason = null;
+          cause = null;
+          inherit (decide fresh) key;
+          pin = null;
+        };
+    }
+    {
+      # Staged by a follow that ran before the account lost, or never got, its home.
+      name = "follow plan: a first home that is staged already is activated, not left staged";
+      ok =
+        (decide (
+          fresh
+          // {
+            stage = true;
+            firstHome = true;
+            recorded = fresh.recorded // {
+              staged = (decide fresh).key;
+            };
+          }
+        )).action == "activate";
+    }
+    {
+      name = "follow plan: a login's follow never activates a later home";
+      ok =
+        (decide (
+          again fresh {
+            content = "d2";
+            serial = 30;
+            stage = true;
+            firstHome = false;
+          }
+        )).action == "stage";
+    }
+    {
+      name = "follow plan: a first home is refused for the reasons any home is";
+      ok =
+        (decide (
+          fresh
+          // {
+            stage = true;
+            firstHome = true;
+            noHome = "publishes no cli home for x86_64-linux";
+          }
+        )).action == "keep";
+    }
     {
       name = "follow plan: an older publish is kept at login too, never staged";
       ok =
@@ -364,6 +424,7 @@ in
         decide walkUp == {
           action = "activate";
           reason = null;
+          cause = null;
           key = keyOf "d1";
           pin = "SHA256:a";
         };
@@ -379,6 +440,7 @@ in
         ) == {
           action = "activate";
           reason = null;
+          cause = null;
           key = keyOf "d2";
           pin = "SHA256:a";
         };
@@ -398,6 +460,7 @@ in
           (content: {
             action = "keep";
             reason = "is signed by a different key than dana was first published with here — ask this machine's operator";
+            cause = "key";
             key = keyOf content;
             pin = "SHA256:a";
           })
@@ -432,6 +495,7 @@ in
         ) == {
           action = "activate";
           reason = null;
+          cause = null;
           key = keyOf "d2";
           pin = "SHA256:a";
         };

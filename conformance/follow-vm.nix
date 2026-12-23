@@ -18,6 +18,12 @@
 #     the contract's mark — stands: a follow of a publish of that home records it and activates
 #     nothing, and so does the last logout's activation of a home staged before the user activated
 #     it themselves;
+#   - a FIRST HOME that is published while its user is logged in is activated at once, by the follow
+#     their login asked for, and `contract-follow --status` advises to log out and back in; the next
+#     one they publish in that session is staged, as every later home is;
+#   - `contract-follow --status`, run by the user, is right after each of the follows here — checking,
+#     staged, and failed or retrying with why — a follow that was killed included; no other user can
+#     read it; and `contract-follow` itself says why it failed;
 #   - following again with nothing new published activates nothing (edge-triggered on what was
 #     signed);
 #   - a commit pushed to main without publishing — outside a member's directory or inside one —
@@ -289,6 +295,7 @@ mkSeatVM {
     # A real login path: SSH, with a key the test holds.
     services.openssh.enable = true;
     users.users.testuser.openssh.authorizedKeys.keys = [ loginKeyPub ];
+    users.users.otto.openssh.authorizedKeys.keys = [ loginKeyPub ];
     # The seat is its own forge for a `git+ssh:` fetch: the forge side of it runs git-upload-pack.
     environment.systemPackages = [ pkgs.git ];
     # AN IMPERMANENT /home: a reboot wipes every home, while the root — and with it the follow's
@@ -331,13 +338,22 @@ mkSeatVM {
     def wait_for(u, prop, value, timeout=120):
         machine.wait_until_succeeds(f"systemctl show -P {prop} {u} | grep -qx '{value}'", timeout=timeout)
 
-    def follow_fails(why, u=unit, retried=False):
+    def says(expected, user="testuser"):
+        # What the user is told, asked as themselves.
+        got = machine.succeed(f"runuser -u {user} -- contract-follow --status").splitlines()
+        assert got == expected, (got, expected)
+
+    ready = "a new home is ready: it applies when you log out, or run `contract-follow` to apply it now"
+
+    def follow_fails(why, cause, u=unit, retried=False):
         machine.fail(f"systemctl start {u}")
         assert show(u, "Result") == "exit-code"
         assert why in journal(u), journal(u)
         # A failed fetch waits for its retry; anything else has failed for good.
         assert show(u, "SubState") == ("auto-restart" if retried else "failed"), journal(u)
         assert show(u, "NRestarts") == "0"
+        how = "failed, and is tried again on its own" if retried else "failed"
+        says([f"the last follow {how}: {cause}"])
 
     def said(u, what):
         machine.succeed(f"journalctl -u {u} -b --no-pager | grep -qF '{what}'")
@@ -414,8 +430,35 @@ mkSeatVM {
         "cmp ${home}/contract-manifest.json "
         + "$(sed -n 's/^package=//p' /var/lib/contract-follow/testuser/provenance)/contract-manifest.json"
     )
+    says(["your home is up to date"])
+
+    # A FIRST HOME IN A SESSION. otto has no home yet and logs in: the follow his login asks for
+    # activates it while the session is open, and says he will see all of it at the next login.
+    machine.succeed("install -m600 ${loginKey}/key /root/login-key")
+    machine.wait_for_unit("sshd.service")
+    otto_login = login.replace("testuser@", "otto@")
+    machine.fail("test -e /home/otto/.contract-activated")
+    machine.succeed(f"{otto_login} 'exec sleep 600' </dev/null >/dev/null 2>&1 &")
+    machine.wait_until_succeeds("pgrep -u otto -x sleep")
+    machine.wait_until_succeeds("grep -qx mode=cli /var/lib/contract-follow/otto/provenance")
+    wait_for(otto, "ActiveState", "inactive")
+    assert machine.succeed(otto_activations).strip() == "1"
+    machine.succeed("pgrep -u otto -x sleep")
+    says(["your home is active: log out and back in to see all of it"], "otto")
+    # His status is his own: not another user's to read, though root may, and not one's to write.
+    machine.fail("runuser -u testuser -- contract-follow --status otto")
+    machine.succeed("contract-follow --status otto")
+    machine.fail("runuser -u otto -- sh -c 'echo > /run/contract-follow/otto/status'")
+    # A LATER HOME, published in that same session, is staged: only a first one goes in under it.
+    machine.succeed("echo 2 > ${served}/users/otto/generation")
+    ${followSeat.signServedAs "otto"}
     machine.succeed(f"systemctl start {otto}")
     assert machine.succeed(otto_activations).strip() == "1"
+    says([ready], "otto")
+    machine.succeed("pkill -u otto -x sleep")
+    machine.wait_until_succeeds(otto_activations + " | grep -qx 2")
+    wait_for("contract-follow-logout-otto.service", "ActiveState", "inactive")
+    says(["your home is up to date"], "otto")
 
     # A `git+ssh:` SOURCE, fetched as a fleet host fetches its users repo off a forge: `ssh` named by
     # GIT_SSH_COMMAND with the host's own key, and a PATH that holds nothing, as systemd's minimal
@@ -459,7 +502,7 @@ mkSeatVM {
     already_following(unit)
     already_following(otto)
     assert machine.succeed(activations).strip() == "1"
-    assert machine.succeed(otto_activations).strip() == "1"
+    assert machine.succeed(otto_activations).strip() == "2"
 
     # testuser PUBLISHES, alone: the USER follows on demand, unprivileged, and the new revision
     # activates…
@@ -471,7 +514,7 @@ mkSeatVM {
     assert machine.succeed(activations).strip() == "2"
     # …while otto, who did not publish, is still on the revision otto published.
     already_following(otto)
-    assert machine.succeed(otto_activations).strip() == "1"
+    assert machine.succeed(otto_activations).strip() == "2"
 
     # LOGIN: a real login — over SSH, a session PAM opens — asks for a follow. The account lingers,
     # so its manager has been up since boot and a login does not start it: the trigger is the
@@ -485,8 +528,6 @@ mkSeatVM {
         "echo 3 > ${served}/users/testuser/generation",
     )
     ${followSeat.signServed}
-    machine.succeed("install -m600 ${loginKey}/key /root/login-key")
-    machine.wait_for_unit("sshd.service")
     machine.succeed(f"{login} true", timeout=120)
     machine.wait_until_succeeds(activations + " | grep -qx 3")
     assert machine.succeed(f"systemctl show -p InvocationID --value user@{uid}.service").strip() == manager
@@ -559,7 +600,7 @@ mkSeatVM {
     # runs would join it rather than follow the rolled-back remote.
     machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx inactive")
     machine.succeed(f"${git} push -q -f origin {older}:main")
-    follow_fails("older than publish")
+    follow_fails("older than publish", "your publish is older than one this host has seen")
     assert machine.succeed(activations).strip() == "5"
     machine.succeed("${git} push -q -f origin HEAD:main")
 
@@ -574,18 +615,24 @@ mkSeatVM {
         + " && echo \"$rev $bogus\" > contract.revision && echo \"$serial\" > contract.serial"
         + " && ${push}"
     )
-    follow_fails("is not the tree testuser signed")
+    follow_fails("is not the tree testuser signed", "your published files are not the ones that were signed")
     assert machine.succeed(activations).strip() == "5"
 
     # Signed by a key nobody here trusts; then trusted, but with a home that does not build. Neither
     # is a failed fetch, so neither is tried again.
     machine.succeed("cd ${served} && ${push} && ${sign} --unchecked testuser /root/login-key && ${push}")
-    follow_fails("carries no signature by a key trusted for testuser")
+    follow_fails(
+        "carries no signature by a key trusted for testuser",
+        "your publish has no signature this host trusts",
+    )
     machine.succeed(
         "echo 99 > ${served}/users/testuser/generation",
         "cd ${served} && ${push} && ${sign} --unchecked testuser /root/publish-key && ${push}",
     )
-    follow_fails("the build of")
+    follow_fails("the build of", "your home could not be built")
+    # The user who asks is told why, and not only which unit failed.
+    out = machine.fail("runuser -u testuser -- contract-follow 2>&1")
+    assert out == "contract-follow: your home could not be built\n", out
     assert machine.succeed(activations).strip() == "5"
 
     # A published revision that no longer publishes the bound mode here: a failed follow, the home
@@ -595,7 +642,7 @@ mkSeatVM {
         "cp ${noHomeHere} ${served}/users/testuser/published.json",
     )
     ${followSeat.signServed}
-    follow_fails("publishes no cli home")
+    follow_fails("publishes no cli home", "your publish has no home for this host")
     assert machine.succeed(activations).strip() == "5"
     provenance = machine.succeed("cat /var/lib/contract-follow/testuser/provenance")
 
@@ -603,7 +650,7 @@ mkSeatVM {
     # would answer from that with exit 0; the follow must not: it fails, and the home stands.
     ${followSeat.vanish}
     retry_every("1h", 99)
-    follow_fails("cannot reach", retried=True)
+    follow_fails("cannot reach", "can't reach your source", retried=True)
     assert "trying again now" in journal(unit), journal(unit)
     machine.fail(f"journalctl -u {unit} -b --no-pager | tail -n 20 | grep -q 'already following'")
     assert machine.succeed(activations).strip() == "5"
@@ -618,7 +665,9 @@ mkSeatVM {
     # `contract-follow`, meanwhile, runs without waiting for the retry, and fails without one of its
     # own, saying why.
     now = "contract-follow-now-testuser.service"
-    machine.fail("runuser -u testuser -- contract-follow")
+    out = machine.fail("runuser -u testuser -- contract-follow 2>&1")
+    assert out == "contract-follow: can't reach your source; a follow in the background tries again\n", out
+    says(["the last follow failed, and is tried again on its own: can't reach your source"])
     assert show(now, "SubState") == "failed"
     assert "cannot reach" in journal(now) and "trying again" not in journal(now), journal(now)
     assert show(unit, "SubState") == "auto-restart"
@@ -630,6 +679,7 @@ mkSeatVM {
     machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'gave up'", timeout=120)
     wait_for(unit, "SubState", "failed")
     assert show(unit, "NRestarts") == "1"
+    says(["the last follow failed: can't reach your source"])
     machine.succeed(f"rm /run/systemd/system/{unit}.d/retry.conf && systemctl daemon-reload")
 
     # A FOLLOW CANNOT HANG. It runs under a start timeout generous enough for a first build…
@@ -647,9 +697,11 @@ mkSeatVM {
     # A login while the follow hangs is not held by it: the session opens and closes at once.
     machine.succeed(f"timeout 15 {login} true")
     machine.succeed(f"systemctl show -p ActiveState --value {unit} | grep -qx activating")
+    says(["checking your source for a newer home"])
     # The hung follow is killed at its timeout and is a FAILED follow; the home stands.
     machine.wait_until_succeeds(f"systemctl show -p ActiveState --value {unit} | grep -qx failed", timeout=60)
     machine.succeed(f"systemctl show -p Result --value {unit} | grep -qx timeout")
+    says(["the last follow failed: it took too long and was stopped"])
     assert machine.succeed(activations).strip() == "5"
     assert machine.succeed("cat /var/lib/contract-follow/testuser/provenance") == provenance
 
@@ -672,6 +724,7 @@ mkSeatVM {
     machine.succeed(f"test -e $(sed -n 's/^package=//p' {staged})/activate")
     assert machine.succeed(activations).strip() == "5"
     assert machine.succeed(f"cat {active}") == provenance
+    says([ready])
     # Logging in again while it is staged builds nothing more: already staged.
     machine.succeed(f"{login} true", timeout=120)
     machine.wait_until_succeeds(f"journalctl -u {unit} -b --no-pager | grep -qF 'already staged {rev}'")
@@ -695,6 +748,7 @@ mkSeatVM {
     assert machine.succeed(activations).strip() == "7"
     machine.succeed(f"grep -qx 'rev={rev}' {active}")
     machine.succeed(f"test ! -e {staged}")
+    says(["your home is up to date"])
     end_session()
 
     # A STAGED HOME IS ACTIVATED AT THE NEXT BOOT. Staged during a session, and the machine goes down
